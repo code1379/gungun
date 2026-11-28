@@ -6,8 +6,14 @@ if (process.platform === "darwin") {
   const output = fileURLToPath(
     new URL("../apps/desktop/build/icon.png", import.meta.url),
   );
+  const mascot = fileURLToPath(
+    new URL(
+      "../apps/desktop/src/renderer/src/assets/gungun-mascot.png",
+      import.meta.url,
+    ),
+  );
   mkdirSync(fileURLToPath(new URL("../apps/desktop/build", import.meta.url)), {
     recursive: true,
   });
-  execFileSync("swift", [script, output], { stdio: "inherit" });
+  execFileSync("swift", [script, output, mascot], { stdio: "inherit" });
 }

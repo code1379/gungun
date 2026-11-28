@@ -12,6 +12,8 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from "lucide-react";
+import mascotLogo from "./assets/gungun-mascot.png";
+import "./brand.css";
 import { useApp } from "./api";
 import { Feedback, Button } from "./components/ui";
 import Dashboard from "./pages/Dashboard";
@@ -59,7 +61,9 @@ export default function App() {
       <aside className="sidebar flex min-h-0 w-full flex-col overflow-hidden border-r border-border bg-sidebar text-sidebar-foreground">
         <div className="window-drag" />
         <div className="brand">
-          <div className="brand-symbol">g</div>
+          <div className="brand-mark">
+            <img src={mascotLogo} alt="" aria-hidden="true" />
+          </div>
           {!collapsed && (
             <div>
               <strong>Gungun</strong>
