@@ -279,7 +279,7 @@ function nodeExpectedDNS(vps: VPS, nodes: ProxyNode[]): ExpectedDNSRecord[] {
   const records: ExpectedDNSRecord[] = [];
   const type = vps.publicAddress.includes(":") ? "AAAA" : "A";
   for (const node of nodes) {
-    const names = uniqueDomains([node.address, node.host, node.sni]);
+    const names = uniqueDomains([node.address, node.host]);
     for (const hostname of names) {
       if (node.access === "argo" && vps.tunnelId)
         records.push({ hostname, type: "CNAME", content: `${vps.tunnelId}.cfargotunnel.com`, proxied: true });
@@ -473,10 +473,7 @@ export class VpsRetirement {
     return result;
   }
 
-  private async inspectPeers(
-    target: VPS,
-    peers: VPS[],
-  ): Promise<PeerInspection> {
+  private async inspectPeers(peers: VPS[]): Promise<PeerInspection> {
     const domains = new Set<string>();
     const tunnelHosts = new Set<string>();
     const unknown: string[] = [];
@@ -598,7 +595,7 @@ export class VpsRetirement {
             host.zoneId === vps.zoneId &&
             (!host.accountId || host.accountId === accountId),
         );
-        const peerRefs = await this.inspectPeers(vps, peers);
+        const peerRefs = await this.inspectPeers(peers);
         const [records, rules] = await Promise.all([
           cf.dnsRecords(vps.zoneId),
           cf.originRules(vps.zoneId),
@@ -642,7 +639,7 @@ export class VpsRetirement {
         const originHosts = uniqueDomains([
           ...(manifest?.originHosts || []),
           ...(remote.state ? originHostsFromState(remote.state) : []),
-          ...ownNodes.filter((node) => node.access === "cdn").flatMap((node) => [node.address, node.host, node.sni]),
+          ...ownNodes.filter((node) => node.access === "cdn").flatMap((node) => [node.address, node.host]),
         ]);
         for (const hostname of originHosts) {
           const matches = rules.rules.filter((rule) => rule.ref === originRef(hostname));
@@ -689,7 +686,7 @@ export class VpsRetirement {
             const ownedTunnelHosts = uniqueDomains([
               ...(manifest?.tunnelHosts || []),
               ...(remote.state ? tunnelHostsFromState(remote.state) : []),
-              ...ownNodes.filter((node) => node.access === "argo").flatMap((node) => [node.address, node.host, node.sni]),
+              ...ownNodes.filter((node) => node.access === "argo").flatMap((node) => [node.address, node.host]),
               ...generatedDomains(vps).filter((host) =>
                 host.startsWith("argo.") ||
                 host.startsWith("web-") ||
