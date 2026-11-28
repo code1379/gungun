@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { Plus, ChevronLeft, Terminal, ScrollText, RefreshCw, Pencil, Server, CheckCircle2, AlertCircle } from "lucide-react";
 import { VPS } from "@gungun/domain";
+import type { VpsRemovalPreview } from "../../../main/vps-retirement";
 import { errorText, useApp } from "../api";
-import { Badge, Button, Confirm, Empty, Field, HelpTip, Modal, PageHeader, pretty, Input, Select, Checkbox } from "../components/ui";
+import { Badge, Button, Empty, Field, HelpTip, Modal, PageHeader, pretty, Input, Select, Checkbox } from "../components/ui";
 
 type HostKeyChallenge = {
   code: "HOST_KEY_UNKNOWN" | "HOST_KEY_CHANGED";
@@ -56,6 +57,9 @@ export default function Vps() {
   const [detail, setDetail] = useState<unknown>(null);
   const [detailLabel, setDetailLabel] = useState("");
   const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const [retirementPreview, setRetirementPreview] = useState<VpsRemovalPreview | null>(null);
+  const [removeCloudflare, setRemoveCloudflare] = useState(true);
+  const [uninstallRemote, setUninstallRemote] = useState(true);
   const [connectionStatus, setConnectionStatus] = useState<Record<string, "connected" | "failed">>({});
   if (!data) return null;
   const current = data.vps.find((v) => v.id === selected);
@@ -327,21 +331,62 @@ export default function Vps() {
             <dd>{current.tunnelId || "部署 Argo 时创建"}</dd>
           </dl>
           <div className="danger-zone">
-            <Confirm
-              title={`删除 ${current.name}？`}
-              description="仅删除本机主机记录、所属节点和受影响的链路，远程服务保留。"
-              onConfirm={async () => {
-                await call("delete", {
-                  kind: "vps",
-                  id: current.id,
-                  confirmAffected: true,
-                });
-                setSelected(null);
-              }}
-            >
-              删除此 VPS
-            </Confirm>
+            <Button variant="danger" disabled={pendingAction !== null} onClick={() => runAction("retirement-preview", async () => {
+              const preview = await call<VpsRemovalPreview>("vpsRemovalPreview", { vpsId: current.id });
+              setRetirementPreview(preview);
+              setRemoveCloudflare(preview.cloudflare.verified);
+              setUninstallRemote(preview.remote.canUninstall);
+            })}>
+              检查并退役 VPS
+            </Button>
           </div>
+          <Modal wide open={!!retirementPreview} onClose={() => setRetirementPreview(null)} title={`退役 ${current.name}`} description="检查本地依赖、Cloudflare 资源和远程服务。共享、外部或无法确认归属的资源会保留。">
+            {retirementPreview && (
+              <div className="grid gap-4">
+                <section className="grid gap-2">
+                  <strong>本地依赖</strong>
+                  <p className="text-sm">VPS 节点 {retirementPreview.local.nodes} 个 · 关联链路：{retirementPreview.local.chains.join("、") || "无"}</p>
+                  {retirementPreview.local.blockers.map((item) => <p key={item} className="text-sm text-destructive">{item}</p>)}
+                </section>
+                <section className="grid gap-2">
+                  <strong>Cloudflare DNS</strong>
+                  {retirementPreview.cloudflare.dns.length ? retirementPreview.cloudflare.dns.map((item) => <p key={item.id} className="text-sm">{item.action === "delete" ? "将删除" : "保留"} · {item.hostname} · {item.detail} · {item.reason}</p>) : <p className="hint">没有找到可确认归属的 DNS 记录</p>}
+                  <strong>Origin Rules</strong>
+                  {retirementPreview.cloudflare.origins.length ? retirementPreview.cloudflare.origins.map((item) => <p key={item.id} className="text-sm">{item.action === "delete" ? "将删除" : "保留"} · {item.hostname} · {item.reason}</p>) : <p className="hint">没有找到可确认归属的回源规则</p>}
+                  <strong>Cloudflare Tunnel</strong>
+                  <p className="text-sm">{retirementPreview.cloudflare.tunnel.action} · {retirementPreview.cloudflare.tunnel.name || retirementPreview.cloudflare.tunnel.id || "无"} · {retirementPreview.cloudflare.tunnel.reason}</p>
+                  {retirementPreview.cloudflare.tunnel.removeRoutes.map((host) => <p key={host} className="text-sm">移除 Tunnel 路由：{host}</p>)}
+                  {retirementPreview.cloudflare.tunnel.keepRoutes.map((host) => <p key={host} className="text-sm">保留 Tunnel 路由：{host}</p>)}
+                  {retirementPreview.cloudflare.warnings.map((item) => <p key={item} className="text-sm text-destructive">{item}</p>)}
+                  <p className="hint">{retirementPreview.cloudflare.edgeCertificate}</p>
+                </section>
+                <section className="grid gap-2">
+                  <strong>远程 VPS</strong>
+                  <p className="text-sm">{retirementPreview.remote.identityMatches ? "SSH 可连接，fq 主机 ID 与域名空间匹配" : retirementPreview.remote.error || "无法确认远程身份"}</p>
+                  <p className="text-sm">协议服务 {retirementPreview.remote.serviceCount} 项 · 网站 {retirementPreview.remote.websiteCount} 项 · 伪装站 {retirementPreview.remote.hasCamouflage ? "有" : "无"}</p>
+                  <p className="text-sm">源站证书域名：{retirementPreview.remote.certificateDomains.join("、") || "无/无法读取"}</p>
+                </section>
+                <label className="flex items-start gap-2 text-sm">
+                  <Checkbox checked={removeCloudflare} onCheckedChange={(v) => setRemoveCloudflare(v === true)} disabled={!retirementPreview.cloudflare.verified} />
+                  删除已确认归属于此 VPS 的 DNS、Origin Rules 和 Tunnel 路由
+                </label>
+                <label className="flex items-start gap-2 text-sm">
+                  <Checkbox checked={uninstallRemote} onCheckedChange={(v) => setUninstallRemote(v === true)} disabled={!retirementPreview.remote.canUninstall} />
+                  通过 SSH 卸载此 VPS 上的 Gungun 服务，并清理 fq 配置、备份和源站证书
+                </label>
+                <p className="hint">Cloudflare Zone 和 Edge 证书始终保留。未勾选的资源也会保留。</p>
+                <div className="form-actions">
+                  <Button onClick={() => setRetirementPreview(null)}>取消</Button>
+                  <Button variant="danger" disabled={!!retirementPreview.local.blockers.length || (removeCloudflare && !retirementPreview.cloudflare.verified) || (uninstallRemote && !retirementPreview.remote.canUninstall) || pendingAction !== null} onClick={() => runAction("retire-vps", async () => {
+                    const taskId = await call<string>("retireVps", { vpsId: current.id, removeCloudflare, uninstallRemote });
+                    setRetirementPreview(null);
+                    setDetail({ taskId, vps: current.name });
+                    setDetailLabel("VPS 退役任务已提交，可在任务中心查看进度");
+                  }, "VPS 退役任务已加入队列")}>确认退役并删除</Button>
+                </div>
+              </div>
+            )}
+          </Modal>
         </>
       ) : data.vps.length ? (
         <div className="host-list">

@@ -31,6 +31,7 @@ import { Cloudflare } from "./cloudflare";
 import { Orchestrator } from "./orchestrator";
 import { Benchmark } from "./benchmark";
 import { CloudflareResources } from "./cloudflare-resources";
+import { VpsRetirement } from "./vps-retirement";
 import { LocalRuntime, type ActiveProxy } from "./local-runtime";
 import { ProxyController, MacProxyAdapter } from "./system-proxy";
 import { ensureLocalCore } from "./core-download";
@@ -53,6 +54,7 @@ export class API {
   readonly orchestrator: Orchestrator;
   readonly benchmark: Benchmark;
   readonly cloudflare: CloudflareResources;
+  readonly retirement: VpsRetirement;
   readonly proxy: ProxyController;
   private localCore: () => Promise<string>;
   constructor(
@@ -71,6 +73,14 @@ export class API {
     ), new MacProxyAdapter(helperBinary), notify);
     this.testGate = new ConcurrencyGate(() => store.settings().concurrency);
     this.ssh = new SSH(store);
+    this.retirement = new VpsRetirement(store, this.ssh, notify, (vpsId) => {
+      if (this.proxy.runtime.snapshot().state !== "running") return false;
+      const active = store.local<ActiveProxy>("activeProxy");
+      if (!active) return false;
+      if (active.kind === "node") return store.get<ProxyNode>("nodes", active.id).vpsId === vpsId;
+      const chain = store.get<Chain>("chains", active.id);
+      return chain.nodeIds.some((nodeId) => store.get<ProxyNode>("nodes", nodeId).vpsId === vpsId);
+    });
     this.tasks = new TaskCenter(store, notify);
     this.orchestrator = new Orchestrator(
       store,
@@ -88,7 +98,7 @@ export class API {
     );
   }
   invoke(operation: string, input: unknown): Promise<unknown> {
-    if (["activateProxy", "localProxyAction", "saveSettings", "importData", "remove"].includes(operation)) {
+    if (["activateProxy", "localProxyAction", "saveSettings", "importData", "remove", "retireVps"].includes(operation)) {
       const job = this.proxyLane.then(() => this.execute(operation, input));
       this.proxyLane = job.catch(() => {});
       return job;
@@ -198,6 +208,16 @@ export class API {
       case "saveChain":
         value = s.saveChain(input);
         break;
+      case "vpsRemovalPreview": {
+        const q = z.object({ vpsId: id }).parse(input);
+        return this.retirement.preview(q.vpsId);
+      }
+      case "retireVps": {
+        const q = z.object({ vpsId: id, removeCloudflare: z.boolean(), uninstallRemote: z.boolean() }).parse(input);
+        return this.tasks.submit("退役 VPS", q.vpsId, (step) =>
+          step("核验资源归属并执行退役", () => this.retirement.retire(q.vpsId, q)),
+        );
+      }
       case "delete": {
         const q = z
           .object({
@@ -206,6 +226,7 @@ export class API {
             confirmAffected: z.boolean().default(false),
           })
           .parse(input);
+        if (q.kind === "vps") throw new Error("请使用 VPS 退役流程检查并清理关联资源");
         if (this.proxy.runtime.snapshot().state === "running") {
           const active = s.local<ActiveProxy>("activeProxy");
           const target = active ? this.proxyTarget(active) : null;

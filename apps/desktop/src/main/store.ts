@@ -274,6 +274,12 @@ export class Store {
       )
       .run(address, fp);
   }
+  forgetHostKey(address: string) {
+    this.db.prepare("DELETE FROM host_keys WHERE address=?").run(address);
+  }
+  removeLocal(key: string) {
+    this.db.prepare("DELETE FROM local_state WHERE key=?").run(key);
+  }
   snapshot(): Snapshot {
     return {
       activeProxy: this.local<{ kind: "node" | "chain"; id: string }>("activeProxy") || null,

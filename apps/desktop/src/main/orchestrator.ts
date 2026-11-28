@@ -14,6 +14,7 @@ import {
   type Website,
 } from "@gungun/domain";
 import { Cloudflare, withCloudflareMutation, compensate } from "./cloudflare";
+import { createVpsResourceManifest, type VpsResourceManifest } from "./vps-retirement";
 import { Certificates } from "./certificates";
 import type { Store } from "./store";
 import type { SSH } from "./ssh";
@@ -559,6 +560,7 @@ export class Orchestrator {
         this.ssh.fq(vps, "apply", state),
       );
       const synchronized = await this.sync(vps, step);
+      this.saveResourceManifest(vps, state);
       this.notify();
       return { deployed: services.length, ...synchronized };
     } catch (error) {
@@ -805,6 +807,7 @@ export class Orchestrator {
         this.ssh.fq(vps, "apply", state),
       );
       const synchronized = await this.sync(vps, step);
+      this.saveResourceManifest(vps, state);
       this.notify();
       return synchronized;
     } catch (e) {
@@ -849,6 +852,7 @@ export class Orchestrator {
         state.disableTunnel = false;
         await step("预检查、应用并验证共享伪装站", () => this.ssh.fq(vps, "apply", state));
         const synchronized = await this.sync(vps, step);
+        this.saveResourceManifest(vps, state);
         this.notify();
         return synchronized;
       } catch (error) { return compensate(undo, error); }
@@ -902,12 +906,18 @@ export class Orchestrator {
         await step("应用、验证与失败回滚", () =>
           this.ssh.fq(vps, "apply", state),
         );
-        return await this.sync(vps, step);
+        const synchronized = await this.sync(vps, step);
+        this.saveResourceManifest(vps, state);
+        return synchronized;
       } catch (e) {
         return compensate(undo, e);
       }
     };
     return withCloudflareMutation(action);
+  }
+  private saveResourceManifest(vps: VPS, state: RemoteState) {
+    const previous = this.store.local<VpsResourceManifest>(`vpsResources:${vps.id}`);
+    this.store.saveLocal(`vpsResources:${vps.id}`, createVpsResourceManifest(vps, state, previous));
   }
   private async allocatePort(state: RemoteState, vps: VPS) {
     const used = new Set(state.services.map((s) => s.port));
