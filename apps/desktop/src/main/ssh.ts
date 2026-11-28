@@ -409,6 +409,19 @@ export class SSH {
       command: "ssh " + alias,
     };
   }
+  async refreshConfigIfPresent() {
+    const dir = join(homedir(), ".ssh", "gungun");
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await chmod(dir, 0o700);
+    const hosts = this.store.all<VPS>("vps");
+    const { config } = createSSHConfig(
+      hosts,
+      this.store.settings().sshKeyPath || DEFAULT_SSH_KEY_PATH,
+    );
+    const path = join(dir, "config");
+    await writeFile(path, config, { mode: 0o600 });
+    await chmod(path, 0o600);
+  }
   async localTailscale() {
     try {
       const { stdout } = await exec("tailscale", ["status", "--json"], {

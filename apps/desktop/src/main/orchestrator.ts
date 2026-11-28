@@ -14,6 +14,7 @@ import {
   type Website,
 } from "@gungun/domain";
 import { Cloudflare, withCloudflareMutation, compensate } from "./cloudflare";
+import { createVpsResourceManifest } from "./vps-retirement";
 import { Certificates } from "./certificates";
 import type { Store } from "./store";
 import type { SSH } from "./ssh";
@@ -559,6 +560,7 @@ export class Orchestrator {
         this.ssh.fq(vps, "apply", state),
       );
       const synchronized = await this.sync(vps, step);
+      this.store.saveLocal(`vpsResources:${vps.id}`, createVpsResourceManifest(vps, state));
       this.notify();
       return { deployed: services.length, ...synchronized };
     } catch (error) {
@@ -805,6 +807,7 @@ export class Orchestrator {
         this.ssh.fq(vps, "apply", state),
       );
       const synchronized = await this.sync(vps, step);
+      this.store.saveLocal(`vpsResources:${vps.id}`, createVpsResourceManifest(vps, state));
       this.notify();
       return synchronized;
     } catch (e) {
@@ -849,6 +852,7 @@ export class Orchestrator {
         state.disableTunnel = false;
         await step("预检查、应用并验证共享伪装站", () => this.ssh.fq(vps, "apply", state));
         const synchronized = await this.sync(vps, step);
+        this.store.saveLocal(`vpsResources:${vps.id}`, createVpsResourceManifest(vps, state));
         this.notify();
         return synchronized;
       } catch (error) { return compensate(undo, error); }

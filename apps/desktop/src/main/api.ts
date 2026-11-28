@@ -31,6 +31,7 @@ import { Cloudflare } from "./cloudflare";
 import { Orchestrator } from "./orchestrator";
 import { Benchmark } from "./benchmark";
 import { CloudflareResources } from "./cloudflare-resources";
+import { VpsRetirement } from "./vps-retirement";
 import { LocalRuntime, type ActiveProxy } from "./local-runtime";
 import { ProxyController, MacProxyAdapter } from "./system-proxy";
 import { ensureLocalCore } from "./core-download";
@@ -53,6 +54,7 @@ export class API {
   readonly orchestrator: Orchestrator;
   readonly benchmark: Benchmark;
   readonly cloudflare: CloudflareResources;
+  readonly retirement: VpsRetirement;
   readonly proxy: ProxyController;
   private localCore: () => Promise<string>;
   constructor(
@@ -71,6 +73,7 @@ export class API {
     ), new MacProxyAdapter(helperBinary), notify);
     this.testGate = new ConcurrencyGate(() => store.settings().concurrency);
     this.ssh = new SSH(store);
+    this.retirement = new VpsRetirement(store, this.ssh, notify);
     this.tasks = new TaskCenter(store, notify);
     this.orchestrator = new Orchestrator(
       store,
@@ -198,6 +201,25 @@ export class API {
       case "saveChain":
         value = s.saveChain(input);
         break;
+      case "vpsRemovalPreview": {
+        const q = z.object({ vpsId: id }).parse(input);
+        return this.retirement.preview(q.vpsId);
+      }
+      case "retireVps": {
+        const q = z.object({
+          vpsId: id,
+          removeCloudflare: z.boolean(),
+          uninstallRemote: z.boolean(),
+        }).parse(input);
+        if (q.kind === "vps") throw new Error("请使用 VPS 退役流程，先检查并清理关联资源");
+        if (this.proxy.runtime.snapshot().state === "running") {
+          const active = s.local<ActiveProxy>("activeProxy");
+          const target = active ? this.proxyTarget(active) : null;
+          if (target?.nodes.some((node) => node.vpsId === q.vpsId))
+            throw new Error("该 VPS 的节点正被本机代理使用，请先停止本机核心再退役");
+        }
+        return this.retirement.retire(q.vpsId, q);
+      }
       case "delete": {
         const q = z
           .object({
