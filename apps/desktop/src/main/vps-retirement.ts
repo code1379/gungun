@@ -13,7 +13,6 @@ import {
   originRef,
   withCloudflareMutation,
   type DNSRecord,
-  type OriginRule,
   type TunnelIngress,
 } from "./cloudflare";
 import type { SSH } from "./ssh";
@@ -441,7 +440,8 @@ export class VpsRetirement {
             cloudflare.tunnel.name = tunnel.name;
             const sharedWith = peers.filter(
               (peer) =>
-                peer.accountId === accountId && peer.tunnelId === vps.tunnelId,
+                peer.tunnelId === vps.tunnelId &&
+                (!peer.accountId || peer.accountId === accountId),
             );
             cloudflare.tunnel.sharedWith = sharedWith.map((peer) => peer.name);
             {
