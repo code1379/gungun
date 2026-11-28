@@ -109,7 +109,7 @@ export class Cloudflare {
     throw new Error("Cloudflare 资源分页超过限制，结果未完整读取");
   }
   dnsRecords(zone: string) { return this.pages<DNSRecord>(`/zones/${zone}/dns_records`); }
-  async originRules(zone: string): Promise<{ id: string; rules: OriginRule[] }> {
+  async originRules(zone: string): Promise<{ id: string; name?: string; rules: OriginRule[] }> {
     try { return await this.request(`/zones/${zone}/rulesets/phases/http_request_origin/entrypoint`); }
     catch (error) { if (String(error).includes("Cloudflare 404:")) return { id: "", rules: [] }; throw error; }
   }

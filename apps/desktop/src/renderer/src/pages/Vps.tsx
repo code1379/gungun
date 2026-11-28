@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Plus, ChevronLeft, Terminal, ScrollText, RefreshCw, Pencil, Server, CheckCircle2, AlertCircle } from "lucide-react";
 import { VPS } from "@gungun/domain";
 import { errorText, useApp } from "../api";
-import { Badge, Button, Confirm, Empty, Field, HelpTip, Modal, PageHeader, pretty, Input, Select, Checkbox } from "../components/ui";
+import { Badge, Button, Empty, Field, HelpTip, Modal, PageHeader, pretty, Input, Select, Checkbox } from "../components/ui";
 
 type HostKeyChallenge = {
   code: "HOST_KEY_UNKNOWN" | "HOST_KEY_CHANGED";
