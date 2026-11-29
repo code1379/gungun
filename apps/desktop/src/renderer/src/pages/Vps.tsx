@@ -353,16 +353,34 @@ export default function Vps() {
                   {retirementPreview.cloudflare.dns.length ? retirementPreview.cloudflare.dns.map((item) => <p key={item.id} className="text-sm">{item.action === "delete" ? "将删除" : "保留"} · {item.hostname} · {item.detail} · {item.reason}</p>) : <p className="hint">没有找到可确认归属的 DNS 记录</p>}
                   <strong>Origin Rules</strong>
                   {retirementPreview.cloudflare.origins.length ? retirementPreview.cloudflare.origins.map((item) => <p key={item.id} className="text-sm">{item.action === "delete" ? "将删除" : "保留"} · {item.hostname} · {item.reason}</p>) : <p className="hint">没有找到可确认归属的回源规则</p>}
+                  {retirementPreview.cloudflare.unverifiedOrigins.length > 0 && (
+                    <>
+                      <strong>待核验 Origin Rules（不会自动删除）</strong>
+                      {retirementPreview.cloudflare.unverifiedOrigins.map((item) => <p key={item.id} className="text-sm">保留 · {item.hostname} · {item.reason}</p>)}
+                    </>
+                  )}
+                  {retirementPreview.cloudflare.unverifiedDNS.length > 0 && (
+                    <>
+                      <strong>待核验 DNS（不会自动删除）</strong>
+                      {retirementPreview.cloudflare.unverifiedDNS.map((item) => <p key={item.id} className="text-sm">保留 · {item.hostname} · {item.detail} · {item.reason}</p>)}
+                    </>
+                  )}
                   <strong>Cloudflare Tunnel</strong>
                   <p className="text-sm">{retirementPreview.cloudflare.tunnel.action} · {retirementPreview.cloudflare.tunnel.name || retirementPreview.cloudflare.tunnel.id || "无"} · {retirementPreview.cloudflare.tunnel.reason}</p>
                   {retirementPreview.cloudflare.tunnel.removeRoutes.map((host) => <p key={host} className="text-sm">移除 Tunnel 路由：{host}</p>)}
                   {retirementPreview.cloudflare.tunnel.keepRoutes.map((host) => <p key={host} className="text-sm">保留 Tunnel 路由：{host}</p>)}
+                  {retirementPreview.cloudflare.tunnel.externalDNSHosts.map((host) => <p key={host} className="text-sm">外部 DNS 仍引用 Tunnel：{host}</p>)}
+                  {retirementPreview.cloudflare.tunnel.externalRouteReferences.map((host) => <p key={host} className="text-sm">DNS 别名仍引用 Tunnel 路由：{host}</p>)}
                   {retirementPreview.cloudflare.warnings.map((item) => <p key={item} className="text-sm text-destructive">{item}</p>)}
                   <p className="hint">{retirementPreview.cloudflare.edgeCertificate}</p>
                 </section>
                 <section className="grid gap-2">
                   <strong>远程 VPS</strong>
-                  <p className="text-sm">{retirementPreview.remote.identityMatches ? "SSH 可连接，fq 主机 ID 与域名空间匹配" : retirementPreview.remote.error || "无法确认远程身份"}</p>
+                  <p className="text-sm">{retirementPreview.remote.sshReachable
+                    ? retirementPreview.remote.identityMatches
+                      ? "SSH 在线，fq 主机 ID 与域名空间匹配，可执行远程卸载"
+                      : retirementPreview.remote.error || "SSH 可连接，但无法确认远程主机身份"
+                    : "SSH 不可连接：按离线退役处理，跳过远程卸载；仍可继续检查和清理 Cloudflare 资源"}</p>
                   <p className="text-sm">协议服务 {retirementPreview.remote.serviceCount} 项 · 网站 {retirementPreview.remote.websiteCount} 项 · 伪装站 {retirementPreview.remote.hasCamouflage ? "有" : "无"}</p>
                   <p className="text-sm">源站证书域名：{retirementPreview.remote.certificateDomains.join("、") || "无/无法读取"}</p>
                 </section>

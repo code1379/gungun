@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   canDeleteManagedDNS,
   canDeleteManagedOrigin,
+  generatedDNS,
+  isGeneratedForVps,
   planTunnelRetirement,
   type ExpectedDNSRecord,
 } from "../apps/desktop/src/main/vps-retirement";
@@ -60,6 +62,9 @@ describe("VPS 退役资源归属检查", () => {
       tunnelName: "gungun-de-a7k2p-tunnel",
       sharedWith: ["VPS B"],
       unknownPeers: [],
+      unknownHosts: [],
+      externalDNSHosts: [],
+      externalRouteReferences: [],
       ingress,
       ownedHosts: ["argo.a7k2p.pangu.qzz.io"],
       peerHosts: ["argo.b9k3m.pangu.qzz.io"],
@@ -79,6 +84,9 @@ describe("VPS 退役资源归属检查", () => {
       tunnelName: "gungun-de-a7k2p-tunnel",
       sharedWith: [],
       unknownPeers: ["VPS B"],
+      unknownHosts: [],
+      externalDNSHosts: [],
+      externalRouteReferences: [],
       ingress,
       ownedHosts: ["argo.a7k2p.pangu.qzz.io"],
       peerHosts: [],
@@ -99,6 +107,9 @@ describe("VPS 退役资源归属检查", () => {
       tunnelName: "gungun-de-a7k2p-tunnel",
       sharedWith: [],
       unknownPeers: [],
+      unknownHosts: [],
+      externalDNSHosts: [],
+      externalRouteReferences: [],
       ingress,
       ownedHosts: ["argo.a7k2p.pangu.qzz.io"],
       peerHosts: [],
@@ -125,4 +136,97 @@ describe("VPS 退役资源归属检查", () => {
     expect(plan.action).toBe("remove-routes");
     expect(plan.removeRoutes).toEqual(["argo.a7k2p.pangu.qzz.io"]);
   });
+  it("离线退役可重建当前和旧版本的自动域名，且不会误认自定义域名", () => {
+    const host = {
+      id: "20bdac8c-4889-470c-8c68-f49d071348f7",
+      name: "de",
+      kind: "nat" as const,
+      address: "192.0.2.10",
+      publicAddress: "192.0.2.20",
+      sshPort: 10022,
+      username: "root",
+      auth: "password" as const,
+      keyPath: "",
+      password: "",
+      jumpId: null,
+      tailscale: false,
+      namespace: "a7k2p",
+      zoneId: "zone",
+      zoneName: "pangu.qzz.io",
+      accountId: "account",
+      tunnelId: "tunnel-1",
+    };
+    for (const name of [
+      "hy2-direct.a7k2p.pangu.qzz.io",
+      "vless-ws-cdn.a7k2p.pangu.qzz.io",
+      "vless-ws-argo.a7k2p.pangu.qzz.io",
+      "node.a7k2p.pangu.qzz.io",
+      "cdn.a7k2p.pangu.qzz.io",
+      "argo.a7k2p.pangu.qzz.io",
+      "web.a7k2p.pangu.qzz.io",
+      "cdn-a7k2p.pangu.qzz.io",
+      "argo-a7k2p.pangu.qzz.io",
+      "web-a7k2p.pangu.qzz.io",
+    ]) expect(isGeneratedForVps(host, name)).toBe(true);
+    expect(isGeneratedForVps(host, "custom.example.net")).toBe(false);
+    expect(generatedDNS(host, "vless-ws-argo.a7k2p.pangu.qzz.io")).toEqual({
+      hostname: "vless-ws-argo.a7k2p.pangu.qzz.io",
+      type: "CNAME",
+      content: "tunnel-1.cfargotunnel.com",
+      proxied: true,
+    });
+    expect(generatedDNS(host, "cdn-a7k2p.pangu.qzz.io")).toEqual({
+      hostname: "cdn-a7k2p.pangu.qzz.io",
+      type: "A",
+      content: "192.0.2.20",
+      proxied: true,
+    });
+  });
+
+  it("其他 DNS 别名仍引用 Tunnel 时，保留 Tunnel 和对应路由", () => {
+    const ingress: TunnelIngress[] = [
+      { hostname: "argo.a7k2p.pangu.qzz.io", service: "http://127.0.0.1:18880" },
+      { service: "http_status:404" },
+    ];
+    const plan = planTunnelRetirement({
+      namespace: "a7k2p",
+      tunnelId: "tunnel-1",
+      tunnelName: "gungun-de-a7k2p-tunnel",
+      sharedWith: [],
+      unknownPeers: [],
+      unknownHosts: [],
+      externalDNSHosts: ["alias.example.net"],
+      externalRouteReferences: ["argo.a7k2p.pangu.qzz.io"],
+      ingress,
+      ownedHosts: ["argo.a7k2p.pangu.qzz.io"],
+      peerHosts: [],
+    });
+    expect(plan.action).toBe("keep");
+    expect(plan.keepRoutes).toEqual(["argo.a7k2p.pangu.qzz.io"]);
+    expect(plan.externalDNSHosts).toEqual(["alias.example.net"]);
+  });
+
+  it("Tunnel ID 仍有其他 CNAME 记录引用时，保留所有路由", () => {
+    const ingress: TunnelIngress[] = [
+      { hostname: "argo.a7k2p.pangu.qzz.io", service: "http://127.0.0.1:18880" },
+      { service: "http_status:404" },
+    ];
+    const plan = planTunnelRetirement({
+      namespace: "a7k2p",
+      tunnelId: "tunnel-1",
+      tunnelName: "gungun-de-a7k2p-tunnel",
+      sharedWith: [],
+      unknownPeers: [],
+      unknownHosts: [],
+      externalDNSHosts: ["legacy-alias.example.net"],
+      externalRouteReferences: [],
+      ingress,
+      ownedHosts: ["argo.a7k2p.pangu.qzz.io"],
+      peerHosts: [],
+    });
+    expect(plan.action).toBe("keep");
+    expect(plan.removeRoutes).toEqual([]);
+    expect(plan.keepRoutes).toEqual(["argo.a7k2p.pangu.qzz.io"]);
+  });
+
 });
