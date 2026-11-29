@@ -700,9 +700,20 @@ export default function CloudflarePage() {
         open={!!dnsEdit}
         onClose={() => setDNSEdit(null)}
         title={dnsEdit?.id ? "编辑 DNS 记录" : "新增 DNS 记录"}
+        footer={
+          <Button
+            form="cloudflare-dns-form"
+            type="submit"
+            loading={busy}
+            disabled={!!dnsEdit?.id && !dnsEdit.managed && !external}
+          >
+            确认保存
+          </Button>
+        }
       >
         {dnsEdit && (
           <form
+            id="cloudflare-dns-form"
             onSubmit={(e) => {
               e.preventDefault();
               if (!window.confirm(`确认保存 ${dnsEdit.name} 的 DNS 记录？`))
@@ -811,13 +822,6 @@ export default function CloudflarePage() {
                 </label>
               </>
             )}
-            <Button
-              type="submit"
-              loading={busy}
-              disabled={!!dnsEdit.id && !dnsEdit.managed && !external}
-            >
-              确认保存
-            </Button>
           </form>
         )}
       </Modal>
@@ -826,9 +830,20 @@ export default function CloudflarePage() {
         onClose={() => setRuleEdit(null)}
         title={ruleEdit?.id ? "编辑 Origin Rule" : "创建 Origin Rule"}
         description="回源端口只决定 Cloudflare 连接 VPS 的公网端口，无法设置 NAT 映射或 sing-box 监听。"
+        footer={
+          <Button
+            form="cloudflare-origin-form"
+            type="submit"
+            loading={busy}
+            disabled={!!ruleEdit?.id && !ruleEdit.managed && !external}
+          >
+            确认保存
+          </Button>
+        }
       >
         {ruleEdit && (
           <form
+            id="cloudflare-origin-form"
             onSubmit={(e) => {
               e.preventDefault();
               if (!window.confirm("确认修改此 Origin Rule？")) return;
@@ -955,13 +970,6 @@ export default function CloudflarePage() {
             {ruleEdit.id && !ruleEdit.managed && (
               <ExternalConfirmation checked={external} change={setExternal} />
             )}
-            <Button
-              type="submit"
-              loading={busy}
-              disabled={!!ruleEdit.id && !ruleEdit.managed && !external}
-            >
-              确认保存
-            </Button>
           </form>
         )}
       </Modal>
@@ -973,6 +981,11 @@ export default function CloudflarePage() {
           setRoute(null);
         }}
         title={tunnel?.name || "Tunnel 路由"}
+        footer={route ? (
+          <Button form="cloudflare-tunnel-route-form" type="submit" loading={busy}>
+            {route.operation === "remove" ? "确认删除路由" : "确认保存路由"}
+          </Button>
+        ) : undefined}
       >
         <p className="hint">
           关联 VPS：
@@ -1027,6 +1040,7 @@ export default function CloudflarePage() {
           ))}
         {route && (
           <form
+            id="cloudflare-tunnel-route-form"
             onSubmit={(e) => {
               e.preventDefault();
               if (
@@ -1059,9 +1073,6 @@ export default function CloudflarePage() {
                 }
               />
             </Field>
-            <Button type="submit" loading={busy}>
-              {route.operation === "remove" ? "确认删除路由" : "确认保存路由"}
-            </Button>
           </form>
         )}
       </Modal>

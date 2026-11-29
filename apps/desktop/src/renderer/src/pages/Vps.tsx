@@ -340,7 +340,30 @@ export default function Vps() {
               检查并退役 VPS
             </Button>
           </div>
-          <Modal wide open={!!retirementPreview} onClose={() => setRetirementPreview(null)} title={`退役 ${current.name}`} description="检查本地依赖、Cloudflare 资源和远程服务。共享、外部或无法确认归属的资源会保留。">
+          <Modal
+            wide
+            open={!!retirementPreview}
+            onClose={() => setRetirementPreview(null)}
+            title={`退役 ${current.name}`}
+            description="检查本地依赖、Cloudflare 资源和远程服务。共享、外部或无法确认归属的资源会保留。"
+            footer={
+              <>
+                <Button onClick={() => setRetirementPreview(null)}>取消</Button>
+                <Button
+                  variant="danger"
+                  disabled={!!retirementPreview?.local.blockers.length || (removeCloudflare && !retirementPreview?.cloudflare.verified) || (uninstallRemote && !retirementPreview?.remote.canUninstall) || pendingAction !== null}
+                  onClick={() => runAction("retire-vps", async () => {
+                    const taskId = await call<string>("retireVps", { vpsId: current.id, removeCloudflare, uninstallRemote });
+                    setRetirementPreview(null);
+                    setDetail({ taskId, vps: current.name });
+                    setDetailLabel("VPS 退役任务已提交，可在任务中心查看进度");
+                  }, "VPS 退役任务已加入队列")}
+                >
+                  确认退役并删除
+                </Button>
+              </>
+            }
+          >
             {retirementPreview && (
               <div className="grid gap-4">
                 <section className="grid gap-2">
@@ -393,15 +416,6 @@ export default function Vps() {
                   通过 SSH 卸载此 VPS 上的 Gungun 服务，并清理 fq 配置、备份和源站证书
                 </label>
                 <p className="hint">Cloudflare Zone 和 Edge 证书始终保留。未勾选的资源也会保留。</p>
-                <div className="form-actions">
-                  <Button onClick={() => setRetirementPreview(null)}>取消</Button>
-                  <Button variant="danger" disabled={!!retirementPreview.local.blockers.length || (removeCloudflare && !retirementPreview.cloudflare.verified) || (uninstallRemote && !retirementPreview.remote.canUninstall) || pendingAction !== null} onClick={() => runAction("retire-vps", async () => {
-                    const taskId = await call<string>("retireVps", { vpsId: current.id, removeCloudflare, uninstallRemote });
-                    setRetirementPreview(null);
-                    setDetail({ taskId, vps: current.name });
-                    setDetailLabel("VPS 退役任务已提交，可在任务中心查看进度");
-                  }, "VPS 退役任务已加入队列")}>确认退役并删除</Button>
-                </div>
               </div>
             )}
           </Modal>
@@ -462,9 +476,27 @@ export default function Vps() {
         }
         description="使用独立连接配置，不覆盖现有 SSH config。"
         wide
+        footer={
+          <>
+            <Button
+              type="button"
+              loading={testing}
+              disabled={testing || pendingAction !== null}
+              onClick={() => { void runConnectionTest(); }}
+            >
+              {testing ? "测试中…" : "测试连接"}
+            </Button>
+            <span className="grow" />
+            <Button type="button" disabled={testing || pendingAction !== null} onClick={() => setEditing(null)}>取消</Button>
+            <Button form="vps-edit-form" type="submit" variant="default" loading={pendingAction === "save-vps"} disabled={pendingAction !== null || testing}>
+              {pendingAction === "save-vps" ? "保存中…" : "保存 VPS"}
+            </Button>
+          </>
+        }
       >
         {editing && (
           <form
+            id="vps-edit-form"
             onSubmit={(e) => {
               e.preventDefault();
               void run(async () => {
@@ -654,27 +686,7 @@ export default function Vps() {
                 <Input value={editing.namespace} readOnly />
               </Field>
             </div>
-            <div className="form-actions sticky bottom-[-16px] z-10 border-t border-border bg-popover py-3 vps-form-actions">
-              <div className="flex w-full items-center gap-3">
-                <Button
-                  type="button"
-                  loading={testing}
-                  disabled={testing || pendingAction !== null}
-                  onClick={() => {
-                    void runConnectionTest();
-                  }}
-                >
-                  {testing ? "测试中…" : "测试连接"}
-                </Button>
-                <span className="grow" />
-                <Button type="button" disabled={testing || pendingAction !== null} onClick={() => setEditing(null)}>
-                  取消
-                </Button>
-                <Button type="submit" variant="default" loading={pendingAction === "save-vps"} disabled={pendingAction !== null || testing}>
-                  {pendingAction === "save-vps" ? "保存中…" : "保存 VPS"}
-                </Button>
-              </div>
-              {testResult && (
+            {testResult && (
                 <div
                   role={testResult.status === "failed" ? "alert" : "status"}
                   className={`inline-status-panel ${
@@ -747,8 +759,7 @@ export default function Vps() {
                     )}
                   </div>
                 </div>
-              )}
-            </div>
+            )}
           </form>
         )}
       </Modal>

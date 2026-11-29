@@ -72,6 +72,7 @@ export function Modal({
   title,
   description,
   children,
+  footer,
   wide = false,
 }: {
   open: boolean;
@@ -79,6 +80,7 @@ export function Modal({
   title: string;
   description?: string;
   children: ReactNode;
+  footer?: ReactNode;
   wide?: boolean;
 }) {
   return (
@@ -90,15 +92,28 @@ export function Modal({
     >
       <DialogContent
         className={cn(
-          "max-h-[85vh] overflow-y-auto sm:max-w-[540px]",
+          "flex max-h-[min(85vh,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[540px]",
           wide && "sm:max-w-[820px]",
         )}
       >
-        <DialogHeader>
+        <DialogHeader className="shrink-0 border-b border-border px-5 py-4 pr-12">
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>{description || ""}</DialogDescription>
+          {description ? <DialogDescription>{description}</DialogDescription> : null}
         </DialogHeader>
-        {children}
+        <div
+          data-slot="modal-scroll-body"
+          className="modal-scroll-body min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4"
+        >
+          {children}
+        </div>
+        {footer !== undefined && footer !== null ? (
+          <div
+            data-slot="modal-footer"
+            className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border bg-muted/40 px-5 py-3"
+          >
+            {footer}
+          </div>
+        ) : null}
       </DialogContent>
     </Dialog>
   );
@@ -160,22 +175,25 @@ export function Field({
         </small>
       )}
       {help && (
-        <Modal open={helpOpen} onClose={() => setHelpOpen(false)} title={help.title} description={help.description}>
+        <Modal
+          open={helpOpen}
+          onClose={() => setHelpOpen(false)}
+          title={help.title}
+          description={help.description}
+          footer={help.url ? (
+            <Button type="button" variant="default" onClick={() => {
+              void run(() => call("openExternal", help.url), "已在默认浏览器中打开官方页面");
+            }}>
+              <ExternalLink size={14} />
+              {help.linkLabel || "打开官方页面"}
+            </Button>
+          ) : undefined}
+        >
           {help.steps?.length ? (
             <ol className="list-decimal space-y-2 pl-5 text-sm leading-relaxed">
               {help.steps.map((step, index) => <li key={index}>{step}</li>)}
             </ol>
           ) : null}
-          {help.url && (
-            <div className="form-actions">
-              <Button type="button" variant="default" onClick={() => {
-                void run(() => call("openExternal", help.url), "已在默认浏览器中打开官方页面");
-              }}>
-                <ExternalLink size={14} />
-                {help.linkLabel || "打开官方页面"}
-              </Button>
-            </div>
-          )}
         </Modal>
       )}
     </div>
@@ -312,22 +330,23 @@ export function Confirm({
         onClose={() => setOpen(false)}
         title={title}
         description={description}
-      >
-        <div className="form-actions">
-          <Button onClick={() => setOpen(false)}>取消</Button>
-          <Button
-            variant="danger"
-            onClick={() => {
-              void run(async () => {
-                await onConfirm();
-                setOpen(false);
-              }, "已删除");
-            }}
-          >
-            确认删除
-          </Button>
-        </div>
-      </Modal>
+        footer={
+          <>
+            <Button onClick={() => setOpen(false)}>取消</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                void run(async () => {
+                  await onConfirm();
+                  setOpen(false);
+                }, "已删除");
+              }}
+            >
+              确认删除
+            </Button>
+          </>
+        }
+      />
     </>
   );
 }

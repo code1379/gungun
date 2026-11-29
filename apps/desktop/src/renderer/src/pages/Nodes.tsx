@@ -558,9 +558,16 @@ export default function Nodes() {
         onClose={() => setChain(null)}
         title="链式代理"
         description="按顺序选择节点：Mac → 第一跳 → 最终出口。参数始终从原始节点读取。"
+        footer={
+          <>
+            <Button type="button" disabled={!!chain && chain.nodeIds.length >= 8} onClick={() => chain && setChain({ ...chain, nodeIds: [...chain.nodeIds, ""] })}>添加一跳</Button>
+            <Button form="nodes-chain-form" type="submit" variant="default">保存链路</Button>
+          </>
+        }
       >
         {chain && (
           <form
+            id="nodes-chain-form"
             onSubmit={(e) => {
               e.preventDefault();
               void run(async () => {
@@ -655,21 +662,6 @@ export default function Nodes() {
               后续跳暂不支持 Hysteria2 / TUIC 的 UDP 拨号。请使用 VLESS、AnyTLS
               或 Snell 出口。QUIC 第一跳后仅支持 AnyTLS / Snell：当前核心 QUIC → VLESS 实测下载不稳定。保存后请测试完整链路。
             </p>
-            <div className="form-actions">
-              <Button
-                type="button"
-                disabled={chain.nodeIds.length >= 8}
-                onClick={() =>
-                  setChain({ ...chain, nodeIds: [...chain.nodeIds, ""] })
-                }
-              >
-                添加一跳
-              </Button>
-              <span className="grow" />
-              <Button type="submit" variant="default">
-                保存链路
-              </Button>
-            </div>
           </form>
         )}
       </Modal>
@@ -679,9 +671,11 @@ export default function Nodes() {
         title="编辑节点"
         description="仅修改本机节点。VPS 节点重新同步时以远程配置为准。"
         wide
+        footer={<Button form="nodes-edit-form" type="submit" variant="default">保存节点</Button>}
       >
         {editing && (
           <form
+            id="nodes-edit-form"
             onSubmit={(e) => {
               e.preventDefault();
               void run(async () => {
@@ -895,17 +889,36 @@ export default function Nodes() {
                 </label>
               </Field>
             </div>
-            <div className="form-actions">
-              <Button type="submit" variant="default">
-                保存节点
-              </Button>
-            </div>
           </form>
         )}
       </Modal>
-      <Modal open={!!tag} onClose={() => setTag(null)} title="分组设置">
+      <Modal
+        open={!!tag}
+        onClose={() => setTag(null)}
+        title="分组设置"
+        footer={
+          <>
+            {data.tags.some((item) => item.id === tag?.id) && (
+              <Confirm
+                title="删除这个分组？"
+                description="同时删除该组节点及引用它们的代理链；聚合组本身不存储节点。"
+                onConfirm={async () => {
+                  if (!tag) return;
+                  await call("delete", { kind: "tags", id: tag.id, confirmAffected: true });
+                  setTag(null);
+                  setTagId("all");
+                }}
+              >
+                删除分组
+              </Confirm>
+            )}
+            <Button form="nodes-tag-form" type="submit" variant="default">保存分组</Button>
+          </>
+        }
+      >
         {tag && (
           <form
+            id="nodes-tag-form"
             onSubmit={(e) => {
               e.preventDefault();
               void run(async () => {
@@ -968,29 +981,7 @@ export default function Nodes() {
                   ))}
               </Field>
             )}
-            <div className="form-actions">
-              {data.tags.some((t) => t.id === tag.id) && (
-                <Confirm
-                  title="删除这个分组？"
-                  description="同时删除该组节点及引用它们的代理链；聚合组本身不存储节点。"
-                  onConfirm={async () => {
-                    await call("delete", {
-                      kind: "tags",
-                      id: tag.id,
-                      confirmAffected: true,
-                    });
-                    setTag(null);
-                    setTagId("all");
-                  }}
-                >
-                  删除分组
-                </Confirm>
-              )}
-              <span className="grow" />
-              <Button type="submit" variant="default">
-                保存分组
-              </Button>
-            </div>
+
           </form>
         )}
       </Modal>
@@ -999,9 +990,16 @@ export default function Nodes() {
         onClose={() => setImportText(null)}
         title="导入节点"
         description="支持分享链接、V2Ray Base64 和 Mihomo YAML。"
+        footer={
+          <>
+            <Button type="button" onClick={() => { void run(async () => { const text = await call<string | null>("importFile"); if (text) setImportText(text); }); }}>从文件读取</Button>
+            <Button form="nodes-import-form" type="submit" variant="default">导入</Button>
+          </>
+        }
       >
         {importText !== null && (
           <form
+            id="nodes-import-form"
             onSubmit={(e) => {
               e.preventDefault();
               void run(async () => {
@@ -1038,23 +1036,6 @@ export default function Nodes() {
                 placeholder="粘贴节点分享链接或订阅内容"
               />
             </Field>
-            <div className="form-actions">
-              <Button
-                type="button"
-                onClick={() => {
-                  void run(async () => {
-                    const text = await call<string | null>("importFile");
-                    if (text) setImportText(text);
-                  });
-                }}
-              >
-                从文件读取
-              </Button>
-              <span className="grow" />
-              <Button type="submit" variant="default">
-                导入
-              </Button>
-            </div>
           </form>
         )}
       </Modal>
@@ -1063,6 +1044,20 @@ export default function Nodes() {
         onClose={() => setDetails(null)}
         title="详情与测试结果"
         wide
+        footer={details ? (
+          <Confirm
+            title="删除此项？"
+            description={isChain
+              ? "删除保存的代理链，原始节点保留。"
+              : `删除节点将影响这些链路：${data.chains.filter((item) => item.nodeIds.includes(details)).map((item) => item.name).join("、") || "无"}。确认后会同时删除受影响链路。`}
+            onConfirm={async () => {
+              await call("delete", { kind: isChain ? "chains" : "nodes", id: details, confirmAffected: true });
+              setDetails(null);
+            }}
+          >
+            删除{isChain ? "链路" : "节点"}
+          </Confirm>
+        ) : undefined}
       >
         {details && (
           <>
@@ -1112,31 +1107,7 @@ export default function Nodes() {
             ) : (
               <p className="quiet">尚未测试。请在节点操作菜单中发起测试。</p>
             )}
-            <div className="form-actions">
-              <Confirm
-                title="删除此项？"
-                description={
-                  isChain
-                    ? "删除保存的代理链，原始节点保留。"
-                    : `删除节点将影响这些链路：${
-                        data.chains
-                          .filter((c) => c.nodeIds.includes(details))
-                          .map((c) => c.name)
-                          .join("、") || "无"
-                      }。确认后会同时删除受影响链路。`
-                }
-                onConfirm={async () => {
-                  await call("delete", {
-                    kind: isChain ? "chains" : "nodes",
-                    id: details,
-                    confirmAffected: true,
-                  });
-                  setDetails(null);
-                }}
-              >
-                删除{isChain ? "链路" : "节点"}
-              </Confirm>
-            </div>
+
           </>
         )}
       </Modal>
@@ -1146,6 +1117,18 @@ export default function Nodes() {
         title="优选 IP"
         description="仅临时替换 Address，保留 Host、SNI 和协议参数。应用后只修改本机节点。"
         wide
+        footer={
+          <>
+            <Button onClick={() => { void run(async () => setAddresses((await call<string[]>("candidateIPs")).join("\n"))); }}>获取 Cloudflare 候选 IP</Button>
+            <Button
+              variant="default"
+              disabled={!addresses.trim()}
+              onClick={() => { void run(async () => setOptTask(await call<string>("optimize", { nodeId: optimizing!.id, addresses: addresses.trim().split(/\s+/), sourceId: displaySource })), "优选任务已加入队列"); }}
+            >
+              测试真实延迟和速度
+            </Button>
+          </>
+        }
       >
         {optimizing && (
           <>
@@ -1156,38 +1139,6 @@ export default function Nodes() {
                 onChange={(e) => setAddresses(e.target.value)}
               />
             </Field>
-            <div className="actions">
-              <Button
-                onClick={() => {
-                  void run(async () =>
-                    setAddresses(
-                      (await call<string[]>("candidateIPs")).join("\n"),
-                    ),
-                  );
-                }}
-              >
-                获取 Cloudflare 候选 IP
-              </Button>
-              <Button
-                variant="default"
-                disabled={!addresses.trim()}
-                onClick={() => {
-                  void run(
-                    async () =>
-                      setOptTask(
-                        await call<string>("optimize", {
-                          nodeId: optimizing.id,
-                          addresses: addresses.trim().split(/\s+/),
-                          sourceId: displaySource,
-                        }),
-                      ),
-                    "优选任务已加入队列",
-                  );
-                }}
-              >
-                测试真实延迟和速度
-              </Button>
-            </div>
             {optTask && (
               <p className="hint">
                 {data.tasks.find((t) => t.id === optTask)?.state === "running"

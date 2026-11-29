@@ -433,9 +433,11 @@ export default function Network() {
         title="网站与端口转发"
         description="填写目标地址和端口，自动管理 DNS、Caddy、证书与失败回滚。"
         wide
+        footer={<Button form="network-website-form" type="submit" variant="default">部署网站</Button>}
       >
         {website && (
           <form
+            id="network-website-form"
             onSubmit={(e) => {
               e.preventDefault();
               void run(async () => {
@@ -557,11 +559,6 @@ export default function Network() {
                   </Select>
                 </Field>
               )}
-            </div>
-            <div className="form-actions">
-              <Button type="submit" variant="default">
-                部署网站
-              </Button>
             </div>
           </form>
         )}
