@@ -62,6 +62,8 @@ export default function Settings() {
   const tailscale = tailscaleResult && typeof tailscaleResult === "object"
     ? tailscaleResult as {
         available?: boolean;
+        installed?: boolean;
+        commandPath?: string;
         error?: string;
         BackendState?: string;
         Self?: { HostName?: string; TailscaleIPs?: string[] };
@@ -71,14 +73,16 @@ export default function Settings() {
   const tailscaleTitle = !tailscale
     ? ""
     : tailscale.available === false
-      ? "未检测到本机 Tailscale"
+      ? tailscale.installed
+        ? "Tailscale 已安装，但 CLI 不可用"
+        : "未检测到本机 Tailscale"
       : tailscaleConnected
         ? "Tailscale 已连接"
         : "Tailscale 已安装，但尚未连接";
   const tailscaleDescription = !tailscale
     ? ""
     : tailscale.available === false
-      ? "没有找到本机 tailscale 命令。请先安装并启动 Tailscale 客户端。"
+      ? tailscale.error || "没有找到 Tailscale.app 或 tailscale CLI。"
       : tailscaleConnected
         ? `${tailscale.Self?.HostName || "本机"} · ${(tailscale.Self?.TailscaleIPs || []).join("、") || "已加入 Tailnet"}`
         : tailscale.error || `当前状态：${tailscale.BackendState || "未知"}`;
@@ -400,8 +404,8 @@ export default function Settings() {
           </div>
           {sshMessage && <div className="inline-status-panel success"><CheckCircle2 size={16} /><span>{sshMessage}</span></div>}
           {tailscale && (
-            <div className={`inline-status-panel ${tailscaleConnected ? "success" : tailscale.available === false ? "error" : "warning"}`}>
-              {tailscaleConnected ? <CheckCircle2 size={16} /> : tailscale.available === false ? <AlertCircle size={16} /> : <Info size={16} />}
+            <div className={`inline-status-panel ${tailscaleConnected ? "success" : tailscale.available === false ? (tailscale.installed ? "warning" : "error") : "warning"}`}>
+              {tailscaleConnected ? <CheckCircle2 size={16} /> : tailscale.available === false && !tailscale.installed ? <AlertCircle size={16} /> : <Info size={16} />}
               <div className="inline-status-content">
                 <strong>{tailscaleTitle}</strong>
                 <p>{tailscaleDescription}</p>
