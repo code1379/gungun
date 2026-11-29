@@ -46,7 +46,7 @@ describe("Tailscale CLI discovery", () => {
     const root = await mkdtemp(join(tmpdir(), "gungun-tailscale-empty-"));
     roots.push(root);
 
-    await expect(locateTailscaleCLI("darwin", "", root)).resolves.toEqual({
+    await expect(locateTailscaleCLI("darwin", "", root, false)).resolves.toEqual({
       path: null,
       installed: false,
     });
