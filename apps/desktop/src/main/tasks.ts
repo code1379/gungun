@@ -36,8 +36,8 @@ export class TaskCenter {
     private limit = 4,
   ) {}
 
-  submit(type: string, vpsId: string | null, run: TaskRun, summary?: string, retryFactory?: TaskRunFactory) {
-    const task = this.store.task(type, vpsId, summary);
+  submit(type: string, vpsId: string | null, run: TaskRun, summary?: string, retryFactory?: TaskRunFactory, resourceName?: string) {
+    const task = this.store.task(type, vpsId, summary, resourceName);
     if (retryFactory) this.retryFactories.set(task.id, retryFactory);
     this.pending.push({ task, run, controller: new AbortController() });
     this.notify();
@@ -55,7 +55,7 @@ export class TaskCenter {
     if (task.state !== "failed") throw new Error("只有失败的任务可以重新执行");
     const factory = this.retryFactories.get(id);
     if (!factory) throw new Error("此任务没有可用的重试上下文，请从原功能页面重新提交");
-    return this.submit(task.type, task.vpsId, factory(), task.summary, factory);
+    return this.submit(task.type, task.vpsId, factory(), task.summary, factory, task.resourceName);
   }
 
   cancel(id: string) {

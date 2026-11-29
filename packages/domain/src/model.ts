@@ -199,6 +199,8 @@ export interface Task {
   /** Distinguishes short synchronous operation records from queued background tasks. */
   kind?: "operation" | "task";
   durationMs?: number;
+  /** Stable display name for a target that may be removed before the task finishes. */
+  resourceName?: string;
   output?: unknown;
   summary?: string;
   canRetry?: boolean;

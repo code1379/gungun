@@ -18,6 +18,7 @@ import {
 } from "./cloudflare";
 import type { SSH } from "./ssh";
 import type { Store } from "./store";
+import { StepFallbackError, type Step } from "./tasks";
 
 export interface ExpectedDNSRecord {
   hostname: string;
@@ -812,9 +813,10 @@ export class VpsRetirement {
   async retire(
     vpsId: string,
     options: { removeCloudflare: boolean; uninstallRemote: boolean },
+    taskStep: Step,
   ): Promise<VpsRetirementSummary> {
     return withCloudflareMutation(async () => {
-      const preview = await this.preview(vpsId);
+      const preview = await taskStep("重新核验退役资源", async () => this.preview(vpsId));
       if (preview.local.blockers.length)
         throw new Error(`此 VPS 暂时不能删除：${preview.local.blockers.join("；")}`);
       if (options.removeCloudflare && !preview.cloudflare.verified)
@@ -837,16 +839,18 @@ export class VpsRetirement {
       if (options.removeCloudflare) {
         const cf = this.client();
         for (const item of preview.cloudflare.dns.filter((entry) => entry.action === "delete")) {
+          await taskStep(`删除 DNS：${item.hostname}`, async () => {
           const path = `/zones/${vps.zoneId}/dns_records/${item.id}`;
           const current = await cf.request<DNSRecord>(path);
           if (digest(current) !== item.revision || current.comment !== "Gungun managed")
             throw new Error(`DNS ${item.hostname} 已发生变化，停止删除；请重新检查资源`);
           await cf.request(path, "DELETE");
-          this.store.audit("vpsRetireDns", `${vps.id}/${item.hostname}`, true);
           summary.dnsDeleted++;
+          });
         }
 
         for (const item of preview.cloudflare.origins.filter((entry) => entry.action === "delete")) {
+          await taskStep(`删除 Origin Rule：${item.hostname}`, async () => {
           const rules = await cf.originRules(vps.zoneId);
           const rule = rules.rules.find((candidate) => candidate.id === item.id);
           if (!rule || digest(rule) !== item.revision || !managedRule(rule) || rule.ref !== originRef(item.hostname))
@@ -859,12 +863,13 @@ export class VpsRetirement {
               "DELETE",
             );
           }
-          this.store.audit("vpsRetireOrigin", `${vps.id}/${item.hostname}`, true);
           summary.originRulesDeleted++;
+          });
         }
 
         const tunnel = preview.cloudflare.tunnel;
         if (tunnel.action === "delete") {
+          await taskStep(`删除 Cloudflare Tunnel：${tunnel.name}`, async () => {
           const accountId = vps.accountId || (await cf.zones()).find((zone) => zone.id === vps.zoneId)?.account.id;
           if (!accountId) throw new Error("无法确认 Cloudflare Account，停止删除 Tunnel");
           const currentTunnels = await cf.pages<{ id: string; name: string }>(
@@ -896,9 +901,10 @@ export class VpsRetirement {
             throw new Error("Tunnel 归属、引用或路由配置已变化，停止删除；请重新检查资源");
           await cf.request(`/accounts/${accountId}/cfd_tunnel/${vps.tunnelId}`, "DELETE");
           this.store.removeLocal(`tunnelRoutes:${accountId}:${vps.tunnelId}`);
-          this.store.audit("vpsRetireTunnel", `${vps.id}/${vps.tunnelId}`, true);
           summary.tunnelDeleted = true;
+          });
         } else if (tunnel.action === "remove-routes") {
+          await taskStep(`清理 Cloudflare Tunnel 路由：${tunnel.name || vps.tunnelId}`, async () => {
           const accountId = vps.accountId || (await cf.zones()).find((zone) => zone.id === vps.zoneId)?.account.id;
           if (!accountId) throw new Error("无法确认 Cloudflare Account，停止修改 Tunnel");
           const path = `/accounts/${accountId}/cfd_tunnel/${vps.tunnelId}/configurations`;
@@ -929,14 +935,23 @@ export class VpsRetirement {
               `tunnelRoutes:${accountId}:${vps.tunnelId}`,
               next.flatMap((entry) => entry.hostname ? [entry.hostname] : []),
             );
-            this.store.audit("vpsRetireTunnelRoutes", `${vps.id}/${vps.tunnelId}`, true);
           }
+        }
+          });
+        } else if (tunnel.action === "keep") {
+          await taskStep("保留 Cloudflare Tunnel", async () => {
+            throw new StepFallbackError(tunnel.reason);
+          });
         }
       } else {
         summary.warnings.push("已选择保留 Cloudflare 资源");
+        await taskStep("保留 Cloudflare 资源", async () => {
+          throw new StepFallbackError("按用户选择保留 Cloudflare DNS、Origin Rules 和 Tunnel");
+        });
       }
 
       if (options.uninstallRemote) {
+        await taskStep("卸载远程 Gungun 服务并清理源站文件", async () => {
         const sudo = vps.username === "root" ? "" : "sudo -n ";
         const command = [
           "set -e",
@@ -946,10 +961,18 @@ export class VpsRetirement {
         ].join(" && ");
         await this.ssh.run(vps, command, "", 120000);
         summary.remoteUninstalled = true;
-      } else if (preview.remote.fqInstalled) {
-        summary.warnings.push("远程 Gungun 服务、配置和源站证书仍保留在 VPS 上");
+        });
+      } else {
+        const message = preview.remote.sshReachable
+          ? "按用户选择保留远程 Gungun 服务、配置和源站证书"
+          : "SSH 不可用，跳过远程卸载；远程服务、配置和源站证书无法清理";
+        if (preview.remote.fqInstalled || !preview.remote.sshReachable) summary.warnings.push(message);
+        await taskStep("跳过远程卸载", async () => {
+          throw new StepFallbackError(message);
+        });
       }
 
+      await taskStep("清理本地 VPS、节点和 SSH 主机记录", async () => {
       const active = this.store.local<{ kind: "node" | "chain"; id: string }>("activeProxy");
       if (active) {
         const nodes = this.store.all<ProxyNode>("nodes");
@@ -971,12 +994,16 @@ export class VpsRetirement {
         )
       )
         this.store.forgetHostKey(`${vps.address}:${vps.sshPort}`);
-      try {
-        await this.ssh.refreshConfigIfPresent();
-      } catch (error) {
-        summary.warnings.push(`VPS 已删除，但独立 SSH config 更新失败：${String(error)}`);
-      }
-      this.store.audit("vpsRetire", vps.id, true);
+      });
+      await taskStep("刷新本机 SSH config", async () => {
+        try {
+          await this.ssh.refreshConfigIfPresent();
+        } catch (error) {
+          const warning = `VPS 已删除，但独立 SSH config 更新失败：${String(error)}`;
+          summary.warnings.push(warning);
+          throw new StepFallbackError(warning);
+        }
+      });
       this.notify();
       return summary;
     });
