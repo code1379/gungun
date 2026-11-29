@@ -449,8 +449,9 @@ export default function CloudflarePage() {
                       </Button>
                       <Button
                         variant="ghost"
+                        loading={busyAction === "dnsDelete"}
                         disabled={busy}
-                        loading={busyAction === "dnsDelete"} disabled={busy} onClick={() => remove("dnsDelete", r, r.name)}
+                        onClick={() => remove("dnsDelete", r, r.name)}
                       >
                         删除
                       </Button>
@@ -497,8 +498,9 @@ export default function CloudflarePage() {
                   </TableCell>
                   <TableCell>
                     <Button
+                      loading={busyAction === "ingressRead"}
                       disabled={busy}
-                      loading={busyAction === "ingressRead"} disabled={busy} onClick={() => void run(() => inspectTunnel(t))}
+                      onClick={() => void run(() => inspectTunnel(t))}
                     >
                       查看路由
                     </Button>
@@ -669,7 +671,6 @@ export default function CloudflarePage() {
                       </Button>
                       <Button
                         variant="ghost"
-                        disabled={busy}
                         loading={busyAction === "originDelete"}
                         disabled={busy}
                         onClick={() =>
