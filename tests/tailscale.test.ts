@@ -36,7 +36,7 @@ describe("Tailscale CLI discovery", () => {
     roots.push(root);
     await mkdir(join(root, "Applications", "Tailscale.app", "Contents"), { recursive: true });
 
-    await expect(locateTailscaleCLI("darwin", "", root)).resolves.toEqual({
+    await expect(locateTailscaleCLI("darwin", "", root, false)).resolves.toEqual({
       path: null,
       installed: true,
     });
