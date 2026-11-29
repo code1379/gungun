@@ -76,6 +76,7 @@ export default function CloudflarePage() {
   const [accountId, setAccount] = useState("");
   const [tab, setTab] = useState<string>("overview");
   const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [connected, setConnected] = useState(false);
   const [dns, setDNS] = useState<DNS[]>([]);
@@ -180,11 +181,13 @@ export default function CloudflarePage() {
   }, [load]);
   const mutate = async (action: string, extra: Record<string, unknown>) => {
     setBusy(true);
+    setBusyAction(action);
     try {
       await request(action, extra);
       await load();
     } finally {
       setBusy(false);
+      setBusyAction(null);
     }
   };
   const remove = (action: string, item: DNS | Rule, name: string) => {
@@ -206,9 +209,16 @@ export default function CloudflarePage() {
     );
   };
   const inspectTunnel = async (item: Tunnel) => {
+    setBusy(true);
+    setBusyAction("ingressRead");
     setIngress(null);
     setTunnel(item);
-    setIngress(await request<Ingress>("ingress", { id: item.id }));
+    try {
+      setIngress(await request<Ingress>("ingress", { id: item.id }));
+    } finally {
+      setBusy(false);
+      setBusyAction(null);
+    }
   };
   return (
     <>
@@ -218,6 +228,7 @@ export default function CloudflarePage() {
         leading={<Cloud size={24} />}
         actions={
           <Button
+            loading={busy}
             disabled={busy}
             onClick={() =>
               void run(async () => {
@@ -353,7 +364,7 @@ export default function CloudflarePage() {
               ))}
             </Select>
             <Button
-              disabled={!zone || busy}
+              loading={busyAction === "dnsSave"} disabled={!zone || busy}
               onClick={() => {
                 setExternal(false);
                 setAdopt(false);
@@ -439,7 +450,7 @@ export default function CloudflarePage() {
                       <Button
                         variant="ghost"
                         disabled={busy}
-                        onClick={() => remove("dnsDelete", r, r.name)}
+                        loading={busyAction === "dnsDelete"} disabled={busy} onClick={() => remove("dnsDelete", r, r.name)}
                       >
                         删除
                       </Button>
@@ -487,7 +498,7 @@ export default function CloudflarePage() {
                   <TableCell>
                     <Button
                       disabled={busy}
-                      onClick={() => void run(() => inspectTunnel(t))}
+                      loading={busyAction === "ingressRead"} disabled={busy} onClick={() => void run(() => inspectTunnel(t))}
                     >
                       查看路由
                     </Button>
@@ -522,12 +533,15 @@ export default function CloudflarePage() {
               placeholder={`cdn.xxx.${zone?.name || "example.com"}`}
             />
             <Button
+              loading={busyAction === "edgeCheck"}
               disabled={busy || !hostname}
-              onClick={() =>
-                void run(async () =>
-                  setEdge(await request<Edge>("edge", { data: hostname })),
-                )
-              }
+              onClick={() => {
+                void run(async () => {
+                  setBusyAction("edgeCheck");
+                  try { setEdge(await request<Edge>("edge", { data: hostname })); }
+                  finally { setBusyAction(null); }
+                });
+              }}
             >
               检查覆盖
             </Button>
@@ -655,6 +669,8 @@ export default function CloudflarePage() {
                       </Button>
                       <Button
                         variant="ghost"
+                        disabled={busy}
+                        loading={busyAction === "originDelete"}
                         disabled={busy}
                         onClick={() =>
                           remove(
@@ -971,7 +987,7 @@ export default function CloudflarePage() {
         }}
         title={tunnel?.name || "Tunnel 路由"}
         footer={route ? (
-          <Button form="cloudflare-tunnel-route-form" type="submit" loading={busy}>
+          <Button form="cloudflare-tunnel-route-form" type="submit" loading={busyAction === "ingressSave"} disabled={busy}>
             {route.operation === "remove" ? "确认删除路由" : "确认保存路由"}
           </Button>
         ) : undefined}

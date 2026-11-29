@@ -28,6 +28,7 @@ export default function Tasks() {
   const { data, call, run } = useApp();
   const [expandedTasks, setExpandedTasks] = useState<Record<string, boolean>>({});
   const [retryingTaskId, setRetryingTaskId] = useState<string | null>(null);
+  const [cancellingTaskId, setCancellingTaskId] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | "running" | "success" | "failed" | "cancelled">("all");
   const [query, setQuery] = useState("");
   if (!data) return null;
@@ -125,12 +126,15 @@ export default function Tasks() {
                                 size="sm"
                                 variant="ghost"
                                 className="task-cancel-button"
-                                disabled={task.state === "cancelling"}
+                                loading={task.state === "cancelling" || cancellingTaskId === task.id}
+                                disabled={task.state === "cancelling" || cancellingTaskId !== null}
                                 onClick={() => {
-                                  void run(
-                                    () => call("cancelTask", { id: task.id }),
-                                    task.state === "queued" ? "任务已取消" : "已发送中断请求",
-                                  );
+                                  if (cancellingTaskId) return;
+                                  void run(async () => {
+                                    setCancellingTaskId(task.id);
+                                    try { await call("cancelTask", { id: task.id }); }
+                                    finally { setCancellingTaskId(null); }
+                                  }, task.state === "queued" ? "任务已取消" : "已发送中断请求");
                                 }}
                               >
                                 <XCircle size={14} />

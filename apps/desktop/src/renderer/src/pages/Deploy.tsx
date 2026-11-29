@@ -365,7 +365,7 @@ export default function Deploy() {
                     >
                       {installingFq ? "正在加入任务…" : "安装 fq"}
                     </Button>
-                    <Button variant="outline" onClick={() => readRemote(vps.id)}>
+                    <Button variant="outline" loading={remoteStatus === "loading"} disabled={remoteStatus === "loading"} onClick={() => readRemote(vps.id)}>
                       重新读取
                     </Button>
                   </div>
@@ -380,7 +380,7 @@ export default function Deploy() {
             ) : vps && remoteStatus === "error" ? (
               <Empty
                 title="读取 VPS 配置失败"
-                action={<Button onClick={() => readRemote(vps.id)}>重试</Button>}
+                action={<Button loading={remoteStatus === "loading"} disabled={remoteStatus === "loading"} onClick={() => readRemote(vps.id)}>重试</Button>}
               >
                 {remoteError}
               </Empty>

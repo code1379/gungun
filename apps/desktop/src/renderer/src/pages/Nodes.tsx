@@ -31,6 +31,14 @@ export default function Nodes() {
   const [optimizing, setOptimizing] = useState<ProxyNode | null>(null);
   const [addresses, setAddresses] = useState("");
   const [optTask, setOptTask] = useState("");
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const runAction = (id: string, action: () => Promise<unknown>, success = "") => {
+    if (pendingAction) return;
+    void run(async () => {
+      setPendingAction(id);
+      try { await action(); } finally { setPendingAction(null); }
+    }, success);
+  };
 
   useEffect(() => {
     if (!menu) return;
@@ -91,15 +99,12 @@ export default function Nodes() {
         .map((subject) => subject.id)
     : undefined;
   const test = (speed: boolean, subjectIds?: string[]) =>
-    run(
-      () => call("test", { tagId, sourceIds, speed, subjectIds }),
-      "测速任务已加入队列",
-    );
+    runAction(speed ? "test-speed" : "test-latency", () => call("test", { tagId, sourceIds, speed, subjectIds }), "测速任务已加入队列");
   const addNode = () => {
     let target = currentTag;
     if (!target || target.kind === "aggregate")
       target = data.tags.find((t) => t.kind === "manual");
-    void run(async () => {
+    runAction("add-node", async () => {
       if (!target) {
         target = {
           id: randomUUID(),
@@ -136,6 +141,7 @@ export default function Nodes() {
         actions={
           <>
             <Button
+              disabled={pendingAction !== null}
               onClick={() =>
                 setTag({
                   id: randomUUID(),
@@ -151,6 +157,7 @@ export default function Nodes() {
             </Button>
             <Button
               variant="default"
+              disabled={pendingAction !== null}
               onClick={() =>
                 isChain
                   ? setChain({
@@ -219,8 +226,8 @@ export default function Nodes() {
             onClick={() => {
               void test(false, batchSubjectIds);
             }}
-            loading={activeTest}
-            disabled={!subjects.length || activeTest}
+            loading={activeTest || pendingAction === "test-latency"}
+            disabled={!subjects.length || activeTest || pendingAction !== null}
           >
             <Activity size={15} />
             一键测试真连接延迟
@@ -229,8 +236,8 @@ export default function Nodes() {
             onClick={() => {
               void test(true, batchSubjectIds);
             }}
-            loading={activeTest}
-            disabled={!subjects.length || activeTest}
+            loading={activeTest || pendingAction === "test-speed"}
+            disabled={!subjects.length || activeTest || pendingAction !== null}
           >
             <Gauge size={15} />
             一键多线程测试延迟和速度
@@ -323,9 +330,10 @@ export default function Nodes() {
           </Button>
         )}
         <Button
+          loading={pendingAction === "export-mihomo"}
+          disabled={pendingAction !== null}
           onClick={() => {
-            void run(
-              () => call("export", { tagId, format: "mihomo", subjectIds: batchSubjectIds }),
+            runAction("export-mihomo", () => call("export", { tagId, format: "mihomo", subjectIds: batchSubjectIds }),
               "已导出 Mihomo YAML",
             );
           }}
@@ -335,9 +343,10 @@ export default function Nodes() {
         </Button>
         {!isChain && (
           <Button
+            loading={pendingAction === "export-base64"}
+            disabled={pendingAction !== null}
             onClick={() => {
-              void run(
-                () => call("export", { tagId, format: "base64", subjectIds: batchSubjectIds }),
+              runAction("export-base64", () => call("export", { tagId, format: "base64", subjectIds: batchSubjectIds }),
                 "已复制 V2Ray Base64 订阅到剪贴板",
               );
             }}
@@ -567,7 +576,7 @@ export default function Nodes() {
         footer={
           <>
             <Button type="button" disabled={!!chain && chain.nodeIds.length >= 8} onClick={() => chain && setChain({ ...chain, nodeIds: [...chain.nodeIds, ""] })}>添加一跳</Button>
-            <Button form="nodes-chain-form" type="submit" variant="default">保存链路</Button>
+            <Button form="nodes-chain-form" type="submit" variant="default" loading={pendingAction === "save-chain"} disabled={pendingAction !== null}>{pendingAction === "save-chain" ? "保存中…" : "保存链路"}</Button>
           </>
         }
       >
@@ -576,7 +585,7 @@ export default function Nodes() {
             id="nodes-chain-form"
             onSubmit={(e) => {
               e.preventDefault();
-              void run(async () => {
+              runAction("save-chain", async () => {
                 await call("saveChain", chain);
                 setChain(null);
               }, "代理链已保存");
@@ -684,7 +693,7 @@ export default function Nodes() {
             id="nodes-edit-form"
             onSubmit={(e) => {
               e.preventDefault();
-              void run(async () => {
+              runAction("save-node", async () => {
                 await call("saveNode", editing);
                 setEditing(null);
               }, "节点已保存");
@@ -918,7 +927,7 @@ export default function Nodes() {
                 删除分组
               </Confirm>
             )}
-            <Button form="nodes-tag-form" type="submit" variant="default">保存分组</Button>
+            <Button form="nodes-tag-form" type="submit" variant="default" loading={pendingAction === "save-tag"} disabled={pendingAction !== null}>{pendingAction === "save-tag" ? "保存中…" : "保存分组"}</Button>
           </>
         }
       >
@@ -927,7 +936,7 @@ export default function Nodes() {
             id="nodes-tag-form"
             onSubmit={(e) => {
               e.preventDefault();
-              void run(async () => {
+              runAction("save-tag", async () => {
                 await call("saveTag", tag);
                 setTagId(tag.id);
                 setTag(null);
@@ -998,8 +1007,8 @@ export default function Nodes() {
         description="支持分享链接、V2Ray Base64 和 Mihomo YAML。"
         footer={
           <>
-            <Button type="button" onClick={() => { void run(async () => { const text = await call<string | null>("importFile"); if (text) setImportText(text); }); }}>从文件读取</Button>
-            <Button form="nodes-import-form" type="submit" variant="default">导入</Button>
+            <Button type="button" loading={pendingAction === "import-file"} disabled={pendingAction !== null} onClick={() => runAction("import-file", async () => { const text = await call<string | null>("importFile"); if (text) setImportText(text); })}>从文件读取</Button>
+            <Button form="nodes-import-form" type="submit" variant="default" loading={pendingAction === "import"} disabled={pendingAction !== null}>{pendingAction === "import" ? "导入中…" : "导入"}</Button>
           </>
         }
       >
@@ -1008,7 +1017,7 @@ export default function Nodes() {
             id="nodes-import-form"
             onSubmit={(e) => {
               e.preventDefault();
-              void run(async () => {
+              runAction("import", async () => {
                 let target = currentTag;
                 if (!target || target.kind === "aggregate") {
                   target = data.tags.find((t) => t.kind === "manual");
@@ -1125,11 +1134,12 @@ export default function Nodes() {
         wide
         footer={
           <>
-            <Button onClick={() => { void run(async () => setAddresses((await call<string[]>("candidateIPs")).join("\n"))); }}>获取 Cloudflare 候选 IP</Button>
+            <Button loading={pendingAction === "candidate-ips"} disabled={pendingAction !== null} onClick={() => runAction("candidate-ips", async () => setAddresses((await call<string[]>("candidateIPs")).join("\n")))}>获取 Cloudflare 候选 IP</Button>
             <Button
               variant="default"
-              disabled={!addresses.trim()}
-              onClick={() => { void run(async () => setOptTask(await call<string>("optimize", { nodeId: optimizing!.id, addresses: addresses.trim().split(/\s+/), sourceId: displaySource })), "优选任务已加入队列"); }}
+              loading={!!optTask && data.tasks.some((task) => task.id === optTask && ["queued", "running", "cancelling"].includes(task.state))}
+              disabled={!addresses.trim() || pendingAction !== null || (!!optTask && data.tasks.some((task) => task.id === optTask && ["queued", "running", "cancelling"].includes(task.state)))}
+              onClick={() => { runAction("optimize", async () => setOptTask(await call<string>("optimize", { nodeId: optimizing!.id, addresses: addresses.trim().split(/\s+/), sourceId: displaySource })), "优选任务已加入队列"); }}
             >
               测试真实延迟和速度
             </Button>
@@ -1167,9 +1177,10 @@ export default function Nodes() {
                       </span>
                     ) : (
                       <Button
+                        loading={pendingAction === `apply-ip-${r.address}`}
+                        disabled={pendingAction !== null}
                         onClick={() => {
-                          void run(
-                            () =>
+                          runAction(`apply-ip-${r.address}`, () =>
                               call("applyIP", {
                                 nodeId: optimizing.id,
                                 address: r.address,

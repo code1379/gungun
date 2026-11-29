@@ -744,6 +744,7 @@ export default function Vps() {
                           <Button
                             type="button"
                             variant="default"
+                            loading={testing}
                             disabled={testing || pendingAction !== null}
                             onClick={() => {
                               void trustHostAndContinue(testResult.challenge);
