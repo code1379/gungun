@@ -75,7 +75,7 @@ export default function Tasks() {
                             <h2>{task.type}</h2>
                             {task.kind === "operation" && <Badge>操作记录</Badge>}
                             <p>
-                              {data.vps.find((vps) => vps.id === task.vpsId)?.name || "本机任务"}
+                              {task.resourceName || data.vps.find((vps) => vps.id === task.vpsId)?.name || "本机任务"}
                               {" · "}
                               {new Date(task.createdAt).toLocaleString()}
                               {task.durationMs !== undefined ? ` · ${task.durationMs} ms` : ""}

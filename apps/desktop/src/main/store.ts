@@ -56,6 +56,38 @@ export class Store {
       }
       this.saveLocal("cloudflareAuditMigrated", true);
     }
+    // Fold legacy per-resource VPS retirement operation records into their parent task.
+    const tasks = this.all<Task>("tasks");
+    const retirementParents = tasks.filter((task) => task.kind === "task" && task.type === "退役 VPS" && task.vpsId);
+    const retirementChildren = tasks.filter((task) =>
+      task.kind === "operation" && /^vpsRetire(?:Dns|Origin|Tunnel|TunnelRoutes)?$/.test(task.type),
+    );
+    for (const child of retirementChildren) {
+      const resource = child.steps[0]?.name || "";
+      const vpsId = resource.split("/", 1)[0];
+      if (!vpsId) continue;
+      const childTime = Date.parse(child.createdAt);
+      const parent = retirementParents
+        .filter((task) => task.vpsId === vpsId)
+        .filter((task) => Math.abs(Date.parse(task.createdAt) - childTime) <= 30 * 60 * 1000)
+        .sort((a, b) => Math.abs(Date.parse(a.createdAt) - childTime) - Math.abs(Date.parse(b.createdAt) - childTime))[0];
+      if (!parent) continue;
+      const detail = resource.slice(vpsId.length + 1) || vpsId;
+      const names: Record<string, string> = {
+        vpsRetireDns: `删除 DNS：${detail}`,
+        vpsRetireOrigin: `删除 Origin Rule：${detail}`,
+        vpsRetireTunnel: `删除 Cloudflare Tunnel：${detail}`,
+        vpsRetireTunnelRoutes: `清理 Cloudflare Tunnel 路由：${detail}`,
+        vpsRetire: "完成 VPS 退役",
+      };
+      parent.steps.push(...child.steps.map((step) => ({
+        ...step,
+        name: names[child.type] || step.name,
+      })));
+      parent.updatedAt = child.updatedAt;
+      this.putRaw("tasks", parent);
+      this.db.prepare("DELETE FROM objects WHERE kind=? AND id=?").run("tasks", child.id);
+    }
     for (const t of this.all<Task>("tasks"))
       if (t.state === "running" || t.state === "queued" || t.state === "cancelling")
         this.putRaw("tasks", {

@@ -228,4 +228,27 @@ describe("SQLite 数据一致性", () => {
     }
   });
 
+  it("将旧版 VPS 退役子操作记录合并到父任务并移除重复记录", () => {
+    const s = store();
+    const v = vps();
+    s.saveVps(v);
+    const parent = s.task("退役 VPS", v.id, undefined, v.name);
+    s.putRaw("tasks", { ...parent, state: "success", progress: 100 });
+    s.recordOperation("vpsRetireDns", `${v.id}/cdn.a7k2p.example.com`, true);
+    s.recordOperation("vpsRetireTunnel", `${v.id}/tunnel-123`, true);
+    s.remove("vps", v.id, true);
+    const path = paths[paths.length - 1];
+    s.close();
+    stores.pop();
+    const reopened = new Store(join(path, "db.sqlite"));
+    stores.push(reopened);
+    const all = reopened.all<Task>("tasks");
+    const grouped = all.find((task) => task.id === parent.id);
+    expect(grouped?.resourceName).toBe(v.name);
+    expect(grouped?.steps.map((step) => step.name)).toContain("删除 DNS：cdn.a7k2p.example.com");
+    expect(grouped?.steps.map((step) => step.name)).toContain("删除 Cloudflare Tunnel：tunnel-123");
+    expect(all.filter((task) => task.kind === "operation" && task.type.startsWith("vpsRetire"))).toHaveLength(0);
+    expect(all.filter((task) => task.type === "退役 VPS")).toHaveLength(1);
+  });
+
 });

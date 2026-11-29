@@ -243,8 +243,14 @@ export class API {
       }
       case "retireVps": {
         const q = z.object({ vpsId: id, removeCloudflare: z.boolean(), uninstallRemote: z.boolean() }).parse(input);
-        return this.tasks.submit("退役 VPS", q.vpsId, (step) =>
-          step("核验资源归属并执行退役", () => this.retirement.retire(q.vpsId, q)),
+        const target = s.get<VPS>("vps", q.vpsId);
+        return this.tasks.submit(
+          "退役 VPS",
+          q.vpsId,
+          (step) => this.retirement.retire(q.vpsId, q, step),
+          undefined,
+          undefined,
+          target.name,
         );
       }
       case "delete": {
