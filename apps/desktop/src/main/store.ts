@@ -84,6 +84,7 @@ export class Store {
         ...step,
         name: names[child.type] || step.name,
       })));
+      parent.resourceName ||= "已退役 VPS";
       parent.updatedAt = child.updatedAt;
       this.putRaw("tasks", parent);
       this.db.prepare("DELETE FROM objects WHERE kind=? AND id=?").run("tasks", child.id);
@@ -356,13 +357,14 @@ export class Store {
       },
     };
   }
-  task(type: string, vpsId: string | null, summary?: string): Task {
+  task(type: string, vpsId: string | null, summary?: string, resourceName?: string): Task {
     const now = new Date().toISOString();
     return this.putRaw("tasks", {
       id: randomUUID(),
       kind: "task",
       type,
       ...(summary ? { summary } : {}),
+      ...(resourceName ? { resourceName } : {}),
       vpsId,
       state: "queued",
       progress: 0,

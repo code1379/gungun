@@ -936,7 +936,6 @@ export class VpsRetirement {
               next.flatMap((entry) => entry.hostname ? [entry.hostname] : []),
             );
           }
-        }
           });
         } else if (tunnel.action === "keep") {
           await taskStep("保留 Cloudflare Tunnel", async () => {
