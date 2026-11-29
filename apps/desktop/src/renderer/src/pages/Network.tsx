@@ -3,6 +3,11 @@ import { Plus, Globe, Shield, RefreshCw, DatabaseBackup } from "lucide-react";
 import { RemoteState, Website } from "@gungun/domain";
 import { useApp } from "../api";
 import { Badge, Button, Confirm, Empty, Field, Modal, PageHeader, pretty, protocolLabels, Select, Input } from "../components/ui";
+interface Zone {
+  id: string;
+  name: string;
+  account: { id: string; name: string };
+}
 export default function Network() {
   const { data, call, run } = useApp();
   const [vpsId, setVpsId] = useState("");
@@ -12,11 +17,31 @@ export default function Network() {
   const [backups, setBackups] = useState<string[]>([]);
   const [backupId, setBackupId] = useState("");
   const [tab, setTab] = useState("services");
+  const [zones, setZones] = useState<Zone[]>([]);
+  const [zoneId, setZoneId] = useState("");
+  const [pendingRead, setPendingRead] = useState<string | null>(null);
+  const [pendingSave, setPendingSave] = useState<string | null>(null);
   if (!data) return null;
   const vps = data.vps.find((v) => v.id === vpsId);
-  const load = async (id = vpsId) => {
+  const isActionRunning = (name: string) => data.tasks.some((task) => task.vpsId === vpsId && task.type === name && ["queued", "running", "cancelling"].includes(task.state));
+  const isDeployRunning = data.tasks.some((task) => task.vpsId === vpsId && task.type === "部署网站" && ["queued", "running", "cancelling"].includes(task.state));
+  const runRead = (id: string, action: () => Promise<unknown>, success = "") => {
+    if (pendingRead) return;
+    void run(async () => {
+      setPendingRead(id);
+      try { await action(); } finally { setPendingRead(null); }
+    }, success);
+  };
+  const runSave = (id: string, action: () => Promise<unknown>, success = "") => {
+    if (pendingSave) return;
+    void run(async () => {
+      setPendingSave(id);
+      try { await action(); } finally { setPendingSave(null); }
+    }, success);
+  };
+  const load = async (id = vpsId, manual = false) => {
     setRemote(
-      await call<RemoteState>("remoteRead", { vpsId: id, action: "config" }),
+      await call<RemoteState>("remoteRead", { vpsId: id, action: "config", ...(manual ? { manual: true } : {}) }),
     );
   };
   const action = (name: string) => {
@@ -38,6 +63,7 @@ export default function Network() {
               onValueChange={(value) => {
                 const id = value;
                 setVpsId(id);
+                setZoneId(data.vps.find((v) => v.id === id)?.zoneId || "");
                 setRemote(null);
                 setOutput(null);
                 setBackups([]);
@@ -52,9 +78,10 @@ export default function Network() {
               ))}
             </Select>
             <Button
-              disabled={!vpsId}
+              loading={pendingRead === "refresh"}
+              disabled={!vpsId || pendingRead !== null}
               onClick={() => {
-                void run(() => load());
+                runRead("refresh", () => load(vpsId, true));
               }}
             >
               <RefreshCw size={15} />
@@ -68,6 +95,7 @@ export default function Network() {
           <div className="tag-bar">
             {[
               { id: "services", name: "协议服务" },
+              { id: "domains", name: "域名管理" },
               { id: "websites", name: "网站与转发" },
               { id: "warp", name: "WARP" },
               { id: "backups", name: "备份与证书" },
@@ -85,7 +113,7 @@ export default function Network() {
             <>
               <div className="section-heading">
                 <h2>运行配置</h2>
-                <Button onClick={() => action("restart")}>
+                <Button loading={isActionRunning("restart")} disabled={isActionRunning("restart")} onClick={() => action("restart")}>
                   验证并重启服务
                 </Button>
               </div>
@@ -130,13 +158,9 @@ export default function Network() {
               )}
               <div className="toolbar">
                 <Button
-                  onClick={() => {
-                    void run(async () =>
-                      setOutput(
-                        await call("remoteRead", { vpsId, action: "status" }),
-                      ),
-                    );
-                  }}
+                  loading={pendingRead === "service-status"}
+                  disabled={pendingRead !== null}
+                  onClick={() => runRead("service-status", async () => setOutput(await call("remoteRead", { vpsId, action: "status", manual: true })))}
                 >
                   检查服务状态
                 </Button>
@@ -149,11 +173,101 @@ export default function Network() {
                 >
                   实时日志
                 </Button>
-                <Button onClick={() => action("core update sing-box")}>
+                <Button loading={isActionRunning("core update sing-box")} disabled={isActionRunning("core update sing-box")} onClick={() => action("core update sing-box")}>
                   更新 sing-box
                 </Button>
               </div>
             </>
+          )}
+          {tab === "domains" && (
+            <section className="section">
+              <div className="section-heading">
+                <h2>VPS 独立域名空间</h2>
+                <Badge>{vps.namespace}</Badge>
+              </div>
+              <p className="hint">
+                独立标识在创建 VPS 时自动生成并固定。选择 Cloudflare Zone 后，Gungun 会自动组合完整域名；添加 VPS 时不需要配置 Cloudflare。
+              </p>
+              <dl className="details">
+                <dt>独立标识</dt>
+                <dd>{vps.namespace}</dd>
+                <dt>完整域名空间</dt>
+                <dd>{vps.zoneName ? `${vps.namespace}.${vps.zoneName}` : "尚未绑定 Cloudflare Zone"}</dd>
+                <dt>共享伪装站域名</dt>
+                <dd>{remote?.camouflage?.domain || (vps.zoneName ? `web-${vps.namespace}.${vps.zoneName}` : "绑定 Zone 后自动显示")}</dd>
+              </dl>
+              <Field label="Cloudflare Zone" hint="选择由当前 Cloudflare 账户托管、准备分配给这台 VPS 的域名区域。API 凭据在「设置」中配置。">
+                <div className="input-action">
+                  <Select value={zoneId} onValueChange={setZoneId}>
+                    <option value="">未绑定</option>
+                    {vps.zoneId && !zones.some((z) => z.id === vps.zoneId) && (
+                      <option value={vps.zoneId}>{vps.zoneName || vps.zoneId}</option>
+                    )}
+                    {zones.map((z) => (
+                      <option key={z.id} value={z.id}>{z.name}</option>
+                    ))}
+                  </Select>
+                  <Button
+                    type="button"
+                    loading={pendingRead === "zones"}
+                    disabled={pendingRead !== null}
+                    onClick={() => runRead("zones", async () => setZones(await call<Zone[]>("zones")))}
+                  >
+                    读取 Zone
+                  </Button>
+                </div>
+              </Field>
+              <div className="toolbar">
+                <Button
+                  variant="default"
+                  loading={pendingSave === "zone"}
+                  disabled={pendingSave !== null}
+                  onClick={() => {
+                    runSave("zone", async () => {
+                      const selectedZone = zones.find((z) => z.id === zoneId);
+                      if (zoneId && !selectedZone && zoneId !== vps.zoneId)
+                        throw new Error("请先读取 Cloudflare Zone，再选择要绑定的域名");
+                      await call("saveVps", {
+                        ...vps,
+                        zoneId,
+                        zoneName: selectedZone?.name || (zoneId === vps.zoneId ? vps.zoneName : ""),
+                        accountId: selectedZone?.account.id || (zoneId === vps.zoneId ? vps.accountId : ""),
+                      });
+                    }, "域名空间配置已保存");
+                  }}
+                >
+                  保存域名配置
+                </Button>
+              </div>
+              <section className="section">
+                <div className="section-heading">
+                  <h3>共享伪装站</h3>
+                  <Badge tone={remote?.camouflage ? "good" : "neutral"}>{remote?.camouflage ? "已部署" : "尚未部署"}</Badge>
+                </div>
+                <p className="hint">
+                  每台 VPS 只部署一份内置静态网站，通过固定 Argo Tunnel 发布，不占用 NAT 公网端口映射。
+                </p>
+                <dl className="details">
+                  <dt>网站域名</dt>
+                  <dd>{remote?.camouflage?.domain || (vps.zoneName ? `web-${vps.namespace}.${vps.zoneName}` : "绑定 Cloudflare Zone 后生成")}</dd>
+                  <dt>本机监听端口</dt>
+                  <dd>{remote?.camouflage?.port ?? "部署时自动分配，仅监听本机"}</dd>
+                  <dt>发布方式</dt>
+                  <dd>Cloudflare Argo Tunnel</dd>
+                </dl>
+                <Button
+                  variant="default"
+                  loading={data.tasks.some((task) => task.vpsId === vpsId && task.type === "部署共享伪装站" && ["queued", "running", "cancelling"].includes(task.state))}
+                  disabled={!vps.zoneId || !vps.zoneName || !vps.accountId || data.tasks.some((task) => task.vpsId === vpsId && task.type === "部署共享伪装站" && ["queued", "running", "cancelling"].includes(task.state))}
+                  onClick={() => void run(
+                    () => call("deployCamouflage", { vpsId }),
+                    "共享伪装站部署任务已加入任务中心",
+                  )}
+                >
+                  {remote?.camouflage ? "检查 / 修复共享伪装站" : "部署共享伪装站"}
+                </Button>
+              </section>
+            </section>
           )}
           {tab === "websites" && (
             <>
@@ -165,7 +279,7 @@ export default function Network() {
                     setWebsite({
                       id: `site-${Date.now()}`,
                       domain: vps.zoneName
-                        ? `web-${vps.namespace}.${vps.zoneName}`
+                        ? `site-${vps.namespace}.${vps.zoneName}`
                         : "",
                       target: "127.0.0.1",
                       targetPort: 3000,
@@ -237,13 +351,15 @@ export default function Network() {
               <div className="toolbar wrap">
                 <Button
                   variant="default"
+                  loading={isActionRunning("warp install")}
+                  disabled={isActionRunning("warp install")}
                   onClick={() => action("warp install")}
                 >
                   安装并连接 WARP
                 </Button>
-                <Button onClick={() => action("warp connect")}>连接</Button>
-                <Button onClick={() => action("warp disconnect")}>断开</Button>
-                <Button onClick={() => action("warp status")}>检查状态</Button>
+                <Button loading={isActionRunning("warp connect")} disabled={isActionRunning("warp connect")} onClick={() => action("warp connect")}>连接</Button>
+                <Button loading={isActionRunning("warp disconnect")} disabled={isActionRunning("warp disconnect")} onClick={() => action("warp disconnect")}>断开</Button>
+                <Button loading={isActionRunning("warp status")} disabled={isActionRunning("warp status")} onClick={() => action("warp status")}>检查状态</Button>
               </div>
             </section>
           )}
@@ -258,10 +374,12 @@ export default function Network() {
                   </div>
                 </div>
                 <div className="toolbar">
-                  <Button onClick={() => action("backup")}>创建备份</Button>
+                  <Button loading={isActionRunning("backup")} disabled={isActionRunning("backup")} onClick={() => action("backup")}>创建备份</Button>
                   <Button
+                    loading={pendingRead === "backups"}
+                    disabled={pendingRead !== null}
                     onClick={() => {
-                      void run(async () => {
+                      runRead("backups", async () => {
                         const result = await call<{ backups: string[] }>(
                           "remoteRead",
                           { vpsId, action: "backups" },
@@ -285,7 +403,8 @@ export default function Network() {
                     ))}
                   </Select>
                   <Button
-                    disabled={!backupId}
+                    loading={isActionRunning("restore")}
+                    disabled={!backupId || isActionRunning("restore")}
                     onClick={() => {
                       void run(
                         () =>
@@ -320,7 +439,7 @@ export default function Network() {
                   使用 Let's Encrypt DNS-01。Gungun
                   运行时每日检查，临近到期自动续期；Mac 离线时无法执行 DNS-01。
                 </p>
-                <Button onClick={() => action("renew")}>申请 / 续期证书</Button>
+                <Button loading={isActionRunning("renew")} disabled={isActionRunning("renew")} onClick={() => action("renew")}>申请 / 续期证书</Button>
               </section>
             </>
           )}
@@ -337,9 +456,11 @@ export default function Network() {
         title="网站与端口转发"
         description="填写目标地址和端口，自动管理 DNS、Caddy、证书与失败回滚。"
         wide
+        footer={<Button form="network-website-form" type="submit" variant="default" loading={isDeployRunning} disabled={isDeployRunning}>部署网站</Button>}
       >
         {website && (
           <form
+            id="network-website-form"
             onSubmit={(e) => {
               e.preventDefault();
               void run(async () => {
@@ -461,11 +582,6 @@ export default function Network() {
                   </Select>
                 </Field>
               )}
-            </div>
-            <div className="form-actions">
-              <Button type="submit" variant="default">
-                部署网站
-              </Button>
             </div>
           </form>
         )}

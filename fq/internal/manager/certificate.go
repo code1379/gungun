@@ -8,8 +8,10 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -50,10 +52,23 @@ func (m *Manager) CSR(domain string, extra []string) (M, error) {
 		return nil, e
 	}
 	names := []string{domain, "*." + domain}
+	seen := map[string]bool{domain: true, "*." + domain: true}
 	for _, name := range extra {
+		// The generated base and wildcard SANs may also occur in extra.
+		if seen[name] {
+			continue
+		}
 		if !validDomain.MatchString(name) {
 			return nil, errors.New("invalid additional domain")
 		}
+		// *.domain 已经覆盖恰好一层子域，避免 Let's Encrypt 收到冗余 SAN。
+		suffix := "." + domain
+		label := strings.TrimSuffix(name, suffix)
+		coveredByWildcard := strings.HasSuffix(name, suffix) && label != "" && !strings.Contains(label, ".")
+		if coveredByWildcard {
+			continue
+		}
+		seen[name] = true
 		names = append(names, name)
 	}
 	csr, e := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "*." + domain}, DNSNames: names}, key)
@@ -102,6 +117,10 @@ func (m *Manager) InstallCertificate(cert string) (M, error) {
 	if e = parsed.VerifyHostname("node." + domain); e != nil {
 		return nil, e
 	}
+	// Migrate legacy state before generating configs or checking VLESS + WS.
+	if e = s.Normalize(); e != nil {
+		return nil, fmt.Errorf("normalize remote state before certificate install: %w", e)
+	}
 	backup, e := m.Backup()
 	if e != nil {
 		return nil, e
@@ -110,25 +129,17 @@ func (m *Manager) InstallCertificate(cert string) (M, error) {
 		return nil, e
 	}
 	s.Certificate = &Certificate{NotAfter: parsed.NotAfter.UTC().Format(time.RFC3339), Domain: domain, Domains: parsed.DNSNames}
-	data, e := marshal(s)
-	if e != nil {
-		return nil, e
+	if e = m.writeNormalizedState(&s); e == nil {
+		e = m.precheck(s, m.Root)
 	}
-	if e = AtomicWrite(filepath.Join(m.Root, "state.json"), data, 0600); e == nil {
+	if e == nil {
 		e = m.restart(s)
 	}
 	if e == nil {
 		e = m.Verify(s)
 	}
 	if e != nil {
-		rollback := m.RestoreFiles(backup)
-		if rollback == nil {
-			old, load := m.Load()
-			rollback = load
-			if rollback == nil {
-				rollback = m.restart(old)
-			}
-		}
+		rollback := m.restoreAndReconcile(backup)
 		return nil, errors.Join(e, rollback)
 	}
 	return M{"ok": true, "notAfter": s.Certificate.NotAfter, "backupId": backup}, nil

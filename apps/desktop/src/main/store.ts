@@ -36,9 +36,61 @@ export class Store {
  CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1),data TEXT NOT NULL CHECK(json_valid(data)));
  CREATE TABLE IF NOT EXISTS results(kind TEXT NOT NULL,subject_id TEXT NOT NULL,source_id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(kind,subject_id,source_id));
  CREATE TABLE IF NOT EXISTS host_keys(address TEXT PRIMARY KEY,fingerprint TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS local_state(key TEXT PRIMARY KEY,data TEXT NOT NULL CHECK(json_valid(data)));
+ CREATE TABLE IF NOT EXISTS resource_audit(id INTEGER PRIMARY KEY,at TEXT NOT NULL,operation TEXT NOT NULL,resource TEXT NOT NULL,ok INTEGER NOT NULL,error TEXT);
  `);
+    if (!this.local<boolean>("cloudflareAuditMigrated")) {
+      const legacy = this.db.prepare("SELECT at,operation,resource,ok,error FROM resource_audit ORDER BY id").all() as {
+        at: string; operation: string; resource: string; ok: number; error: string | null;
+      }[];
+      for (const row of legacy) {
+        const at = row.at || new Date().toISOString();
+        const ok = row.ok === 1;
+        const task: Task = {
+          id: randomUUID(), kind: "operation", type: row.operation, vpsId: null,
+          state: ok ? "success" : "failed", progress: 100,
+          steps: [{ name: row.resource, state: ok ? "success" : "failed", ...(row.error ? { message: row.error } : {}), at }],
+          error: row.error, createdAt: at, updatedAt: at,
+        };
+        this.putRaw("tasks", task);
+      }
+      this.saveLocal("cloudflareAuditMigrated", true);
+    }
+    // Fold legacy per-resource VPS retirement operation records into their parent task.
+    const tasks = this.all<Task>("tasks");
+    const retirementParents = tasks.filter((task) => task.kind === "task" && task.type === "退役 VPS" && task.vpsId);
+    const retirementChildren = tasks.filter((task) =>
+      task.kind === "operation" && /^vpsRetire(?:Dns|Origin|Tunnel|TunnelRoutes)?$/.test(task.type),
+    );
+    for (const child of retirementChildren) {
+      const resource = child.steps[0]?.name || "";
+      const vpsId = resource.split("/", 1)[0];
+      if (!vpsId) continue;
+      const childTime = Date.parse(child.createdAt);
+      const parent = retirementParents
+        .filter((task) => task.vpsId === vpsId)
+        .filter((task) => Math.abs(Date.parse(task.createdAt) - childTime) <= 30 * 60 * 1000)
+        .sort((a, b) => Math.abs(Date.parse(a.createdAt) - childTime) - Math.abs(Date.parse(b.createdAt) - childTime))[0];
+      if (!parent) continue;
+      const detail = resource.slice(vpsId.length + 1) || vpsId;
+      const names: Record<string, string> = {
+        vpsRetireDns: `删除 DNS：${detail}`,
+        vpsRetireOrigin: `删除 Origin Rule：${detail}`,
+        vpsRetireTunnel: `删除 Cloudflare Tunnel：${detail}`,
+        vpsRetireTunnelRoutes: `清理 Cloudflare Tunnel 路由：${detail}`,
+        vpsRetire: "完成 VPS 退役",
+      };
+      parent.steps.push(...child.steps.map((step) => ({
+        ...step,
+        name: names[child.type] || step.name,
+      })));
+      parent.resourceName ||= "已退役 VPS";
+      parent.updatedAt = child.updatedAt;
+      this.putRaw("tasks", parent);
+      this.db.prepare("DELETE FROM objects WHERE kind=? AND id=?").run("tasks", child.id);
+    }
     for (const t of this.all<Task>("tasks"))
-      if (t.state === "running" || t.state === "queued")
+      if (t.state === "running" || t.state === "queued" || t.state === "cancelling")
         this.putRaw("tasks", {
           ...t,
           state: "interrupted",
@@ -52,6 +104,29 @@ export class Store {
       .all(kind)
       .map((r) => JSON.parse(r.data as string) as T);
   }
+  local<T>(key: string): T | undefined {
+    const row = this.db.prepare("SELECT data FROM local_state WHERE key=?").get(key);
+    return row ? JSON.parse(row.data as string) as T : undefined;
+  }
+  saveLocal(key: string, value: unknown) {
+    this.db.prepare("INSERT INTO local_state VALUES(?,?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(key, JSON.stringify(value));
+  }
+  recordOperation(operation: string, resource: string, ok: boolean, error?: string, durationMs = 0, vpsId: string | null = null) {
+    const now = new Date().toISOString();
+    const task: Task = {
+      id: randomUUID(), kind: "operation", type: operation, vpsId,
+      state: ok ? "success" : "failed", progress: 100,
+      steps: [{ name: resource, state: ok ? "success" : "failed", ...(error ? { message: error.slice(-2000) } : {}), at: now }],
+      error: error || null, durationMs, createdAt: now, updatedAt: now,
+    };
+    this.putRaw("tasks", task);
+    this.db.prepare("INSERT INTO resource_audit(at,operation,resource,ok,error) VALUES(?,?,?,?,?)").run(now, operation, resource, Number(ok), error || null);
+    return task;
+  }
+  audit(operation: string, resource: string, ok: boolean, error?: string) {
+    this.recordOperation(operation, resource, ok, error);
+  }
+  audits() { return this.db.prepare("SELECT * FROM resource_audit ORDER BY id DESC LIMIT 100").all(); }
   get<T>(kind: Kind, id: string): T {
     const row = this.db
       .prepare("SELECT data FROM objects WHERE kind=? AND id=?")
@@ -85,7 +160,13 @@ export class Store {
   }
   saveVps(input: unknown) {
     const v = vpsSchema.parse(input);
-    validateVpsGraph([...this.all<VPS>("vps").filter((x) => x.id !== v.id), v]);
+    const hosts = this.all<VPS>("vps");
+    const previous = hosts.find((x) => x.id === v.id);
+    if (previous && previous.namespace !== v.namespace)
+      throw new Error("VPS 独立域名标识创建后不可修改");
+    if (hosts.some((x) => x.id !== v.id && x.namespace === v.namespace))
+      throw new Error("独立域名标识已被其他 VPS 使用，请重新生成");
+    validateVpsGraph([...hosts.filter((x) => x.id !== v.id), v]);
     return this.transaction(() => {
       this.putRaw("vps", v);
       this.putRaw(
@@ -164,10 +245,21 @@ export class Store {
   }
   settings(): Settings {
     const r = this.db.prepare("SELECT data FROM settings WHERE id=1").get();
-    return settingsSchema.parse(r ? JSON.parse(r.data as string) : {});
+    const parsed = settingsSchema.parse(r ? JSON.parse(r.data as string) : {});
+    return {
+      ...parsed,
+      // Migrate the former default so the first post-upgrade comparison uses
+      // the same Google 204 endpoint as v2rayN.
+      latencyUrl:
+        parsed.latencyUrl === "https://www.gstatic.com/generate_204"
+          ? "https://www.google.com/generate_204"
+          : parsed.latencyUrl,
+      sshKeyPath: parsed.sshKeyPath || "~/.ssh/id_ed25519_gungun",
+    };
   }
   saveSettings(input: unknown) {
     const s = settingsSchema.parse(input);
+    if (!s.sshKeyPath) s.sshKeyPath = "~/.ssh/id_ed25519_gungun";
     this.db
       .prepare(
         "INSERT INTO settings(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
@@ -244,8 +336,15 @@ export class Store {
       )
       .run(address, fp);
   }
+  forgetHostKey(address: string) {
+    this.db.prepare("DELETE FROM host_keys WHERE address=?").run(address);
+  }
+  removeLocal(key: string) {
+    this.db.prepare("DELETE FROM local_state WHERE key=?").run(key);
+  }
   snapshot(): Snapshot {
     return {
+      activeProxy: this.local<{ kind: "node" | "chain"; id: string }>("activeProxy") || null,
       vps: this.all("vps"),
       nodes: this.all("nodes"),
       chains: this.all("chains"),
@@ -258,11 +357,14 @@ export class Store {
       },
     };
   }
-  task(type: string, vpsId: string | null): Task {
+  task(type: string, vpsId: string | null, summary?: string, resourceName?: string): Task {
     const now = new Date().toISOString();
     return this.putRaw("tasks", {
       id: randomUUID(),
+      kind: "task",
       type,
+      ...(summary ? { summary } : {}),
+      ...(resourceName ? { resourceName } : {}),
       vpsId,
       state: "queued",
       progress: 0,

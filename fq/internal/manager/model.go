@@ -9,13 +9,16 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"strings"
 )
 
 type Service struct {
 	ID            string `json:"id"`
 	Protocol      string `json:"protocol"`
 	Port          int    `json:"port"`
+	BackendPort   int    `json:"backendPort,omitempty"`
 	PublicPort    int    `json:"publicPort"`
+	EdgeScheme    string `json:"edgeScheme,omitempty"`
 	EdgePort      int    `json:"edgePort"`
 	Access        string `json:"access"`
 	Egress        string `json:"egress"`
@@ -37,6 +40,10 @@ type Website struct {
 	PublicPort  int    `json:"publicPort"`
 	EdgePort    int    `json:"edgePort"`
 }
+type CamouflageSite struct {
+	Domain string `json:"domain"`
+	Port   int    `json:"port"`
+}
 type Certificate struct {
 	NotAfter string   `json:"notAfter"`
 	Domain   string   `json:"domain"`
@@ -50,8 +57,9 @@ type State struct {
 	PublicAddress     string       `json:"publicAddress"`
 	Namespace         string       `json:"namespace"`
 	ZoneName          string       `json:"zoneName"`
-	Services          []Service    `json:"services"`
-	Websites          []Website    `json:"websites"`
+	Services          []Service       `json:"services"`
+	Websites          []Website       `json:"websites"`
+	Camouflage        *CamouflageSite `json:"camouflage,omitempty"`
 	DisableTunnel     bool         `json:"disableTunnel,omitempty"`
 	TunnelToken       string       `json:"tunnelToken,omitempty"`
 	RealityPrivateKey string       `json:"realityPrivateKey,omitempty"`
@@ -59,6 +67,20 @@ type State struct {
 	RealityShortID    string       `json:"realityShortId,omitempty"`
 	Certificate       *Certificate `json:"certificate,omitempty"`
 }
+
+func serviceTransport(protocol string) string {
+	switch protocol {
+	case "hysteria2", "tuic":
+		return "udp"
+	default:
+		return "tcp"
+	}
+}
+
+func listenerKey(transport string, port int) string {
+	return fmt.Sprintf("%s:%d", transport, port)
+}
+
 
 var validID = regexp.MustCompile(`^[a-z0-9-]{1,50}$`)
 var validDomain = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
@@ -91,9 +113,14 @@ func (s *State) Normalize() error {
 	if s.Kind != "public" && s.Kind != "nat" {
 		return errors.New("kind must be public or nat")
 	}
-	used := map[int]string{}
+	used := map[string]string{}
 	ids := map[string]bool{}
-	protocols := map[string]bool{}
+	if s.Camouflage != nil {
+		if !validDomain.MatchString(s.Camouflage.Domain) || !ValidPort(s.Camouflage.Port) {
+			return errors.New("invalid shared camouflage site")
+		}
+		used[listenerKey("tcp", s.Camouflage.Port)] = "camouflage"
+	}
 	for i := range s.Services {
 		v := &s.Services[i]
 		if !validID.MatchString(v.ID) || ids[v.ID] {
@@ -105,10 +132,6 @@ func (s *State) Normalize() error {
 		default:
 			return errors.New("unsupported protocol")
 		}
-		if protocols[v.Protocol] {
-			return errors.New("one instance per protocol in first release")
-		}
-		protocols[v.Protocol] = true
 		if v.Access != "direct" && v.Access != "cdn" && v.Access != "argo" {
 			return errors.New("invalid access")
 		}
@@ -122,15 +145,73 @@ func (s *State) Normalize() error {
 			if s.Kind == "nat" {
 				return errors.New("NAT requires explicit internal port and public mapping")
 			}
-			v.Port = allocate(used)
+			v.Port = allocate(used, serviceTransport(v.Protocol))
 		}
 		if !ValidPort(v.Port) {
 			return errors.New("invalid listen port")
 		}
-		if used[v.Port] != "" {
-			return errors.New("listen port collision")
+		listenKey := listenerKey(serviceTransport(v.Protocol), v.Port)
+		if used[listenKey] != "" {
+			sharedVlessWS := v.Protocol == "vless-ws" && strings.HasPrefix(used[listenKey], "vless-ws:")
+			if !sharedVlessWS { return fmt.Errorf("listen port collision: %s", listenKey) }
+		} else {
+			used[listenKey] = "vless-ws:" + v.ID
 		}
-		used[v.Port] = v.ID
+		if v.Protocol == "vless-ws" {
+			for j := 0; j < i; j++ {
+				previous := &s.Services[j]
+				if previous.Protocol == "vless-ws" && previous.Port != v.Port {
+					return errors.New("VLESS + WS access modes must share one internal listener port")
+				}
+			}
+		}
+		if v.Protocol == "vless-ws" {
+			for j := 0; j < i; j++ {
+				previous := &s.Services[j]
+				if previous.Protocol == "vless-ws" && previous.Access != "argo" && v.Access != "argo" && previous.PublicPort != v.PublicPort {
+					return errors.New("VLESS + WS access modes must share one public mapped port")
+				}
+			}
+			var previous *Service
+			for j := 0; j < i; j++ {
+				if s.Services[j].Protocol == "vless-ws" {
+					previous = &s.Services[j]
+					break
+				}
+			}
+			if previous != nil {
+				if v.BackendPort == 0 {
+					v.BackendPort = previous.BackendPort
+				}
+				if v.BackendPort != previous.BackendPort {
+					return errors.New("VLESS + WS access modes must share one loopback backend port")
+				}
+				if v.UUID == "" {
+					v.UUID = previous.UUID
+				} else if previous.UUID != "" && v.UUID != previous.UUID {
+					return errors.New("VLESS + WS access modes must share one UUID")
+				}
+				if v.Path == "" {
+					v.Path = previous.Path
+				} else if previous.Path != "" && v.Path != previous.Path {
+					return errors.New("VLESS + WS access modes must share one WebSocket path")
+				}
+				if v.Egress != previous.Egress {
+					return errors.New("VLESS + WS access modes must share one protocol outbound")
+				}
+			}
+			if v.BackendPort == 0 {
+				v.BackendPort = allocate(used, "tcp")
+			}
+			if !ValidPort(v.BackendPort) {
+				return errors.New("unable to allocate VLESS + WS loopback backend port")
+			}
+			backendKey := listenerKey("tcp", v.BackendPort)
+			if used[backendKey] != "" && !strings.HasPrefix(used[backendKey], "vless-ws-backend:") {
+				return fmt.Errorf("VLESS + WS backend port collision: %s", backendKey)
+			}
+			used[backendKey] = "vless-ws-backend:" + v.ID
+		}
 		if v.Access != "argo" {
 			if v.PublicPort == 0 {
 				if s.Kind == "nat" {
@@ -142,17 +223,28 @@ func (s *State) Normalize() error {
 				return errors.New("invalid public port")
 			}
 		}
-		if v.EdgePort == 0 {
-			v.EdgePort = 443
+		if v.EdgeScheme == "" { v.EdgeScheme = "https" }
+		if v.EdgeScheme != "http" && v.EdgeScheme != "https" {
+			return errors.New("invalid Cloudflare edge scheme")
 		}
-		if v.Access == "cdn" && !httpsPort(v.EdgePort) {
-			return errors.New("unsupported Cloudflare HTTPS port")
+		if v.EdgePort == 0 {
+			if v.EdgeScheme == "http" { v.EdgePort = 80 } else { v.EdgePort = 443 }
+		}
+		if v.Access == "cdn" {
+			allowed := []int{443, 2053, 2083, 2087, 2096, 8443}
+			if v.EdgeScheme == "http" { allowed = []int{80, 8080, 8880, 2052, 2082, 2086, 2095} }
+			valid := false
+			for _, candidate := range allowed { if candidate == v.EdgePort { valid = true; break } }
+			if !valid { return fmt.Errorf("unsupported Cloudflare %s Edge port: %d", strings.ToUpper(v.EdgeScheme), v.EdgePort) }
 		}
 		if v.Domain != "" && !validDomain.MatchString(v.Domain) {
 			return errors.New("invalid domain")
 		}
 		if v.Access != "direct" && v.Domain == "" {
 			return errors.New("domain required for CDN/Argo")
+		}
+		if v.Protocol == "vless-ws" && v.Domain == "" {
+			return errors.New("VLESS + WS requires a domain for TLS and browser fallback")
 		}
 		if v.Password == "" {
 			v.Password = RandomSecret()
@@ -186,6 +278,11 @@ func (s *State) Normalize() error {
 		}
 	}
 	domains := map[string]bool{}
+	for _, v := range s.Services {
+		if v.Domain != "" {
+			domains[v.Domain] = true
+		}
+	}
 	websiteTransports := map[int]bool{}
 	for _, w := range s.Websites {
 		if !validID.MatchString(w.ID) || ids[w.ID] {
@@ -199,8 +296,9 @@ func (s *State) Normalize() error {
 		if !validHost.MatchString(w.Target) || !ValidPort(w.TargetPort) || !ValidPort(w.Port) || !ValidPort(w.PublicPort) {
 			return errors.New("invalid website endpoint")
 		}
-		if used[w.Port] != "" {
-			return errors.New("website/service port collision")
+		websiteListenKey := listenerKey("tcp", w.Port)
+		if used[websiteListenKey] != "" {
+			return errors.New("website/service TCP port collision")
 		}
 		if w.Access != "direct" && w.Access != "cdn" && w.Access != "argo" {
 			return errors.New("invalid website access")
@@ -213,6 +311,9 @@ func (s *State) Normalize() error {
 		if w.Access == "cdn" && !httpsPort(w.EdgePort) {
 			return errors.New("unsupported website Edge port")
 		}
+	}
+	if s.Camouflage != nil && domains[s.Camouflage.Domain] {
+		return errors.New("shared camouflage domain conflicts with an existing service or website")
 	}
 	if s.RealityPrivateKey == "" {
 		key, e := ecdh.X25519().GenerateKey(rand.Reader)
@@ -229,21 +330,24 @@ func (s *State) Normalize() error {
 	}
 	return nil
 }
-func allocate(used map[int]string) int {
+func allocate(used map[string]string, transport string) int {
 	for p := 20000; p < 60000; p++ {
-		if used[p] != "" {
+		if used[listenerKey(transport, p)] != "" {
 			continue
 		}
-		tcp, e := net.Listen("tcp", fmt.Sprintf(":%d", p))
-		if e != nil {
+		if transport == "udp" {
+			packet, err := net.ListenPacket("udp", fmt.Sprintf(":%d", p))
+			if err != nil {
+				continue
+			}
+			_ = packet.Close()
+			return p
+		}
+		listener, err := net.Listen("tcp", fmt.Sprintf(":%d", p))
+		if err != nil {
 			continue
 		}
-		udp, e := net.ListenPacket("udp", fmt.Sprintf(":%d", p))
-		tcp.Close()
-		if e != nil {
-			continue
-		}
-		udp.Close()
+		_ = listener.Close()
 		return p
 	}
 	return 0

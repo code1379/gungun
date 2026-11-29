@@ -71,11 +71,13 @@ export default function Dashboard({
                   {data.nodes.filter((n) => n.vpsId === v.id).length} 节点
                 </span>
                 <Button
+                  loading={data.tasks.some((task) => task.vpsId === v.id && task.type === "手动同步 VPS 节点" && ["queued", "running", "cancelling"].includes(task.state))}
+                  disabled={data.tasks.some((task) => task.vpsId === v.id && task.type === "手动同步 VPS 节点" && ["queued", "running", "cancelling"].includes(task.state))}
                   onClick={() => {
                     void run(() => call("syncVps", v.id), "同步任务已加入队列");
                   }}
                 >
-                  同步节点
+                  {data.tasks.some((task) => task.vpsId === v.id && task.type === "手动同步 VPS 节点" && ["queued", "running", "cancelling"].includes(task.state)) ? "同步中…" : "同步节点"}
                 </Button>
               </div>
             ))}
@@ -123,6 +125,8 @@ export default function Dashboard({
                         failed: "失败",
                         running: "执行中",
                         queued: "排队中",
+                        cancelled: "已取消",
+                        cancelling: "取消中",
                         interrupted: "已中断",
                       }[t.state]
                     }

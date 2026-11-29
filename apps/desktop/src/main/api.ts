@@ -1,10 +1,9 @@
 import { z } from "zod";
 import { randomUUID, randomBytes } from "node:crypto";
 import { readFile, writeFile, chmod } from "node:fs/promises";
-import { join } from "node:path";
-import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { isIP } from "node:net";
-import { dialog } from "electron";
+import { clipboard, dialog, shell } from "electron";
 import {
   chainSchema,
   exportBase64,
@@ -20,31 +19,68 @@ import {
   websiteSchema,
   type Chain,
   type ProxyNode,
+  type Service,
   type Tag,
+  type Task,
   type VPS,
 } from "@gungun/domain";
 import type { Store } from "./store";
-import { SSH } from "./ssh";
-import { TaskCenter, pooled, ConcurrencyGate } from "./tasks";
+import { resolveSSHKeyPath, SSH } from "./ssh";
+import { TaskCenter, pooled, ConcurrencyGate, type Step } from "./tasks";
 import { Cloudflare } from "./cloudflare";
 import { Orchestrator } from "./orchestrator";
 import { Benchmark } from "./benchmark";
+import { CloudflareResources } from "./cloudflare-resources";
+import { VpsRetirement } from "./vps-retirement";
+import { LocalRuntime, type ActiveProxy } from "./local-runtime";
+import { ProxyController, MacProxyAdapter } from "./system-proxy";
+import { ensureLocalCore } from "./core-download";
 const id = z.string().min(1).max(200);
+const DEFAULT_SSH_KEY_PATH = "~/.ssh/id_ed25519_gungun";
+const NAMESPACE_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
+function createNamespace(existing: Set<string>) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const bytes = randomBytes(5);
+    const value = Array.from(bytes, (byte) => NAMESPACE_ALPHABET[byte % NAMESPACE_ALPHABET.length]).join("");
+    if (!existing.has(value)) return value;
+  }
+  throw new Error("无法生成唯一域名空间标识，请重试");
+}
 export class API {
+  private proxyLane: Promise<unknown> = Promise.resolve();
   private testGate: ConcurrencyGate;
   readonly ssh: SSH;
   readonly tasks: TaskCenter;
   readonly orchestrator: Orchestrator;
   readonly benchmark: Benchmark;
+  readonly cloudflare: CloudflareResources;
+  readonly retirement: VpsRetirement;
+  readonly proxy: ProxyController;
+  private localCore: () => Promise<string>;
   constructor(
     readonly store: Store,
     private notify: () => void,
     resources: string,
     dataDir: string,
     private openWindow: (type: string, id: string) => void,
+    helperBinary?: string,
   ) {
+    this.cloudflare = new CloudflareResources(store);
+    this.localCore = () => ensureLocalCore(resources, dataDir, true);
+    this.proxy = new ProxyController(new LocalRuntime(
+      () => ensureLocalCore(resources, dataDir), join(dataDir, "local-runtime"), notify,
+      join(dirname(resources), "helpers", "core-supervisor.cjs"), () => store.settings().latencyUrl,
+    ), new MacProxyAdapter(helperBinary), notify);
     this.testGate = new ConcurrencyGate(() => store.settings().concurrency);
     this.ssh = new SSH(store);
+    this.retirement = new VpsRetirement(store, this.ssh, notify, (vpsId) => {
+      if (this.proxy.runtime.snapshot().state !== "running") return false;
+      const active = store.local<ActiveProxy>("activeProxy");
+      if (!active) return false;
+      if (active.kind === "node") return store.get<ProxyNode>("nodes", active.id).vpsId === vpsId;
+      const chain = store.get<Chain>("chains", active.id);
+      return chain.nodeIds.some((nodeId) => store.get<ProxyNode>("nodes", nodeId).vpsId === vpsId);
+    });
     this.tasks = new TaskCenter(store, notify);
     this.orchestrator = new Orchestrator(
       store,
@@ -61,29 +97,137 @@ export class API {
       this.ssh,
     );
   }
-  async invoke(operation: string, input: unknown): Promise<unknown> {
+  invoke(operation: string, input: unknown): Promise<unknown> {
+    const run = () => this.execute(operation, input);
+    const serialized = ["activateProxy", "localProxyAction", "saveSettings", "importData", "remove", "retireVps"].includes(operation);
+    const job = serialized ? this.proxyLane.then(run) : run();
+    if (serialized) this.proxyLane = job.catch(() => {});
+    const recorded = new Set([
+      "saveVps", "saveNode", "saveTag", "saveChain", "delete", "saveSettings",
+      "generateKey", "rotateKey", "activateSSHKey", "installSSHKey", "trustHost",
+      "sshTest", "activateProxy", "localProxyAction", "importData", "applyIP",
+      "importSubscription", "export", "candidateIPs",
+    ]);
+    const manualRead = operation === "remoteRead" && !!(input && typeof input === "object" && (input as Record<string, unknown>).manual === true);
+    if (!recorded.has(operation) && !manualRead) return job;
+    const started = Date.now();
+    const resource = (() => {
+      if (input && typeof input === "object") {
+        const value = input as Record<string, unknown>;
+        return String(value.name || value.vpsId || value.id || value.kind || "本机");
+      }
+      return typeof input === "string" ? input : "本机";
+    })();
+    const vpsId = input && typeof input === "object" && typeof (input as Record<string, unknown>).vpsId === "string"
+      ? String((input as Record<string, unknown>).vpsId) : null;
+    return job.then(
+      (value) => {
+        if (value === null) return value;
+        this.store.recordOperation(operation, resource, true, undefined, Date.now() - started, vpsId);
+        this.notify();
+        return value;
+      },
+      (error) => {
+        this.store.recordOperation(operation, resource, false, String(error instanceof Error ? error.message : error), Date.now() - started, vpsId);
+        this.notify();
+        throw error;
+      },
+    );
+  }
+  private async execute(operation: string, input: unknown): Promise<unknown> {
     const s = this.store;
     let value: unknown;
     switch (operation) {
-      case "snapshot":
-        return s.snapshot();
+      case "cloudflare": return this.cloudflare.invoke(input);
+      case "proxyStatus": return { runtime: this.proxy.runtime.snapshot(), system: this.proxy.snapshot() };
+      case "networkServices": return this.proxy.services();
+      case "authorizeProxy": return this.proxy.authorize();
+      case "downloadLocalCore": await this.localCore(); return this.proxy.runtime.check();
+      case "acknowledgeProxyConflict": await this.proxy.acknowledge(z.literal(true).parse(input)); return true;
+      case "activateProxy": {
+        const active = z.object({ kind: z.enum(["node", "chain"]), id }).parse(input);
+        const target = this.proxyTarget(active);
+        await this.proxy.switch(active, target.nodes, target.chain, s.settings().localProxyPort);
+        s.saveLocal("activeProxy", active); this.notify(); return true;
+      }
+      case "localProxyAction": {
+        const q = z.object({ action: z.enum(["start", "stop", "restart", "enableSystem", "disableSystem"]), serviceId: z.string().optional() }).parse(input);
+        if (q.action === "stop") { await this.proxy.stop(); return true; }
+        if (q.action === "disableSystem") { await this.proxy.disable(); return true; }
+        const active = s.local<ActiveProxy>("activeProxy");
+        if (!active) throw new Error("请先在节点或链路右键菜单中设为活动节点");
+        const target = this.proxyTarget(active);
+        if (q.action === "enableSystem") await this.proxy.enable(active, target.nodes, target.chain, s.settings().localProxyPort, q.serviceId || s.settings().networkServiceId);
+        else await this.proxy.start(active, target.nodes, target.chain, s.settings().localProxyPort);
+        return true;
+      }
+      case "snapshot": {
+        const snapshot = s.snapshot();
+        return {
+          ...snapshot,
+          tasks: snapshot.tasks.map((task) => ({
+            ...task,
+            canRetry: this.tasks.canRetry(task.id),
+          })),
+        };
+      }
+      case "openExternal": {
+        const url = z.string().url().max(2048).parse(input);
+        const parsed = new URL(url);
+        const allowed = [
+          "cloudflare.com",
+          "developers.cloudflare.com",
+          "letsencrypt.org",
+          "tailscale.com",
+          "openssh.com",
+          "nodejs.org",
+          "pnpm.io",
+          "github.com",
+          "go.dev",
+          "sing-box.sagernet.org",
+        ];
+        if (
+          parsed.protocol !== "https:" ||
+          parsed.username ||
+          parsed.password ||
+          !allowed.some((host) => parsed.hostname === host || parsed.hostname.endsWith("." + host))
+        )
+          throw new Error("仅允许打开受信任的官方 HTTPS 文档与控制台");
+        await shell.openExternal(parsed.toString());
+        return true;
+      }
       case "newVps":
-        return vpsSchema.parse({
+        return {
           id: randomUUID(),
           name: "新 VPS",
           kind: "public",
-          address: "localhost",
-          publicAddress: "127.0.0.1",
+          address: "",
+          publicAddress: "",
+          sshPort: 22,
           username: "root",
-          auth: "key",
-          keyPath:
-            s.settings().sshKeyPath ||
-            join(homedir(), ".ssh", "gungun", "id_ed25519"),
-          namespace: randomBytes(4).toString("hex"),
+          auth: "password",
+          keyPath: "",
+          password: "",
+          jumpId: null,
+          tailscale: false,
+          namespace: createNamespace(new Set(s.all<VPS>("vps").map((v) => v.namespace))),
+          zoneId: "",
+          zoneName: "",
+          accountId: "",
+          tunnelId: "",
+        };
+      case "newNamespace":
+        return createNamespace(new Set(s.all<VPS>("vps").map((v) => v.namespace)));
+      case "saveVps": {
+        const raw = z.record(z.string(), z.unknown()).parse(input);
+        const address = z.string().min(1).parse(raw.address);
+        const q = vpsSchema.parse({
+          ...raw,
+          publicAddress: raw.publicAddress || address,
         });
-      case "saveVps":
-        value = s.saveVps(input);
+        value = s.saveVps(q);
         break;
+      }
       case "saveNode":
         value = s.saveNode(input);
         break;
@@ -93,6 +237,22 @@ export class API {
       case "saveChain":
         value = s.saveChain(input);
         break;
+      case "vpsRemovalPreview": {
+        const q = z.object({ vpsId: id }).parse(input);
+        return this.retirement.preview(q.vpsId);
+      }
+      case "retireVps": {
+        const q = z.object({ vpsId: id, removeCloudflare: z.boolean(), uninstallRemote: z.boolean() }).parse(input);
+        const target = s.get<VPS>("vps", q.vpsId);
+        return this.tasks.submit(
+          "退役 VPS",
+          q.vpsId,
+          (step) => this.retirement.retire(q.vpsId, q, step),
+          undefined,
+          undefined,
+          target.name,
+        );
+      }
       case "delete": {
         const q = z
           .object({
@@ -101,6 +261,12 @@ export class API {
             confirmAffected: z.boolean().default(false),
           })
           .parse(input);
+        if (q.kind === "vps") throw new Error("请使用 VPS 退役流程检查并清理关联资源");
+        if (this.proxy.runtime.snapshot().state === "running") {
+          const active = s.local<ActiveProxy>("activeProxy");
+          const target = active ? this.proxyTarget(active) : null;
+          if ((active?.id === q.id) || target?.nodes.some((n) => n.id === q.id || (q.kind === "tags" && n.tagId === q.id) || (q.kind === "vps" && n.vpsId === q.id))) throw new Error("该资源正被本机代理使用，请先停止本机核心再删除");
+        }
         value = s.remove(q.kind, q.id, q.confirmAffected);
         break;
       }
@@ -108,31 +274,74 @@ export class API {
         return s.affectedChains(id.parse(input));
       case "saveSettings": {
         const q = settingsSchema.parse(input);
+        if (!q.sshKeyPath) q.sshKeyPath = DEFAULT_SSH_KEY_PATH;
         if (q.cloudflareKey === "********")
           q.cloudflareKey = s.settings().cloudflareKey;
+        if (q.localProxyPort !== s.settings().localProxyPort && this.proxy.runtime.snapshot().state === "running") throw new Error("请先停止本机核心，再修改监听端口");
         value = s.saveSettings(q);
         value = { ...q, cloudflareKey: q.cloudflareKey ? "********" : "" };
         break;
       }
       case "zones":
         return new Cloudflare(s.settings()).zones();
+      case "sshKeyStatus": {
+        const q = z.object({ path: z.string().min(1).max(1024).optional() }).optional().parse(input);
+        return this.ssh.keyStatus(q?.path || s.settings().sshKeyPath || DEFAULT_SSH_KEY_PATH);
+      }
       case "tailscale":
         return this.ssh.localTailscale();
       case "generateKey": {
-        const path = join(
-          homedir(),
-          ".ssh",
-          "gungun",
-          `id_ed25519_${Date.now()}`,
-        );
-        const publicKey = await this.ssh.generateKey(path);
-        s.saveSettings({ ...s.settings(), sshKeyPath: path });
+        const q = z.object({ path: z.string().min(1).max(1024).optional() }).optional().parse(input);
+        const generated = await this.ssh.generateKey(q?.path || s.settings().sshKeyPath || DEFAULT_SSH_KEY_PATH);
+        s.saveSettings({ ...s.settings(), sshKeyPath: generated.path });
         this.notify();
-        return { path, publicKey };
+        return generated;
+      }
+      case "rotateKey": {
+        const q = z.object({ path: z.string().min(1).max(1024).optional() }).optional().parse(input);
+        const activePath = resolveSSHKeyPath(q?.path || s.settings().sshKeyPath || DEFAULT_SSH_KEY_PATH);
+        const candidatePath = join(
+          dirname(activePath),
+          `${basename(activePath)}_rotation_${Date.now()}_${randomBytes(3).toString("hex")}`,
+        );
+        return this.ssh.generateKey(candidatePath);
+      }
+      case "activateSSHKey": {
+        const q = z.object({ path: z.string().min(1).max(1024) }).parse(input);
+        const candidate = await this.ssh.keyStatus(q.path);
+        if (!candidate.exists) throw new Error("新密钥文件不完整，无法设为默认密钥");
+        const settings = s.settings();
+        const oldPath = settings.sshKeyPath || DEFAULT_SSH_KEY_PATH;
+        const oldResolved = resolveSSHKeyPath(oldPath);
+        let updatedHosts = 0;
+        s.transaction(() => {
+          for (const host of s.all<VPS>("vps")) {
+            if (host.auth !== "key") continue;
+            const hostPath = resolveSSHKeyPath(host.keyPath || oldPath);
+            if (hostPath === oldResolved) {
+              s.putRaw("vps", { ...host, keyPath: candidate.path });
+              updatedHosts++;
+            }
+          }
+          s.saveSettings({ ...settings, sshKeyPath: candidate.path });
+        });
+        this.notify();
+        return { path: candidate.path, updatedHosts };
       }
       case "sshTest": {
         const v = vpsSchema.parse(input);
         return this.ssh.test(v);
+      }
+      case "installSSHKey": {
+        const q = z.object({ vpsId: id }).parse(input);
+        const vps = s.get<VPS>("vps", q.vpsId);
+        if (vps.auth !== "password" || !vps.password)
+          throw new Error("安装主密钥需要先使用 SSH 密码认证连接此 VPS");
+        const keyPath = s.settings().sshKeyPath || DEFAULT_SSH_KEY_PATH;
+        const installed = await this.ssh.installPublicKey(vps, keyPath);
+        s.saveVps({ ...vps, auth: "key", keyPath: installed.path, password: "" });
+        this.notify();
+        return installed;
       }
       case "trustHost": {
         const q = z
@@ -157,30 +366,99 @@ export class API {
       }
       case "installFq": {
         const v = s.get<VPS>("vps", id.parse(input));
-        return this.tasks.submit("安装 fq 与核心", v.id, (step) =>
-          this.orchestrator.install(v, step),
-        );
+        const createRun = () => (step: Step, signal: AbortSignal) =>
+          this.orchestrator.install(v, step, signal);
+        return this.tasks.submit("安装 fq 与核心", v.id, createRun(), undefined, createRun);
+      }
+      case "cancelTask": {
+        const q = z.object({ id }).parse(input);
+        return this.tasks.cancel(q.id);
+      }
+      case "retryTask": {
+        const q = z.object({ id }).parse(input);
+        return this.tasks.retry(q.id);
       }
       case "syncVps": {
         const v = s.get<VPS>("vps", id.parse(input));
-        return this.tasks.submit("手动同步 VPS 节点", v.id, (step) =>
-          this.orchestrator.sync(v, step),
-        );
+        const createRun = () => (step: Step) => this.orchestrator.sync(v, step);
+        return this.tasks.submit("手动同步 VPS 节点", v.id, createRun(), undefined, createRun);
       }
       case "deploy": {
         const q = z
           .object({
             vpsId: id,
+            services: z.array(serviceSchema).min(1).max(18).optional(),
             service: serviceSchema.optional(),
             website: websiteSchema.optional(),
           })
-          .refine((q) => !!q.service !== !!q.website)
-          .parse(input);
-        const v = s.get<VPS>("vps", q.vpsId);
+          .refine((value) => {
+            const hasServices = !!value.services?.length || !!value.service;
+            return Number(hasServices) + Number(!!value.website) === 1;
+          }, "请选择一组协议服务或一个网站");
+        const parsed = q.parse(input);
+        const services = parsed.services ?? (parsed.service ? [parsed.service] : undefined);
+        const v = s.get<VPS>("vps", parsed.vpsId);
+        const activeDeployment = s.all<Task>("tasks").find(
+          (task) =>
+            task.vpsId === v.id &&
+            (task.type === "部署网站" || task.type.startsWith("批量部署协议服务")) &&
+            ["queued", "running", "cancelling"].includes(task.state),
+        );
+        if (activeDeployment) {
+          throw new Error(
+            `${v.name} 已有部署任务正在执行（${activeDeployment.type}），请等待完成后再提交`,
+          );
+        }
+        const protocolNames: Record<Service["protocol"], string> = {
+          hysteria2: "Hysteria2",
+          tuic: "TUIC",
+          anytls: "AnyTLS",
+          snell: "Snell v6",
+          "vless-ws": "VLESS + WS",
+          "vless-reality": "VLESS + Reality",
+        };
+        const accessNames: Record<Service["access"], string> = {
+          direct: "直连",
+          cdn: "Cloudflare CDN",
+          argo: "Argo Tunnel",
+        };
+        const summary = services
+          ?.map(
+            (service) =>
+              `${protocolNames[service.protocol]} · ${accessNames[service.access]}`,
+          )
+          .join("、");
+        const createRun = () => (step: Step, signal: AbortSignal) =>
+          this.orchestrator.deploy(
+            v,
+            services ? structuredClone(services) : undefined,
+            parsed.website ? structuredClone(parsed.website) : undefined,
+            step,
+            signal,
+          );
         return this.tasks.submit(
-          q.service ? "部署协议服务" : "部署网站",
+          parsed.website ? "部署网站" : `批量部署协议服务（${services?.length || 0} 项）`,
           v.id,
-          (step) => this.orchestrator.deploy(v, q.service, q.website, step),
+          createRun(),
+          summary,
+          createRun,
+        );
+      }
+      case "deployCamouflage": {
+        const q = z.object({ vpsId: id }).parse(input);
+        const v = s.get<VPS>("vps", q.vpsId);
+        const active = s.all<Task>("tasks").find(
+          (task) => task.vpsId === v.id && task.type === "部署共享伪装站" &&
+            ["queued", "running", "cancelling"].includes(task.state),
+        );
+        if (active) throw new Error(`${v.name} 的共享伪装站任务正在执行，请勿重复提交`);
+        const createRun = () => (step: Step) => this.orchestrator.deployCamouflage(v, step);
+        return this.tasks.submit(
+          "部署共享伪装站",
+          v.id,
+          createRun(),
+          `共享伪装站：web-${v.namespace}.${v.zoneName}`,
+          createRun,
         );
       }
       case "remoteRead": {
@@ -230,7 +508,7 @@ export class API {
           })
           .parse(input);
         const v = s.get<VPS>("vps", q.vpsId);
-        return this.tasks.submit(q.action, v.id, (step) =>
+        const createRun = () => (step: Step) =>
           step(q.action, async () => {
             if (q.action === "renew")
               return this.orchestrator.certificates.issue(v);
@@ -242,17 +520,16 @@ export class API {
               );
             }
             return this.ssh.fq(v, q.action);
-          }),
-        );
+          });
+        return this.tasks.submit(q.action, v.id, createRun(), undefined, createRun);
       }
       case "removeRemote": {
         const q = z
           .object({ vpsId: id, kind: z.enum(["service", "website"]), id })
           .parse(input);
         const v = s.get<VPS>("vps", q.vpsId);
-        return this.tasks.submit("删除远程服务", v.id, (step) =>
-          this.orchestrator.remove(v, q.kind, q.id, step),
-        );
+        const createRun = () => (step: Step) => this.orchestrator.remove(v, q.kind, q.id, step);
+        return this.tasks.submit("删除远程服务", v.id, createRun(), undefined, createRun);
       }
       case "importSubscription": {
         const q = z
@@ -314,17 +591,42 @@ export class API {
       }
       case "export": {
         const q = z
-          .object({ tagId: id, format: z.enum(["mihomo", "base64"]) })
+          .object({
+            tagId: id,
+            format: z.enum(["mihomo", "base64"]),
+            subjectIds: z
+              .array(id)
+              .min(1)
+              .max(10000)
+              .refine((ids) => new Set(ids).size === ids.length, "所选项目不能重复")
+              .optional(),
+          })
           .parse(input);
-        const chains = q.tagId === "chains" ? s.all<Chain>("chains") : [];
-        const nodes =
+        let chains = q.tagId === "chains" ? s.all<Chain>("chains") : [];
+        let nodes =
           q.tagId === "chains"
             ? s.all<ProxyNode>("nodes")
             : resolveTag(q.tagId, s.all("nodes"), s.all("tags"));
+        if (q.subjectIds) {
+          const selectedIds = new Set(q.subjectIds);
+          if (q.tagId === "chains") {
+            chains = chains.filter((chain) => selectedIds.has(chain.id));
+            if (chains.length !== selectedIds.size)
+              throw new Error("所选代理链已发生变化，请重新选择");
+          } else {
+            nodes = nodes.filter((node) => selectedIds.has(node.id));
+            if (nodes.length !== selectedIds.size)
+              throw new Error("所选节点已发生变化，请重新选择");
+          }
+        }
         const content =
           q.format === "mihomo"
             ? exportMihomo(nodes, chains)
             : exportBase64(nodes, chains.length > 0);
+        if (q.format === "base64") {
+          clipboard.writeText(content);
+          return { copied: true };
+        }
         const result = await dialog.showSaveDialog({
           defaultPath: q.format === "mihomo" ? "gungun.yaml" : "gungun.txt",
           filters: [
@@ -519,6 +821,7 @@ export class API {
         return result.filePath;
       }
       case "importData": {
+        if (this.proxy.runtime.snapshot().state === "running") throw new Error("导入备份前请先停止本机代理，避免覆盖正在使用的节点和端口设置");
         const result = await dialog.showOpenDialog({
           properties: ["openFile"],
           filters: [{ name: "Gungun backup", extensions: ["json"] }],
@@ -551,6 +854,12 @@ export class API {
     }
     this.notify();
     return value;
+  }
+  private proxyTarget(active: ActiveProxy) {
+    const all = this.store.all<ProxyNode>("nodes");
+    const chain = active.kind === "chain" ? this.store.get<Chain>("chains", active.id) : undefined;
+    const nodes = chain ? all : [this.store.get<ProxyNode>("nodes", active.id)];
+    return { nodes, chain };
   }
   async renewDue() {
     for (const v of this.store.all<VPS>("vps"))

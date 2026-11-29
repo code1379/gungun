@@ -10,6 +10,78 @@ const deferred = () => {
   const promise = new Promise<void>((r) => (resolve = r));
   return { promise, resolve };
 };
+it("失败任务可重新执行，并保留原失败记录", async () => {
+  const path = mkdtempSync(join(tmpdir(), "gungun-task-retry-"));
+  const store = new Store(join(path, "db"));
+  const center = new TaskCenter(store, () => {}, 2);
+  let attempts = 0;
+  const createRun = () => async () => {
+    attempts++;
+    if (attempts === 1) throw new Error("temporary failure");
+    return { retried: true };
+  };
+  try {
+    const originalId = center.submit(
+      "retryable deployment",
+      "retry-vps",
+      createRun(),
+      "retry summary",
+      createRun,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(store.get<Task>("tasks", originalId).state).toBe("failed");
+    expect(center.canRetry(originalId)).toBe(true);
+
+    const retryId = center.retry(originalId);
+    expect(retryId).not.toBe(originalId);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(store.get<Task>("tasks", originalId).state).toBe("failed");
+    expect(store.get<Task>("tasks", retryId).state).toBe("success");
+    expect(store.get<Task>("tasks", retryId).output).toEqual({ retried: true });
+    expect(center.canRetry(retryId)).toBe(false);
+    expect(attempts).toBe(2);
+  } finally {
+    store.close();
+    rmSync(path, { recursive: true, force: true });
+  }
+});
+
+it("失败任务可重新执行，并保留原失败记录", async () => {
+  const path = mkdtempSync(join(tmpdir(), "gungun-task-retry-"));
+  const store = new Store(join(path, "db"));
+  const center = new TaskCenter(store, () => {}, 2);
+  let attempts = 0;
+  const createRun = () => async () => {
+    attempts++;
+    if (attempts === 1) throw new Error("temporary failure");
+    return { retried: true };
+  };
+  try {
+    const originalId = center.submit(
+      "retryable deployment",
+      "retry-vps",
+      createRun(),
+      "retry summary",
+      createRun,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(store.get<Task>("tasks", originalId).state).toBe("failed");
+    expect(center.canRetry(originalId)).toBe(true);
+    const retryId = center.retry(originalId);
+    expect(retryId).not.toBe(originalId);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(store.get<Task>("tasks", originalId).state).toBe("failed");
+    expect(store.get<Task>("tasks", retryId).state).toBe("success");
+    expect(store.get<Task>("tasks", retryId).output).toEqual({ retried: true });
+    expect(center.canRetry(retryId)).toBe(false);
+    expect(attempts).toBe(2);
+  } finally {
+    store.close();
+    rmSync(path, { recursive: true, force: true });
+  }
+});
+
 it("并行任务共用全局并发上限，失败也释放槽位", async () => {
   let active = 0,
     maximum = 0;
@@ -66,6 +138,89 @@ it("同 VPS 串行，不同 VPS 并行，并持久化实际任务输出", async 
     expect(
       store.all<Task>("tasks").find((t) => t.type === "a1")?.output,
     ).toEqual({ verified: true });
+  } finally {
+    store.close();
+    rmSync(path, { recursive: true, force: true });
+  }
+});
+
+it("任务步骤持续保存文件传输百分比和字节数", async () => {
+  const path = mkdtempSync(join(tmpdir(), "gungun-transfer-"));
+  const store = new Store(join(path, "db"));
+  const center = new TaskCenter(store, () => {}, 2);
+  const waiting = deferred();
+  const release = deferred();
+  try {
+    const id = center.submit("upload", "vps-upload", async (step) =>
+      step("上传 fq", async (reportTransfer) => {
+        reportTransfer(512, 1024);
+        waiting.resolve();
+        await release.promise;
+      }),
+    );
+    await waiting.promise;
+    const task = store.get<Task>("tasks", id);
+    expect(task.steps[0].transfer).toEqual({
+      transferred: 512,
+      total: 1024,
+      percent: 50,
+    });
+    expect(task.progress).toBeGreaterThan(0);
+    release.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(store.get<Task>("tasks", id).steps[0].transfer?.percent).toBe(100);
+  } finally {
+    release.resolve();
+    store.close();
+    rmSync(path, { recursive: true, force: true });
+  }
+});
+
+
+it("排队中的任务可以立即取消且不会执行", async () => {
+  const path = mkdtempSync(join(tmpdir(), "gungun-task-cancel-"));
+  const store = new Store(join(path, "db"));
+  const center = new TaskCenter(store, () => {}, 1);
+  const blocker = deferred();
+  let secondRan = false;
+  try {
+    center.submit("blocker", "same-vps", async () => blocker.promise);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const queued = center.submit("queued", "same-vps", async () => {
+      secondRan = true;
+    });
+    expect(center.cancel(queued)).toBe(true);
+    expect(store.get<Task>("tasks", queued).state).toBe("cancelled");
+    blocker.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(secondRan).toBe(false);
+  } finally {
+    blocker.resolve();
+    store.close();
+    rmSync(path, { recursive: true, force: true });
+  }
+});
+
+it("运行中的任务收到 AbortSignal 并标记为已取消", async () => {
+  const path = mkdtempSync(join(tmpdir(), "gungun-task-abort-"));
+  const store = new Store(join(path, "db"));
+  const center = new TaskCenter(store, () => {}, 1);
+  const started = deferred();
+  const cancelled = deferred();
+  try {
+    const id = center.submit("abortable", "abort-vps", async (_step, signal) => {
+      started.resolve();
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) return resolve();
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      cancelled.resolve();
+    });
+    await started.promise;
+    expect(center.cancel(id)).toBe(true);
+    await cancelled.promise;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(store.get<Task>("tasks", id).state).toBe("cancelled");
   } finally {
     store.close();
     rmSync(path, { recursive: true, force: true });

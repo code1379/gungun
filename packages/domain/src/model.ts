@@ -102,8 +102,10 @@ export const serviceSchema = z
     id: z.string().regex(/^[a-z0-9-]{1,50}$/),
     protocol: protocolSchema,
     port: z.number().int().min(0).max(65535),
+    backendPort: z.number().int().min(0).max(65535).optional(),
     publicPort: z.number().int().min(0).max(65535),
-    edgePort: portSchema.default(443),
+    edgeScheme: z.enum(["http", "https"]).default("https"),
+    edgePort: z.number().int().min(0).max(65535).default(0),
     access: z.enum(["direct", "cdn", "argo"]),
     egress: z.enum(["DIRECT", "WARP"]).default("DIRECT"),
     domain: z.union([z.literal(""), domainSchema]).default(""),
@@ -123,15 +125,17 @@ export const serviceSchema = z
         message: "仅 VLESS + WS 支持 CDN 和 Argo",
         path: ["access"],
       });
-    if (
-      s.access === "cdn" &&
-      ![443, 2053, 2083, 2087, 2096, 8443].includes(s.edgePort)
-    )
-      c.addIssue({
+    if (s.access === "cdn") {
+      if (s.edgePort === 0) s.edgePort = s.edgeScheme === "http" ? 80 : 443;
+      const allowed = s.edgeScheme === "http"
+        ? [80, 8080, 8880, 2052, 2082, 2086, 2095]
+        : [443, 2053, 2083, 2087, 2096, 8443];
+      if (!allowed.includes(s.edgePort)) c.addIssue({
         code: "custom",
-        message: "不支持的 Cloudflare HTTPS Edge 端口",
+        message: `不支持的 Cloudflare ${s.edgeScheme.toUpperCase()} Edge 端口`,
         path: ["edgePort"],
       });
+    }
   });
 export type Service = z.infer<typeof serviceSchema>;
 export const websiteSchema = z.object({
@@ -156,6 +160,7 @@ export interface RemoteState {
   zoneName: string;
   services: Service[];
   websites: Website[];
+  camouflage?: { domain: string; port: number };
   tunnelToken?: string;
   disableTunnel?: boolean;
   realityPrivateKey?: string;
@@ -181,16 +186,28 @@ export interface TestResult {
 }
 export interface TaskStep {
   name: string;
-  state: "running" | "success" | "failed";
+  state: "running" | "success" | "failed" | "cancelled" | "fallback";
   message?: string;
+  transfer?: {
+    transferred: number;
+    total: number;
+    percent: number;
+  };
   at: string;
 }
 export interface Task {
+  /** Distinguishes short synchronous operation records from queued background tasks. */
+  kind?: "operation" | "task";
+  durationMs?: number;
+  /** Stable display name for a target that may be removed before the task finishes. */
+  resourceName?: string;
   output?: unknown;
+  summary?: string;
+  canRetry?: boolean;
   id: string;
   type: string;
   vpsId: string | null;
-  state: "queued" | "running" | "success" | "failed" | "interrupted";
+  state: "queued" | "running" | "cancelling" | "cancelled" | "success" | "failed" | "interrupted";
   progress: number;
   steps: TaskStep[];
   error: string | null;
@@ -198,9 +215,11 @@ export interface Task {
   updatedAt: string;
 }
 export const settingsSchema = z.object({
+  localProxyPort: z.number().int().min(1024).max(65535).default(10808),
+  networkServiceId: z.string().default(""),
   theme: z.enum(["system", "light", "dark"]).default("system"),
   concurrency: z.number().int().min(1).max(50).default(10),
-  latencyUrl: z.url().default("https://www.gstatic.com/generate_204"),
+  latencyUrl: z.url().default("https://www.google.com/generate_204"),
   downloadUrl: z
     .url()
     .default("https://speed.cloudflare.com/__down?bytes=10000000"),
@@ -208,11 +227,15 @@ export const settingsSchema = z.object({
   timeoutMs: z.number().int().min(3000).max(120000).default(20000),
   cloudflareEmail: z.string().default(""),
   cloudflareKey: z.string().default(""),
-  sshKeyPath: z.string().default(""),
+  sshKeyPath: z.string().default("~/.ssh/id_ed25519_gungun"),
   acmeEmail: z.string().default(""),
+  fqDownloadMode: z.enum(["auto", "release", "sftp"]).default("auto"),
+  fqDownloadMinSpeedKBps: z.number().int().min(16).max(10240).default(128),
+  fqDownloadSlowSeconds: z.number().int().min(5).max(60).default(15),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 export interface Snapshot {
+  activeProxy?: { kind: "node" | "chain"; id: string } | null;
   vps: VPS[];
   nodes: ProxyNode[];
   chains: Chain[];

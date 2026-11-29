@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  Cloud,
   LayoutDashboard,
   Server,
   Rocket,
@@ -7,9 +8,12 @@ import {
   Layers,
   ListTodo,
   Settings as SettingsIcon,
+  CircleHelp,
   PanelLeftClose,
   PanelLeftOpen,
 } from "lucide-react";
+import mascotLogo from "./assets/gungun-mascot.png";
+import "./brand.css";
 import { useApp } from "./api";
 import { Feedback, Button } from "./components/ui";
 import Dashboard from "./pages/Dashboard";
@@ -19,18 +23,28 @@ import Network from "./pages/Network";
 import Nodes from "./pages/Nodes";
 import Tasks from "./pages/Tasks";
 import Settings from "./pages/Settings";
+import Help from "./pages/Help";
 import WorkWindow from "./pages/WorkWindow";
+import Cloudflare from "./pages/Cloudflare";
+import ProxyBar from "./components/ProxyBar";
 const navigation = [
   { id: "dashboard", label: "主控制台", icon: LayoutDashboard },
   { id: "vps", label: "VPS 管理", icon: Server },
   { id: "deploy", label: "部署中心", icon: Rocket },
+  { id: "cloudflare", label: "Cloudflare", icon: Cloud },
   { id: "network", label: "网络服务", icon: NetworkIcon },
   { id: "nodes", label: "节点与订阅", icon: Layers },
   { id: "tasks", label: "任务中心", icon: ListTodo },
   { id: "settings", label: "设置", icon: SettingsIcon },
+  { id: "help", label: "帮助与文档", icon: CircleHelp },
 ];
 export default function App() {
   const [page, setPage] = useState("dashboard");
+  const [visitedPages, setVisitedPages] = useState<Set<string>>(() => new Set(["dashboard"]));
+  const navigate = (id: string) => {
+    setVisitedPages((current) => new Set(current).add(id));
+    setPage(id);
+  };
   const [collapsed, setCollapsed] = useState(false);
   const { data } = useApp();
   const params = new URLSearchParams(window.location.search);
@@ -52,7 +66,9 @@ export default function App() {
       <aside className="sidebar flex min-h-0 w-full flex-col overflow-hidden border-r border-border bg-sidebar text-sidebar-foreground">
         <div className="window-drag" />
         <div className="brand">
-          <div className="brand-symbol">g</div>
+          <div className="brand-mark">
+            <img src={mascotLogo} alt="" aria-hidden="true" />
+          </div>
           {!collapsed && (
             <div>
               <strong>Gungun</strong>
@@ -67,7 +83,7 @@ export default function App() {
               key={item.id}
               title={collapsed ? item.label : undefined}
               className={`nav-item justify-start ${page === item.id ? "active" : ""}`}
-              onClick={() => setPage(item.id)}
+              onClick={() => navigate(item.id)}
             >
               <item.icon size={18} />
               {!collapsed && <span>{item.label}</span>}
@@ -106,15 +122,22 @@ export default function App() {
             {running ? `${running} 个任务进行中` : "本地管理 · SSH 同步"}
           </span>
         </div>
-        <div className="page-content flex-1 overflow-auto px-7 py-7">
-          {page === "dashboard" && <Dashboard navigate={setPage} />}
-          {page === "vps" && <Vps />}
-          {page === "deploy" && <Deploy />}
-          {page === "network" && <Network />}
-          {page === "nodes" && <Nodes />}
-          {page === "tasks" && <Tasks />}
-          {page === "settings" && <Settings />}
+        <div className="page-content relative min-h-0 flex-1 overflow-hidden">
+          {navigation.map((item) => {
+            if (!visitedPages.has(item.id)) return null;
+            const content = item.id === "dashboard" ? <Dashboard navigate={navigate} />
+              : item.id === "vps" ? <Vps />
+              : item.id === "deploy" ? <Deploy />
+              : item.id === "cloudflare" ? <Cloudflare />
+              : item.id === "network" ? <Network />
+              : item.id === "nodes" ? <Nodes />
+              : item.id === "tasks" ? <Tasks />
+              : item.id === "settings" ? <Settings />
+              : <Help />;
+            return <section key={item.id} className="page-panel absolute inset-0 overflow-auto px-7 py-7" hidden={page !== item.id}>{content}</section>;
+          })}
         </div>
+        <ProxyBar openSettings={() => setPage("settings")} />
       </main>
       <Feedback />
     </div>

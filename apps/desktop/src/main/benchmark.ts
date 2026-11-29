@@ -20,6 +20,47 @@ export interface Measurement {
   speedMBps: number | null;
   error: null;
 }
+
+export function parseCurlLatencySamples(output: string): number[] {
+  return output
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => line.trim().split(/\s+/).map(Number))
+    .filter(
+      ([status, seconds]) =>
+        Number.isFinite(status) &&
+        status >= 200 &&
+        status < 400 &&
+        Number.isFinite(seconds) &&
+        seconds > 0,
+    )
+    .map(([, seconds]) => seconds * 1000);
+}
+export async function probeTcpEndpoint(
+  host: string,
+  port: number,
+  timeoutMs = 5000,
+): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const socket = net.createConnection({ host, port });
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      if (error) reject(error);
+      else resolve();
+    };
+    const timer = setTimeout(
+      () => finish(new Error(`TCP connection timed out after ${timeoutMs} ms`)),
+      timeoutMs,
+    );
+    socket.once("connect", () => finish());
+    socket.once("error", (error) => finish(error));
+  });
+}
+
 async function freePort() {
   const s = net.createServer();
   await new Promise<void>((r, e) =>
@@ -48,7 +89,22 @@ export class Benchmark {
     )
       downloadURL.searchParams.set("bytes", String(settings.downloadBytes));
     const config = singboxConfig(nodes, chain, await freePort());
-    if (process.env.GUNGUN_CORE_DEBUG) config.log.level = "debug";
+    const snellNode =
+      !chain && nodes.length === 1 && nodes[0].protocol === "snell"
+        ? nodes[0]
+        : undefined;
+    if (snellNode || process.env.GUNGUN_CORE_DEBUG) config.log.level = "debug";
+    let snellTcpReachable = false;
+    if (!source && snellNode) {
+      try {
+        await probeTcpEndpoint(snellNode.address, snellNode.port);
+        snellTcpReachable = true;
+      } catch (error) {
+        throw new Error(
+          `${snellNode.name}：Snell v6 TCP ${snellNode.address}:${snellNode.port} 无法连接。请检查 VPS 上该端口是否监听 TCP、NAT 映射和防火墙。底层错误：${String(error)}`,
+        );
+      }
+    }
     if (source)
       return this.ssh.fq<Measurement>(source, "bench", {
         config,
@@ -85,10 +141,50 @@ export class Benchmark {
       await readiness.wait(() => exited);
       if (processError) throw processError;
       const port = config.inbounds[0].listen_port;
+      // Match v2rayN's real-delay method: two requests over one reusable
+      // proxy connection, 100 ms apart, and report the faster successful sample.
+      const latencyCommon = [
+        "--silent",
+        "--show-error",
+        "--location",
+        "--max-redirs",
+        "5",
+        "--proxy",
+        `socks5h://127.0.0.1:${port}`,
+        "--noproxy",
+        "",
+        "--max-time",
+        String(settings.timeoutMs / 1000),
+        "--output",
+        "/dev/null",
+        "--write-out",
+        "%{http_code} %{time_total}\\n",
+      ];
+      const { stdout: latencyOutput } = await exec(
+        "/usr/bin/curl",
+        [...latencyCommon, "--", settings.latencyUrl, settings.latencyUrl],
+        {
+          timeout: settings.timeoutMs * 2 + 2000,
+          env: {
+            ...process.env,
+            HTTP_PROXY: "",
+            HTTPS_PROXY: "",
+            ALL_PROXY: "",
+            http_proxy: "",
+            https_proxy: "",
+            all_proxy: "",
+          },
+        },
+      );
+      const latencySamples = parseCurlLatencySamples(latencyOutput);
+      if (!latencySamples.length)
+        throw new Error(`延迟测试未获得有效 HTTP 响应：${latencyOutput.trim() || "无响应"}`);
+      const latencyMs = Math.min(...latencySamples);
       const common = [
         "--silent",
         "--show-error",
         "--fail",
+        "--location",
         "--proxy",
         `socks5h://127.0.0.1:${port}`,
         "--noproxy",
@@ -100,23 +196,6 @@ export class Benchmark {
         "--write-out",
         "%{http_code} %{time_total} %{size_download}",
       ];
-      const { stdout } = await exec(
-        "/usr/bin/curl",
-        [...common, "--", settings.latencyUrl],
-        {
-          timeout: settings.timeoutMs + 2000,
-          env: {
-            ...process.env,
-            HTTP_PROXY: "",
-            HTTPS_PROXY: "",
-            ALL_PROXY: "",
-          },
-        },
-      );
-      const [code, seconds] = stdout.trim().split(" ");
-      if (Number(code) < 200 || Number(code) >= 400)
-        throw new Error(`延迟请求返回 HTTP ${code}`);
-      const latencyMs = Number(seconds) * 1000;
       let speedMBps: number | null = null;
       if (speed) {
         const { stdout: out } = await exec(
@@ -137,6 +216,9 @@ export class Benchmark {
               HTTP_PROXY: "",
               HTTPS_PROXY: "",
               ALL_PROXY: "",
+              http_proxy: "",
+              https_proxy: "",
+              all_proxy: "",
             },
           },
         );
@@ -147,9 +229,17 @@ export class Benchmark {
       }
       return { latencyMs, speedMBps, error: null };
     } catch (e) {
-      throw new Error(
-        `${String(e)}${runtimeLog ? `\n核心日志：${runtimeLog}` : ""}`,
-      );
+      const detail = `${String(e)}${runtimeLog ? `\n核心日志：${runtimeLog}` : ""}`;
+      if (
+        snellNode &&
+        snellTcpReachable &&
+        (String(e).includes("curl: (28)") || /timed out/i.test(String(e)))
+      ) {
+        throw new Error(
+          `${snellNode.name}：TCP 端口可达，但 Snell v6 代理握手或后续请求超时。请核对客户端与服务端 PSK、Snell v6 mode（当前默认 default），并检查服务端 sing-box 日志。\n${detail}`,
+        );
+      }
+      throw new Error(detail);
     } finally {
       if (child?.pid) {
         child.kill("SIGTERM");

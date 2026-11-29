@@ -20,7 +20,7 @@ import { Checkbox } from "./ui/checkbox";
 import { SelectField as Select } from "./select-field";
 import { Badge as BadgePrimitive } from "./ui/badge";
 import { cn } from "../lib/utils";
-import { X, AlertTriangle, Check, Server } from "lucide-react";
+import { X, AlertTriangle, Check, Server, CircleHelp, ExternalLink, LoaderCircle } from "lucide-react";
 import { errorText, useApp } from "../api";
 import { Button as StyledButton } from "./ui/button";
 export { Input, Textarea, Checkbox, Select };
@@ -39,13 +39,19 @@ export function Button({
   variant = "secondary",
   className,
   size,
+  loading = false,
+  disabled,
+  children,
   ...props
 }: Omit<ComponentProps<typeof StyledButton>, "variant"> & {
   variant?: ComponentProps<typeof StyledButton>["variant"] | "danger";
+  loading?: boolean;
 }) {
   return (
     <StyledButton
       {...props}
+      disabled={disabled || loading}
+      aria-busy={loading}
       variant={variant === "danger" ? "destructive" : variant}
       className={className}
       size={
@@ -54,7 +60,10 @@ export function Button({
           ? "icon"
           : "default")
       }
-    />
+    >
+      {loading && <LoaderCircle size={14} className="mr-1 shrink-0 animate-spin" />}
+      {children}
+    </StyledButton>
   );
 }
 export function Modal({
@@ -63,6 +72,7 @@ export function Modal({
   title,
   description,
   children,
+  footer,
   wide = false,
 }: {
   open: boolean;
@@ -70,6 +80,7 @@ export function Modal({
   title: string;
   description?: string;
   children: ReactNode;
+  footer?: ReactNode;
   wide?: boolean;
 }) {
   return (
@@ -81,15 +92,28 @@ export function Modal({
     >
       <DialogContent
         className={cn(
-          "max-h-[85vh] overflow-y-auto sm:max-w-[540px]",
+          "flex max-h-[min(85vh,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[540px]",
           wide && "sm:max-w-[820px]",
         )}
       >
-        <DialogHeader>
+        <DialogHeader className="shrink-0 border-b border-border px-5 py-4 pr-12">
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>{description || ""}</DialogDescription>
+          {description ? <DialogDescription>{description}</DialogDescription> : null}
         </DialogHeader>
-        {children}
+        <div
+          data-slot="modal-scroll-body"
+          className="modal-scroll-body min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4"
+        >
+          {children}
+        </div>
+        {footer !== undefined && footer !== null ? (
+          <div
+            data-slot="modal-footer"
+            className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border bg-muted/40 px-5 py-3"
+          >
+            {footer}
+          </div>
+        ) : null}
       </DialogContent>
     </Dialog>
   );
@@ -98,13 +122,23 @@ export function Modal({
 export function Field({
   label,
   hint,
+  help,
   children,
 }: {
   label: string;
   hint?: string;
+  help?: {
+    title: string;
+    description: string;
+    steps?: string[];
+    url?: string;
+    linkLabel?: string;
+  };
   children: ReactNode;
 }) {
   const id = useId();
+  const [helpOpen, setHelpOpen] = useState(false);
+  const { call, run } = useApp();
   const direct =
     isValidElement<{ id?: string; "aria-describedby"?: string }>(children) &&
     ((typeof children.type === "string" &&
@@ -114,11 +148,21 @@ export function Field({
       ));
   return (
     <div className="field mb-4 grid min-w-0 gap-2">
-      {direct ? (
-        <Label htmlFor={id}>{label}</Label>
-      ) : (
-        <span className="text-xs font-medium">{label}</span>
-      )}
+      <div className="flex items-center gap-1.5">
+        {direct ? <Label htmlFor={id}>{label}</Label> : <span className="text-xs font-medium">{label}</span>}
+        {help && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-5 rounded-full p-0 text-muted-foreground hover:text-foreground"
+            aria-label={`${label} 帮助`}
+            onClick={() => setHelpOpen(true)}
+          >
+            <CircleHelp size={15} />
+          </Button>
+        )}
+      </div>
       {direct
         ? cloneElement(children, {
             id,
@@ -126,14 +170,67 @@ export function Field({
           })
         : children}
       {hint && (
-        <small
-          id={`${id}-hint`}
-          className="text-xs leading-relaxed text-muted-foreground"
-        >
+        <small id={`${id}-hint`} className="text-xs leading-relaxed text-muted-foreground">
           {hint}
         </small>
       )}
+      {help && (
+        <Modal
+          open={helpOpen}
+          onClose={() => setHelpOpen(false)}
+          title={help.title}
+          description={help.description}
+          footer={help.url ? (
+            <Button type="button" variant="default" onClick={() => {
+              void run(() => call("openExternal", help.url), "已在默认浏览器中打开官方页面");
+            }}>
+              <ExternalLink size={14} />
+              {help.linkLabel || "打开官方页面"}
+            </Button>
+          ) : undefined}
+        >
+          {help.steps?.length ? (
+            <ol className="list-decimal space-y-2 pl-5 text-sm leading-relaxed">
+              {help.steps.map((step, index) => <li key={index}>{step}</li>)}
+            </ol>
+          ) : null}
+        </Modal>
+      )}
     </div>
+  );
+}
+export function HelpTip({
+  label = "操作说明",
+  title,
+  description,
+  steps,
+}: {
+  label?: string;
+  title: string;
+  description: string;
+  steps?: string[];
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        className="size-5 rounded-full p-0 text-muted-foreground hover:text-foreground"
+        aria-label={label}
+        onClick={() => setOpen(true)}
+      >
+        <CircleHelp size={15} />
+      </Button>
+      <Modal open={open} onClose={() => setOpen(false)} title={title} description={description}>
+        {steps?.length ? (
+          <ol className="list-decimal space-y-2 pl-5 text-sm leading-relaxed">
+            {steps.map((step, index) => <li key={index}>{step}</li>)}
+          </ol>
+        ) : null}
+      </Modal>
+    </>
   );
 }
 export function Empty({
@@ -161,21 +258,26 @@ export function Empty({
 export function PageHeader({
   title,
   description,
+  leading,
   actions,
 }: {
   title: string;
   description: string;
+  leading?: ReactNode;
   actions?: ReactNode;
 }) {
   return (
     <header className="mb-7 flex flex-wrap items-start justify-between gap-4">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-          {title}
-        </h1>
-        <p className="mt-2 max-w-[72ch] text-sm leading-relaxed text-muted-foreground">
-          {description}
-        </p>
+      <div className="flex min-w-0 flex-col items-start gap-2">
+        {leading && <div className="mb-1">{leading}</div>}
+        <div className="min-w-0">
+          <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+            {title}
+          </h1>
+          <p className="mt-2 max-w-[72ch] text-sm leading-relaxed text-muted-foreground">
+            {description}
+          </p>
+        </div>
       </div>
       {actions && (
         <div className="flex flex-wrap items-center gap-2">{actions}</div>
@@ -217,6 +319,7 @@ export function Confirm({
   description: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const { run } = useApp();
   return (
     <>
@@ -225,24 +328,35 @@ export function Confirm({
       </Button>
       <Modal
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => { if (!submitting) setOpen(false); }}
         title={title}
         description={description}
+        footer={
+          <>
+            <Button disabled={submitting} onClick={() => setOpen(false)}>取消</Button>
+            <Button
+              variant="danger"
+              loading={submitting}
+              disabled={submitting}
+              onClick={() => {
+                if (submitting) return;
+                void run(async () => {
+                  setSubmitting(true);
+                  try {
+                    await onConfirm();
+                    setOpen(false);
+                  } finally {
+                    setSubmitting(false);
+                  }
+                }, "操作已提交");
+              }}
+            >
+              {submitting ? "正在执行…" : "确认删除"}
+            </Button>
+          </>
+        }
       >
-        <div className="form-actions">
-          <Button onClick={() => setOpen(false)}>取消</Button>
-          <Button
-            variant="danger"
-            onClick={() => {
-              void run(async () => {
-                await onConfirm();
-                setOpen(false);
-              }, "已删除");
-            }}
-          >
-            确认删除
-          </Button>
-        </div>
+        <></>
       </Modal>
     </>
   );
@@ -259,6 +373,7 @@ export function ErrorView({ error }: { error: string }) {
     /* 普通错误 */
   }
   const h = host;
+  const [trusting, setTrusting] = useState(false);
   return (
     <div className="error-view">
       <AlertTriangle size={17} />
@@ -274,18 +389,24 @@ export function ErrorView({ error }: { error: string }) {
             <p>请通过服务商控制台或可信渠道核验 SHA256 指纹。</p>
             <Button
               variant="danger"
+              loading={trusting}
+              disabled={trusting}
               onClick={() => {
-                void run(
-                  () =>
-                    call("trustHost", {
+                if (trusting) return;
+                void run(async () => {
+                  setTrusting(true);
+                  try {
+                    await call("trustHost", {
                       address: h.address,
                       fingerprint: h.fingerprint,
-                    }),
-                  "已更新主机信任，请重新连接",
-                );
+                    });
+                  } finally {
+                    setTrusting(false);
+                  }
+                }, "已更新主机信任，请重新连接");
               }}
             >
-              已独立核验，信任此指纹
+              {trusting ? "正在更新信任…" : "已独立核验，信任此指纹"}
             </Button>
           </>
         )}
