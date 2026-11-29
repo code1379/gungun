@@ -28,6 +28,8 @@ pnpm test:desktop
 
 当前开发阶段暂不生成 DMG。最终交付时再由 Apple Silicon macOS 环境执行正式打包、安装和启动验收。核心下载验证官方 Release 的 SHA256 digest，缺失校验值时拒绝安装。
 
+
+完整的日常开发、测试、Go / fq 构建、macOS 原生检查和本地 .app 重建命令见[本地开发、测试与 macOS 打包命令](docs/开发文档.md)。依赖安装与锁文件同步优先使用 `pnpm setup:install --no-frozen-lockfile`，它会保留项目安装脚本中的代理处理。
 ## 功能
 
 - 公网 / NAT VPS、密码首次登录后安装 SSH 主密钥、跳板机与 Tailscale 地址；独立 SSH config。
@@ -69,6 +71,6 @@ pnpm test:macos-helper       # 必须在 Apple Silicon macOS 原生编译检查
 pnpm test:macos-bundle       # 在 Mac 检查最终 .app 与原生产物签名，不注册或改网络
 ```
 
-可用 `pnpm package:mac:dir` 自动完成生产构建、资源完整性检查、本地 ad-hoc 签名及最终应用签名校验；此命令不生成 DMG、不上传资产，不提交 Apple 公证。若本机 pnpm 提示包管理器记录过期，先运行 `pnpm install --no-frozen-lockfile` 同步锁文件。`test:macos-helper` 同时检查 Swift 助手和 Objective-C++ 注册模块；注册由 Electron 主进程调用 SMAppService，打包时把模块、助手和 LaunchDaemon 放入同一个 app 并纳入签名。用户已在 Mac 本地构建应用并确认注册 / 批准和系统代理基本流程可用；未生成 DMG 或启动 GitHub Actions。完整实测状态、真机步骤和已知限制见[测试报告](docs/测试报告.md)。
+可用 `pnpm package:mac:dir` 自动完成生产构建、资源完整性检查、本地 ad-hoc 签名及最终应用签名校验；此命令不生成 DMG、不上传资产，不提交 Apple 公证。若本机 pnpm 提示包管理器记录过期，运行 `pnpm setup:install --no-frozen-lockfile` 同步锁文件（保留安装脚本的代理处理）。`test:macos-helper` 同时检查 Swift 助手和 Objective-C++ 注册模块；注册由 Electron 主进程调用 SMAppService，打包时把模块、助手和 LaunchDaemon 放入同一个 app 并纳入签名。用户已在 Mac 本地构建应用并确认注册 / 批准和系统代理基本流程可用；未生成 DMG 或启动 GitHub Actions。完整实测状态、真机步骤和已知限制见[测试报告](docs/测试报告.md)。
 
 本地 `.app` 重建前先用 ⌘Q 退出旧实例；`pnpm dev` 的输出不等于完整生产构建。`pnpm test:desktop-build` 可独立检查打包前资源，Mac 实际启动仍需单独验收。
