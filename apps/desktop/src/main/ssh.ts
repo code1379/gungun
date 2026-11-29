@@ -9,6 +9,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { VPS, RemoteState } from "@gungun/domain";
 import type { Store } from "./store";
+import { locateTailscaleCLI } from "./tailscale";
 const exec = promisify(execFile);
 const DEFAULT_SSH_KEY_PATH = "~/.ssh/id_ed25519_gungun";
 export function resolveSSHKeyPath(path: string) {
@@ -422,13 +423,38 @@ export class SSH {
     return true;
   }
   async localTailscale() {
+    const location = await locateTailscaleCLI();
+    if (!location.path) {
+      return {
+        installed: location.installed,
+        available: false,
+        error: location.installed
+          ? "已找到 Tailscale.app，但没有找到可执行的内置 CLI。请检查应用是否完整。"
+          : "没有找到 Tailscale.app 或 tailscale CLI。",
+      };
+    }
+
     try {
-      const { stdout } = await exec("tailscale", ["status", "--json"], {
+      const { stdout } = await exec(location.path, ["status", "--json"], {
         timeout: 8000,
+        env: process.platform === "darwin"
+          ? { ...process.env, TAILSCALE_BE_CLI: "1" }
+          : process.env,
       });
-      return JSON.parse(stdout) as unknown;
+      return {
+        ...(JSON.parse(stdout) as Record<string, unknown>),
+        installed: true,
+        available: true,
+        commandPath: location.path,
+      };
     } catch (e) {
-      return { available: false, error: String(e) };
+      const error = e as NodeJS.ErrnoException & { stderr?: string };
+      return {
+        installed: true,
+        available: true,
+        commandPath: location.path,
+        error: [error.message, error.stderr?.trim()].filter(Boolean).join("\n"),
+      };
     }
   }
   async keyStatus(path: string) {
