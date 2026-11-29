@@ -122,6 +122,7 @@ export class API {
       ? String((input as Record<string, unknown>).vpsId) : null;
     return job.then(
       (value) => {
+        if (value === null || value === undefined) return value;
         this.store.recordOperation(operation, resource, true, undefined, Date.now() - started, vpsId);
         this.notify();
         return value;

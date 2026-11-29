@@ -23,9 +23,9 @@ export default function Network() {
   const vps = data.vps.find((v) => v.id === vpsId);
   const isActionRunning = (name: string) => data.tasks.some((task) => task.vpsId === vpsId && task.type === name && ["queued", "running", "cancelling"].includes(task.state));
   const isDeployRunning = data.tasks.some((task) => task.vpsId === vpsId && task.type === "部署网站" && ["queued", "running", "cancelling"].includes(task.state));
-  const load = async (id = vpsId) => {
+  const load = async (id = vpsId, manual = false) => {
     setRemote(
-      await call<RemoteState>("remoteRead", { vpsId: id, action: "config" }),
+      await call<RemoteState>("remoteRead", { vpsId: id, action: "config", ...(manual ? { manual: true } : {}) }),
     );
   };
   const action = (name: string) => {
@@ -64,7 +64,7 @@ export default function Network() {
             <Button
               disabled={!vpsId}
               onClick={() => {
-                void run(() => load());
+                void run(() => load(vpsId, true));
               }}
             >
               <RefreshCw size={15} />
