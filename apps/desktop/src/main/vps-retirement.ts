@@ -363,13 +363,13 @@ export function planTunnelRetirement(input: TunnelPlanInput): TunnelRetirementPl
   for (const hostname of owned) {
     const matches = input.ingress.filter((entry) => entry.hostname === hostname);
     if (!matches.length) continue;
-    if (unknown.size > 0 || unknown.has(hostname) || peers.has(hostname) || externalDNS.size > 0 || externalRouteReferences.has(hostname) ||
+    if (input.unknownPeers.length > 0 || unknown.has(hostname) || peers.has(hostname) || externalDNS.size > 0 || externalRouteReferences.has(hostname) ||
       matches.length !== 1 || counts.get(hostname) !== 1 || !loopbackIngress(matches[0])) keepRoutes.push(hostname);
     else removeRoutes.push(hostname);
   }
   const unknownRoutes = input.ingress.filter((entry) => !!entry.hostname && !entry.path && !owned.has(entry.hostname));
   const shared = input.sharedWith.length > 0;
-  const canDeleteTunnel = unknown.size === 0 && !shared && keepRoutes.length === 0 && externalDNS.size === 0 &&
+  const canDeleteTunnel = input.unknownPeers.length === 0 && unknown.size === 0 && !shared && keepRoutes.length === 0 && externalDNS.size === 0 &&
     externalRouteReferences.size === 0 && managedTunnelName(input.tunnelName, input.namespace) &&
     unknownRoutes.length === 0 && input.ingress.every((entry) => !entry.hostname || owned.has(entry.hostname)) &&
     input.ingress.filter((entry) => !!entry.hostname).every(loopbackIngress);
