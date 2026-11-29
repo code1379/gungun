@@ -4,12 +4,12 @@ export default tseslint.config(
   {
     files: ["**/*.cjs"],
     languageOptions: {
-      globals: { module: "readonly", require: "readonly", process: "readonly" },
+      globals: { module: "readonly", require: "readonly", process: "readonly", setTimeout: "readonly", clearTimeout: "readonly" },
     },
     rules: { "@typescript-eslint/no-require-imports": "off" },
   },
   {
-    ignores: ["**/out/**", "**/dist/**", "**/node_modules/**", ".tools/**", "resources/**"],
+    ignores: ["**/out/**", "**/dist/**", "**/node_modules/**", ".tools/**", "resources/**", "release/**", "**/release/**"],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
