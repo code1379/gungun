@@ -487,6 +487,26 @@
   .form-grid > * {
     min-width: 0;
   }
+  .modal-scroll-body {
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--muted-foreground) 35%, transparent) transparent;
+  }
+  .modal-scroll-body::-webkit-scrollbar {
+    width: 8px;
+  }
+  .modal-scroll-body::-webkit-scrollbar-thumb {
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--muted-foreground) 35%, transparent);
+  }
+  [data-slot="modal-footer"] {
+    min-height: 64px;
+  }
   .form-actions {
     display: flex;
     align-items: center;
