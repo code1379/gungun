@@ -331,13 +331,18 @@ export default function Vps() {
             <dd>{current.tunnelId || "部署 Argo 时创建"}</dd>
           </dl>
           <div className="danger-zone">
-            <Button variant="danger" disabled={pendingAction !== null} onClick={() => runAction("retirement-preview", async () => {
-              const preview = await call<VpsRemovalPreview>("vpsRemovalPreview", { vpsId: current.id });
-              setRetirementPreview(preview);
-              setRemoveCloudflare(preview.cloudflare.verified);
-              setUninstallRemote(preview.remote.canUninstall);
-            })}>
-              检查并退役 VPS
+            <Button
+              variant="danger"
+              loading={pendingAction === "retirement-preview"}
+              disabled={pendingAction !== null}
+              onClick={() => runAction("retirement-preview", async () => {
+                const preview = await call<VpsRemovalPreview>("vpsRemovalPreview", { vpsId: current.id });
+                setRetirementPreview(preview);
+                setRemoveCloudflare(preview.cloudflare.verified);
+                setUninstallRemote(preview.remote.canUninstall);
+              })}
+            >
+              {pendingAction === "retirement-preview" ? "检查中…" : "检查并退役 VPS"}
             </Button>
           </div>
           <Modal
@@ -351,6 +356,7 @@ export default function Vps() {
                 <Button onClick={() => setRetirementPreview(null)}>取消</Button>
                 <Button
                   variant="danger"
+                  loading={pendingAction === "retire-vps"}
                   disabled={!!retirementPreview?.local.blockers.length || (removeCloudflare && !retirementPreview?.cloudflare.verified) || (uninstallRemote && !retirementPreview?.remote.canUninstall) || pendingAction !== null}
                   onClick={() => runAction("retire-vps", async () => {
                     const taskId = await call<string>("retireVps", { vpsId: current.id, removeCloudflare, uninstallRemote });
@@ -359,7 +365,7 @@ export default function Vps() {
                     setDetailLabel("VPS 退役任务已提交，可在任务中心查看进度");
                   }, "VPS 退役任务已加入队列")}
                 >
-                  确认退役并删除
+                  {pendingAction === "retire-vps" ? "正在提交退役…" : "确认退役并删除"}
                 </Button>
               </>
             }

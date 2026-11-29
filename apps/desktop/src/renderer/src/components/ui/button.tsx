@@ -1,5 +1,6 @@
 // Adapted from the official shadcn/ui Base UI registry (MIT).
 import { Button as ButtonPrimitive } from "@base-ui/react/button";
+import { LoaderCircle } from "lucide-react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 const buttonVariants = cva(
@@ -38,18 +39,31 @@ const buttonVariants = cva(
     },
   },
 );
+type ButtonProps = ButtonPrimitive.Props &
+  VariantProps<typeof buttonVariants> & {
+    loading?: boolean;
+  };
+
 function Button({
   className,
   variant = "default",
   size = "default",
+  loading = false,
+  disabled,
+  children,
   ...props
-}: ButtonPrimitive.Props & VariantProps<typeof buttonVariants>) {
+}: ButtonProps) {
   return (
     <ButtonPrimitive
       data-slot="button"
+      aria-busy={loading || undefined}
+      disabled={disabled || loading}
       className={cn(buttonVariants({ variant, size, className }))}
       {...props}
-    />
+    >
+      {loading ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : null}
+      {children}
+    </ButtonPrimitive>
   );
 }
 export { Button, buttonVariants };
