@@ -4,6 +4,7 @@ import {
   canDeleteManagedOrigin,
   generatedDNS,
   isGeneratedForVps,
+  isPotentialVpsDNSRecord,
   planTunnelRetirement,
   type ExpectedDNSRecord,
 } from "../apps/desktop/src/main/vps-retirement";
@@ -230,6 +231,35 @@ describe("VPS 退役资源归属检查", () => {
     expect(plan.action).toBe("keep");
     expect(plan.removeRoutes).toEqual([]);
     expect(plan.keepRoutes).toEqual(["argo.a7k2p.pangu.qzz.io"]);
+  });
+
+  it("离线时将手动添加但指向 VPS 公网 IP 的 DNS 列为待核验并保留", () => {
+    const host = {
+      id: "20bdac8c-4889-470c-8c68-f49d071348f7",
+      name: "de",
+      kind: "nat" as const,
+      address: "192.0.2.10",
+      publicAddress: "192.0.2.20",
+      sshPort: 10022,
+      username: "root",
+      auth: "password" as const,
+      keyPath: "",
+      password: "",
+      jumpId: null,
+      tailscale: false,
+      namespace: "a7k2p",
+      zoneId: "zone",
+      zoneName: "pangu.qzz.io",
+      accountId: "account",
+      tunnelId: "tunnel-1",
+    };
+    const manualRecord = { ...record, id: "manual-1", name: "custom.example.net", comment: "manual" };
+    expect(isPotentialVpsDNSRecord(manualRecord, host, new Set())).toBe(true);
+    expect(isPotentialVpsDNSRecord(
+      { ...manualRecord, content: "192.0.2.99" },
+      host,
+      new Set(),
+    )).toBe(false);
   });
 
 });
