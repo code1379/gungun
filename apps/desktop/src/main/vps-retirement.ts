@@ -56,6 +56,9 @@ export interface TunnelRetirementPlan {
   sharedWith: string[];
   removeRoutes: string[];
   keepRoutes: string[];
+  ownedHosts: string[];
+  externalDNSHosts: string[];
+  externalRouteReferences: string[];
   reason: string;
   revision?: string;
 }
@@ -74,7 +77,9 @@ export interface VpsRemovalPreview {
     verified: boolean;
     zoneName: string;
     dns: RetirementResource[];
+    unverifiedDNS: RetirementResource[];
     origins: RetirementResource[];
+    unverifiedOrigins: RetirementResource[];
     tunnel: TunnelRetirementPlan;
     edgeCertificate: string;
     warnings: string[];
@@ -125,6 +130,9 @@ type TunnelPlanInput = {
   tunnelName: string;
   sharedWith: string[];
   unknownPeers: string[];
+  unknownHosts: string[];
+  externalDNSHosts: string[];
+  externalRouteReferences: string[];
   ingress: TunnelIngress[];
   ownedHosts: string[];
   peerHosts: string[];
@@ -230,49 +238,56 @@ export function createVpsResourceManifest(
   };
 }
 
+const GENERATED_PROTOCOL_PREFIXES = ["hy2", "tuic", "anytls", "snell", "vless-ws", "reality"] as const;
+const GENERATED_ACCESS_MODES = ["direct", "cdn", "argo"] as const;
 function generatedDomains(vps: VPS) {
   if (!vps.zoneName) return [];
-  const prefixes = ["hy2", "tuic", "anytls", "snell", "vless-ws", "reality"];
-  const modes = ["direct", "cdn", "argo"];
   const root = `${vps.namespace}.${vps.zoneName}`;
   return uniqueDomains([
-    ...prefixes.flatMap((prefix) => modes.map((mode) => `${prefix}-${mode}.${root}`)),
-    `node.${root}`,
-    `cdn.${root}`,
-    `argo.${root}`,
+    ...GENERATED_PROTOCOL_PREFIXES.flatMap((prefix) => GENERATED_ACCESS_MODES.map((mode) => `${prefix}-${mode}.${root}`)),
+    `node.${root}`, `cdn.${root}`, `argo.${root}`, `web.${root}`,
     `web-${vps.namespace}.${vps.zoneName}`,
+    ...GENERATED_ACCESS_MODES.map((mode) => `${mode}-${vps.namespace}.${vps.zoneName}`),
   ]);
 }
-
-function generatedDNS(vps: VPS, hostname: string): ExpectedDNSRecord | undefined {
-  if (!vps.zoneName) return undefined;
-  const suffix = `.${vps.namespace}.${vps.zoneName}`.toLowerCase();
-  const host = hostname.toLowerCase();
-  if (!host.endsWith(suffix)) return undefined;
-  const label = host.slice(0, -suffix.length);
-  if (label === "argo" || label.endsWith("-argo") || label.startsWith("web-")) {
-    if (!vps.tunnelId) return undefined;
-    return { hostname, type: "CNAME", content: `${vps.tunnelId}.cfargotunnel.com`, proxied: true };
+export function isGeneratedForVps(vps: VPS, hostname: string) {
+  if (!vps.zoneName) return false;
+  const host = normalizeDomain(hostname), zone = normalizeDomain(vps.zoneName);
+  if (!host || !zone) return false;
+  const suffix = `.${vps.namespace}.${zone}`;
+  if (host.endsWith(suffix)) {
+    const label = host.slice(0, -suffix.length);
+    if (["node", "cdn", "argo", "web"].includes(label)) return true;
+    return GENERATED_PROTOCOL_PREFIXES.some((prefix) => GENERATED_ACCESS_MODES.some((mode) => label === `${prefix}-${mode}`));
   }
-  if (label === "cdn" || label.endsWith("-cdn"))
-    return {
-      hostname,
-      type: vps.publicAddress.includes(":") ? "AAAA" : "A",
-      content: vps.publicAddress,
-      proxied: true,
-    };
-  if (label === "node" || label.endsWith("-direct"))
-    return {
-      hostname,
-      type: vps.publicAddress.includes(":") ? "AAAA" : "A",
-      content: vps.publicAddress,
-      proxied: false,
-    };
+  return GENERATED_ACCESS_MODES.some((mode) => host === `${mode}-${vps.namespace}.${zone}`) ||
+    host === `web-${vps.namespace}.${zone}`;
+}
+export function generatedDNS(vps: VPS, hostname: string): ExpectedDNSRecord | undefined {
+  if (!vps.zoneName) return undefined;
+  const host = normalizeDomain(hostname);
+  if (!host || !isGeneratedForVps(vps, host)) return undefined;
+  const zone = normalizeDomain(vps.zoneName);
+  const tunnelTarget = vps.tunnelId ? `${vps.tunnelId}.cfargotunnel.com` : "";
+  const ipType = vps.publicAddress.includes(":") ? "AAAA" : "A";
+  const suffix = `.${vps.namespace}.${zone}`;
+  const namespaceLabel = host.endsWith(suffix) ? host.slice(0, -suffix.length) : "";
+  const fallbackLabel = host.slice(0, -(zone.length + 1));
+  const label = namespaceLabel || fallbackLabel;
+  const isArgo = label === "argo" || label === "web" || label === `argo-${vps.namespace}` ||
+    label === `web-${vps.namespace}` || label.endsWith("-argo");
+  const isCDN = label === "cdn" || label === `cdn-${vps.namespace}` || label.endsWith("-cdn");
+  const isDirect = label === "node" || label === `direct-${vps.namespace}` || label.endsWith("-direct");
+  if (isArgo) {
+    if (!tunnelTarget) return undefined;
+    return { hostname: host, type: "CNAME", content: tunnelTarget, proxied: true };
+  }
+  if (isCDN || isDirect) return { hostname: host, type: ipType, content: vps.publicAddress, proxied: isCDN };
   return undefined;
 }
-
 function nodeDomainReferences(nodes: ProxyNode[]) {
-  return uniqueDomains(nodes.flatMap((node) => [node.address, node.host, node.sni]));
+  // SNI 经常是第三方伪装域名，不能当作 VPS 自己拥有的 DNS。
+  return uniqueDomains(nodes.flatMap((node) => [node.address, node.host]));
 }
 
 function nodeExpectedDNS(vps: VPS, nodes: ProxyNode[]): ExpectedDNSRecord[] {
@@ -318,71 +333,42 @@ function loopbackIngress(entry: TunnelIngress) {
 export function planTunnelRetirement(input: TunnelPlanInput): TunnelRetirementPlan {
   const owned = new Set(uniqueDomains(input.ownedHosts));
   const peers = new Set(uniqueDomains(input.peerHosts));
+  const unknown = new Set(uniqueDomains(input.unknownHosts));
+  const externalDNS = new Set(uniqueDomains(input.externalDNSHosts));
+  const externalRouteReferences = new Set(uniqueDomains(input.externalRouteReferences));
   const counts = new Map<string, number>();
-  for (const entry of input.ingress) {
-    if (entry.hostname) counts.set(entry.hostname, (counts.get(entry.hostname) || 0) + 1);
-  }
-  const removeRoutes: string[] = [];
-  const keepRoutes: string[] = [];
+  for (const entry of input.ingress) if (entry.hostname) counts.set(entry.hostname, (counts.get(entry.hostname) || 0) + 1);
+  const removeRoutes: string[] = [], keepRoutes: string[] = [];
   for (const hostname of owned) {
     const matches = input.ingress.filter((entry) => entry.hostname === hostname);
     if (!matches.length) continue;
-    if (
-      input.unknownPeers.length ||
-      peers.has(hostname) ||
-      matches.length !== 1 ||
-      counts.get(hostname) !== 1 ||
-      !loopbackIngress(matches[0])
-    ) {
-      keepRoutes.push(hostname);
-    } else {
-      removeRoutes.push(hostname);
-    }
+    if (unknown.has(hostname) || peers.has(hostname) || externalDNS.size > 0 || externalRouteReferences.has(hostname) ||
+      matches.length !== 1 || counts.get(hostname) !== 1 || !loopbackIngress(matches[0])) keepRoutes.push(hostname);
+    else removeRoutes.push(hostname);
   }
-
-  const unknownRoutes = input.ingress.filter(
-    (entry) => !!entry.hostname && !entry.path && !owned.has(entry.hostname),
-  );
+  const unknownRoutes = input.ingress.filter((entry) => !!entry.hostname && !entry.path && !owned.has(entry.hostname));
   const shared = input.sharedWith.length > 0;
-  const canDeleteTunnel =
-    !shared &&
-    !input.unknownPeers.length &&
-    managedTunnelName(input.tunnelName, input.namespace) &&
-    unknownRoutes.length === 0 &&
-    input.ingress.every((entry) => !entry.hostname || owned.has(entry.hostname)) &&
+  const canDeleteTunnel = !shared && keepRoutes.length === 0 && externalDNS.size === 0 &&
+    externalRouteReferences.size === 0 && managedTunnelName(input.tunnelName, input.namespace) &&
+    unknownRoutes.length === 0 && input.ingress.every((entry) => !entry.hostname || owned.has(entry.hostname)) &&
     input.ingress.filter((entry) => !!entry.hostname).every(loopbackIngress);
-
-  if (canDeleteTunnel) {
-    return {
-      id: input.tunnelId,
-      name: input.tunnelName,
-      action: "delete",
-      sharedWith: [],
-      removeRoutes: [],
-      keepRoutes: [],
-      reason: "Tunnel 仅由当前 VPS 引用，名称符合 Gungun 创建规则，所有路由均属于当前 VPS",
-    };
-  }
-  const action = removeRoutes.length ? "remove-routes" : "keep";
-  const reason = input.unknownPeers.length
-    ? `无法核验其他主机（${input.unknownPeers.join("、")}），为避免误删共享路由，全部保留`
-    : shared
-      ? `Tunnel 仍被其他 VPS 共用（${input.sharedWith.join("、")}），只清理确认独属于当前 VPS 的路由`
-      : unknownRoutes.length
-        ? "Tunnel 含有无法确认归属的其他路由，保留 Tunnel，仅清理已确认属于当前 VPS 的路由"
-        : !managedTunnelName(input.tunnelName, input.namespace)
-          ? "Tunnel 名称无法确认由当前 VPS 的 Gungun 部署创建，保留 Tunnel"
-          : "Tunnel 路由存在重复、路径路由或非本机回源地址，安全起见保留";
-  return {
-    id: input.tunnelId,
-    name: input.tunnelName,
-    action,
-    sharedWith: input.sharedWith,
-    removeRoutes,
-    keepRoutes,
-    reason,
-    revision: digest(input.ingress),
+  if (canDeleteTunnel) return {
+    id: input.tunnelId, name: input.tunnelName, action: "delete", sharedWith: [],
+    removeRoutes: [], keepRoutes: [], externalDNSHosts: [], externalRouteReferences: [],
+    reason: "Tunnel 仅由当前 VPS 引用，名称符合 Gungun 创建规则，所有路由均属于当前 VPS，且没有其他 DNS 记录引用",
   };
+  const action = removeRoutes.length ? "remove-routes" : "keep";
+  let reason = "Tunnel 路由存在重复、路径路由或非本机回源地址，安全起见保留";
+  if (unknown.size) reason = `其他 VPS（${input.unknownPeers.join("、")}）无法核验；只保留可能被其引用的自定义域名路由`;
+  else if (shared) reason = `Tunnel 仍被其他 VPS 共用（${input.sharedWith.join("、")}），只清理确认独属于当前 VPS 的路由`;
+  else if (externalDNS.size) reason = `仍有其他 DNS 记录引用此 Tunnel（${[...externalDNS].join("、")}），保留 Tunnel，仅清理已确认独属于当前 VPS 的路由`;
+  else if (externalRouteReferences.size) reason = `其他 DNS 别名仍指向这些路由（${[...externalRouteReferences].join("、")}），保留对应路由`;
+  else if (unknownRoutes.length) reason = "Tunnel 含有无法确认归属的其他路由，保留 Tunnel，仅清理已确认属于当前 VPS 的路由";
+  else if (!managedTunnelName(input.tunnelName, input.namespace)) reason = "Tunnel 名称无法确认由当前 VPS 的 Gungun 部署创建，保留 Tunnel";
+  else if (keepRoutes.length) reason = "部分自定义路由可能被其他主机使用，保留这些路由";
+  return { id: input.tunnelId, name: input.tunnelName, action, sharedWith: input.sharedWith,
+    removeRoutes, keepRoutes, ownedHosts: [...owned], externalDNSHosts: [...externalDNS], externalRouteReferences: [...externalRouteReferences],
+    reason, revision: digest(input.ingress) };
 }
 
 export function canDeleteManagedDNS(
@@ -493,14 +479,14 @@ export class VpsRetirement {
       for (const hostname of manifest?.tunnelHosts || [])
         tunnelHosts.add(hostname);
       for (const node of peerNodes.filter((item) => item.access === "argo")) {
-        for (const hostname of uniqueDomains([node.address, node.host, node.sni]))
+        for (const hostname of uniqueDomains([node.address, node.host]))
           tunnelHosts.add(hostname);
       }
 
       try {
         const state = await this.ssh.state(peer);
         if (state.hostId !== peer.id || state.namespace !== peer.namespace) {
-          if (!manifest) unknown.push(peer.name);
+          unknown.push(peer.name);
           continue;
         }
         for (const domain of stateDomains(state)) domains.add(domain);
@@ -566,7 +552,9 @@ export class VpsRetirement {
       verified: false,
       zoneName: vps.zoneName,
       dns: [],
+      unverifiedDNS: [],
       origins: [],
+      unverifiedOrigins: [],
       tunnel: {
         id: vps.tunnelId,
         name: "",
@@ -574,6 +562,9 @@ export class VpsRetirement {
         sharedWith: [],
         removeRoutes: [],
         keepRoutes: [],
+        ownedHosts: [],
+        externalDNSHosts: [],
+        externalRouteReferences: [],
         reason: vps.tunnelId ? "尚未完成资源核验" : "此 VPS 没有记录 Tunnel",
       },
       edgeCertificate: "保留：Edge 证书属于 Cloudflare Zone，可能被其他 VPS 共用",
@@ -592,8 +583,8 @@ export class VpsRetirement {
         const peers = allVps.filter(
           (host) =>
             host.id !== vps.id &&
-            host.zoneId === vps.zoneId &&
-            (!host.accountId || host.accountId === accountId),
+            ((host.zoneId === vps.zoneId && (!host.accountId || host.accountId === accountId)) ||
+              (!!vps.tunnelId && host.tunnelId === vps.tunnelId && (!host.accountId || host.accountId === accountId))),
         );
         const peerRefs = await this.inspectPeers(peers);
         const [records, rules] = await Promise.all([
@@ -622,7 +613,7 @@ export class VpsRetirement {
               record,
               expectedRecord,
               peerRefs.domains.has(hostname),
-              peerRefs.unknown,
+              isGeneratedForVps(vps, hostname) ? [] : peerRefs.unknown,
             );
             const duplicate = matching.length > 1;
             cloudflare.dns.push({
@@ -636,10 +627,34 @@ export class VpsRetirement {
           }
         }
 
+        const tunnelTarget = vps.tunnelId ? normalizeDomain(`${vps.tunnelId}.cfargotunnel.com`) : "";
+        const knownTargetHosts = new Set(targetHosts);
+        for (const record of records) {
+          const hostname = normalizeDomain(record.name);
+          if (!hostname || knownTargetHosts.has(hostname) || record.comment !== "Gungun managed") continue;
+          const content = normalizeDomain(record.content);
+          const pointsAtVpsIP = (record.type === "A" || record.type === "AAAA") && record.content === vps.publicAddress;
+          const pointsAtTunnel = record.type === "CNAME" && !!tunnelTarget && content === tunnelTarget;
+          const aliasesKnownHost = record.type === "CNAME" && knownTargetHosts.has(content);
+          if (!pointsAtVpsIP && !pointsAtTunnel && !aliasesKnownHost) continue;
+          cloudflare.unverifiedDNS.push({
+            id: record.id, hostname,
+            detail: `${record.type} → ${record.content}${record.proxied ? "（橙云）" : "（灰云）"}`,
+            action: "keep",
+            reason: "记录目标指向此 VPS 的公网地址、Tunnel 或已知入口，但缺少本机节点/部署清单证明其归属；可能是共享 IP 或其他服务，安全起见保留",
+            revision: digest(record),
+          });
+        }
+
+        const generatedCDNHosts = generatedDomains(vps).filter((hostname) => {
+          const record = generatedDNS(vps, hostname);
+          return !!record && record.type !== "CNAME" && record.proxied;
+        });
         const originHosts = uniqueDomains([
           ...(manifest?.originHosts || []),
           ...(remote.state ? originHostsFromState(remote.state) : []),
           ...ownNodes.filter((node) => node.access === "cdn").flatMap((node) => [node.address, node.host]),
+          ...generatedCDNHosts,
         ]);
         for (const hostname of originHosts) {
           const matches = rules.rules.filter((rule) => rule.ref === originRef(hostname));
@@ -648,7 +663,7 @@ export class VpsRetirement {
               rule,
               hostname,
               peerRefs.domains.has(hostname),
-              peerRefs.unknown,
+              isGeneratedForVps(vps, hostname) ? [] : peerRefs.unknown,
             );
             cloudflare.origins.push({
               id: rule.id || "",
@@ -656,6 +671,19 @@ export class VpsRetirement {
               detail: rule.description || rule.expression,
               action: matches.length === 1 ? decision.action : "keep",
               reason: matches.length === 1 ? decision.reason : "同一域名存在多条 Origin Rule，无法确认归属",
+              revision: digest(rule),
+            });
+          }
+        }
+        const knownOriginHosts = new Set(originHosts);
+        for (const candidate of cloudflare.unverifiedDNS) {
+          if (knownOriginHosts.has(candidate.hostname)) continue;
+          for (const rule of rules.rules.filter((item) => item.ref === originRef(candidate.hostname))) {
+            cloudflare.unverifiedOrigins.push({
+              id: rule.id || "", hostname: candidate.hostname,
+              detail: rule.description || rule.expression,
+              action: "keep",
+              reason: "虽然 DNS 指向当前 VPS 的公网地址或 Tunnel，但没有部署清单或节点记录证明 Origin Rule 属于此 VPS",
               revision: digest(rule),
             });
           }
@@ -687,18 +715,32 @@ export class VpsRetirement {
               ...(manifest?.tunnelHosts || []),
               ...(remote.state ? tunnelHostsFromState(remote.state) : []),
               ...ownNodes.filter((node) => node.access === "argo").flatMap((node) => [node.address, node.host]),
-              ...generatedDomains(vps).filter((host) =>
-                host.startsWith("argo.") ||
-                host.startsWith("web-") ||
-                host.includes("-argo."),
-              ),
+              ...generatedDomains(vps).filter((host) => generatedDNS(vps, host)?.type === "CNAME"),
             ]);
+            const ownedTunnelSet = new Set(ownedTunnelHosts);
+            const deletingDNSIds = new Set(cloudflare.dns.filter((item) => item.action === "delete").map((item) => item.id));
+            const externalDNSHosts: string[] = [];
+            const externalRouteReferences: string[] = [];
+            for (const record of records) {
+              if (record.type !== "CNAME" || deletingDNSIds.has(record.id)) continue;
+              const recordName = normalizeDomain(record.name);
+              const content = normalizeDomain(record.content);
+              if (content === tunnelTarget && !ownedTunnelSet.has(recordName)) externalDNSHosts.push(recordName);
+              if (content === tunnelTarget && ownedTunnelSet.has(recordName)) externalRouteReferences.push(recordName);
+              if (ownedTunnelSet.has(content) && content !== recordName) externalRouteReferences.push(content);
+            }
+            const unknownHosts = peerRefs.unknown.length
+              ? ownedTunnelHosts.filter((hostname) => !isGeneratedForVps(vps, hostname))
+              : [];
             const plan = planTunnelRetirement({
               namespace: vps.namespace,
               tunnelId: vps.tunnelId,
               tunnelName: tunnel.name,
               sharedWith,
               unknownPeers: peerRefs.unknown,
+              unknownHosts,
+              externalDNSHosts,
+              externalRouteReferences,
               ingress,
               ownedHosts: ownedTunnelHosts,
               peerHosts: [...peerRefs.tunnelHosts],
@@ -712,11 +754,13 @@ export class VpsRetirement {
             `无法通过 SSH 或资源清单核验以下 VPS：${peerRefs.unknown.join("、")}。可能被它们引用的 DNS、Origin Rule 和 Tunnel 路由会保留`,
           );
         if (!remote.stateAvailable && !savedManifest)
-          cloudflare.warnings.push("当前 VPS 无法读取远程 fq 配置，也没有历史资源清单；只能识别本地节点和独立域名空间中的资源，自定义域名可能无法完整识别");
+          cloudflare.warnings.push("当前 VPS SSH 不可用，且没有历史资源清单。Gungun 自动生成的独立域名可按 namespace 重建；自定义网站域名或手动添加的 DNS 只能列为待核验资源并保留，无法远程卸载服务或源站证书");
       } catch (error) {
         cloudflare.warnings.push(`Cloudflare 资源核验失败，所有云端资源均不会删除：${String(error)}`);
         cloudflare.dns = [];
+        cloudflare.unverifiedDNS = [];
         cloudflare.origins = [];
+        cloudflare.unverifiedOrigins = [];
         cloudflare.tunnel.action = vps.tunnelId ? "keep" : "none";
         cloudflare.tunnel.reason = "资源核验失败，安全起见保留";
       }
@@ -803,7 +847,8 @@ export class VpsRetirement {
 
         const tunnel = preview.cloudflare.tunnel;
         if (tunnel.action === "delete") {
-          const accountId = vps.accountId;
+          const accountId = vps.accountId || (await cf.zones()).find((zone) => zone.id === vps.zoneId)?.account.id;
+          if (!accountId) throw new Error("无法确认 Cloudflare Account，停止删除 Tunnel");
           const currentTunnels = await cf.pages<{ id: string; name: string }>(
             `/accounts/${accountId}/cfd_tunnel?is_deleted=false`,
           );
@@ -813,6 +858,16 @@ export class VpsRetirement {
           );
           const path = `/accounts/${accountId}/cfd_tunnel/${vps.tunnelId}/configurations`;
           const config = await cf.request(path);
+          const currentDNS = await cf.dnsRecords(vps.zoneId);
+          const tunnelTarget = normalizeDomain(`${vps.tunnelId}.cfargotunnel.com`);
+          const ownedTunnelHosts = new Set(tunnel.ownedHosts);
+          const remainingDNSReferences = currentDNS.filter((record) => {
+            if (record.type !== "CNAME") return false;
+            const content = normalizeDomain(record.content);
+            return content === tunnelTarget || ownedTunnelHosts.has(content);
+          });
+          if (remainingDNSReferences.length)
+            throw new Error(`仍有 DNS 记录引用此 Tunnel 或其入口（${remainingDNSReferences.map((record) => record.name).join("、")}），停止删除`);
           if (
             shared ||
             !currentTunnel ||
@@ -826,7 +881,8 @@ export class VpsRetirement {
           this.store.audit("vpsRetireTunnel", `${vps.id}/${vps.tunnelId}`, true);
           summary.tunnelDeleted = true;
         } else if (tunnel.action === "remove-routes") {
-          const accountId = vps.accountId;
+          const accountId = vps.accountId || (await cf.zones()).find((zone) => zone.id === vps.zoneId)?.account.id;
+          if (!accountId) throw new Error("无法确认 Cloudflare Account，停止修改 Tunnel");
           const path = `/accounts/${accountId}/cfd_tunnel/${vps.tunnelId}/configurations`;
           const current = await cf.request<{
             config?: { ingress?: TunnelIngress[]; [key: string]: unknown };
@@ -834,6 +890,16 @@ export class VpsRetirement {
           if (digest(current) !== tunnel.revision)
             throw new Error("Tunnel 路由配置已发生变化，停止修改；请重新检查资源");
           const remove = new Set(tunnel.removeRoutes);
+          const currentDNS = await cf.dnsRecords(vps.zoneId);
+          const tunnelTarget = normalizeDomain(`${vps.tunnelId}.cfargotunnel.com`);
+          const dnsReferences = currentDNS.filter((record) => {
+            if (record.type !== "CNAME") return false;
+            const name = normalizeDomain(record.name);
+            const content = normalizeDomain(record.content);
+            return (remove.has(name) && content === tunnelTarget) || remove.has(content);
+          });
+          if (dnsReferences.length)
+            throw new Error(`待移除的 Tunnel 路由仍被 DNS 引用（${dnsReferences.map((record) => record.name).join("、")}），停止修改`);
           const ingress = current.config?.ingress || [];
           const next = ingress.filter(
             (entry) => !entry.hostname || entry.path || !remove.has(entry.hostname),
