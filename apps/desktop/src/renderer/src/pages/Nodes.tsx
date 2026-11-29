@@ -896,7 +896,25 @@ export default function Nodes() {
         open={!!tag}
         onClose={() => setTag(null)}
         title="分组设置"
-        footer={<Button form="nodes-tag-form" type="submit" variant="default">保存分组</Button>}
+        footer={
+          <>
+            {data.tags.some((item) => item.id === tag?.id) && (
+              <Confirm
+                title="删除这个分组？"
+                description="同时删除该组节点及引用它们的代理链；聚合组本身不存储节点。"
+                onConfirm={async () => {
+                  if (!tag) return;
+                  await call("delete", { kind: "tags", id: tag.id, confirmAffected: true });
+                  setTag(null);
+                  setTagId("all");
+                }}
+              >
+                删除分组
+              </Confirm>
+            )}
+            <Button form="nodes-tag-form" type="submit" variant="default">保存分组</Button>
+          </>
+        }
       >
         {tag && (
           <form
@@ -963,25 +981,7 @@ export default function Nodes() {
                   ))}
               </Field>
             )}
-            <div className="form-actions">
-              {data.tags.some((t) => t.id === tag.id) && (
-                <Confirm
-                  title="删除这个分组？"
-                  description="同时删除该组节点及引用它们的代理链；聚合组本身不存储节点。"
-                  onConfirm={async () => {
-                    await call("delete", {
-                      kind: "tags",
-                      id: tag.id,
-                      confirmAffected: true,
-                    });
-                    setTag(null);
-                    setTagId("all");
-                  }}
-                >
-                  删除分组
-                </Confirm>
-              )}
-            </div>
+
           </form>
         )}
       </Modal>
