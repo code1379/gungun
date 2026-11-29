@@ -346,7 +346,9 @@ export function Confirm({
             </Button>
           </>
         }
-      />
+      >
+        <></>
+      </Modal>
     </>
   );
 }

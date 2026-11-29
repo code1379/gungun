@@ -16,7 +16,7 @@ import {
   type OriginRule,
   type TunnelIngress,
 } from "./cloudflare";
-import { shellQuote, type SSH } from "./ssh";
+import type { SSH } from "./ssh";
 import type { Store } from "./store";
 
 export interface ExpectedDNSRecord {
@@ -363,19 +363,19 @@ export function planTunnelRetirement(input: TunnelPlanInput): TunnelRetirementPl
   for (const hostname of owned) {
     const matches = input.ingress.filter((entry) => entry.hostname === hostname);
     if (!matches.length) continue;
-    if (unknown.has(hostname) || peers.has(hostname) || externalDNS.size > 0 || externalRouteReferences.has(hostname) ||
+    if (unknown.size > 0 || unknown.has(hostname) || peers.has(hostname) || externalDNS.size > 0 || externalRouteReferences.has(hostname) ||
       matches.length !== 1 || counts.get(hostname) !== 1 || !loopbackIngress(matches[0])) keepRoutes.push(hostname);
     else removeRoutes.push(hostname);
   }
   const unknownRoutes = input.ingress.filter((entry) => !!entry.hostname && !entry.path && !owned.has(entry.hostname));
   const shared = input.sharedWith.length > 0;
-  const canDeleteTunnel = !shared && keepRoutes.length === 0 && externalDNS.size === 0 &&
+  const canDeleteTunnel = unknown.size === 0 && !shared && keepRoutes.length === 0 && externalDNS.size === 0 &&
     externalRouteReferences.size === 0 && managedTunnelName(input.tunnelName, input.namespace) &&
     unknownRoutes.length === 0 && input.ingress.every((entry) => !entry.hostname || owned.has(entry.hostname)) &&
     input.ingress.filter((entry) => !!entry.hostname).every(loopbackIngress);
   if (canDeleteTunnel) return {
     id: input.tunnelId, name: input.tunnelName, action: "delete", sharedWith: [],
-    removeRoutes: [], keepRoutes: [], externalDNSHosts: [], externalRouteReferences: [],
+    removeRoutes: [], keepRoutes: [], ownedHosts: [...owned], externalDNSHosts: [], externalRouteReferences: [],
     reason: "Tunnel 仅由当前 VPS 引用，名称符合 Gungun 创建规则，所有路由均属于当前 VPS，且没有其他 DNS 记录引用",
   };
   const action = removeRoutes.length ? "remove-routes" : "keep";
