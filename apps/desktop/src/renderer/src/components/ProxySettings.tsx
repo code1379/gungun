@@ -16,14 +16,17 @@ export default function ProxySettings({
   const network = useNetworkServices();
   const services = network.services;
   const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
   const [result, setResult] = useState("");
   useEffect(() => {
     void network.reload();
   }, [network.reload]);
-  const execute = (fn: () => Promise<unknown>) => {
+  const execute = (id: string, fn: () => Promise<unknown>) => {
+    if (busy) return;
     setBusy(true);
+    setBusyAction(id);
     setResult("");
-    void run(fn).finally(() => setBusy(false));
+    void run(fn).finally(() => { setBusy(false); setBusyAction(null); });
   };
   return (
     <section className="section settings-section">
@@ -55,9 +58,10 @@ export default function ProxySettings({
       </div>
       <div className="toolbar wrap">
         <Button
-          loading={busy}
+          loading={busyAction === "download-core"}
+          disabled={busy}
           onClick={() =>
-            execute(async () => {
+            execute("download-core", async () => {
               await call("downloadLocalCore");
               setResult("本机 sing-box 1.14.4 已通过版本检查");
             })
@@ -66,9 +70,10 @@ export default function ProxySettings({
           下载 / 检查本机核心
         </Button>
         <Button
-          loading={busy}
+          loading={busyAction === "authorize"}
+          disabled={busy}
           onClick={() =>
-            execute(async () => {
+            execute("authorize", async () => {
               const result = await call<{
                 status: "enabled" | "requiresApproval";
               }>("authorizeProxy");
@@ -108,6 +113,7 @@ export default function ProxySettings({
       ))}
       <Button
         variant="ghost"
+        loading={busyAction === "proxy-conflict"}
         disabled={busy}
         onClick={() => {
           if (
@@ -115,10 +121,10 @@ export default function ProxySettings({
               "仅在你已核验并手动处理 macOS 网络代理设置后继续。此操作会放弃发生冲突的旧恢复记录，保留当前系统配置。确认？",
             )
           )
-            execute(() => call("acknowledgeProxyConflict", true));
+            execute("proxy-conflict", () => call("acknowledgeProxyConflict", true));
         }}
       >
-        已手动处理冲突，解除旧恢复记录
+        {busyAction === "proxy-conflict" ? "正在解除恢复记录…" : "已手动处理冲突，解除旧恢复记录"}
       </Button>
     </section>
   );

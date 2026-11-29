@@ -77,7 +77,7 @@ export default function Dashboard({
                     void run(() => call("syncVps", v.id), "同步任务已加入队列");
                   }}
                 >
-                  同步节点
+                  {data.tasks.some((task) => task.vpsId === v.id && task.type === "手动同步 VPS 节点" && ["queued", "running", "cancelling"].includes(task.state)) ? "同步中…" : "同步节点"}
                 </Button>
               </div>
             ))}

@@ -319,6 +319,7 @@ export function Confirm({
   description: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const { run } = useApp();
   return (
     <>
@@ -327,22 +328,30 @@ export function Confirm({
       </Button>
       <Modal
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => { if (!submitting) setOpen(false); }}
         title={title}
         description={description}
         footer={
           <>
-            <Button onClick={() => setOpen(false)}>取消</Button>
+            <Button disabled={submitting} onClick={() => setOpen(false)}>取消</Button>
             <Button
               variant="danger"
+              loading={submitting}
+              disabled={submitting}
               onClick={() => {
+                if (submitting) return;
                 void run(async () => {
-                  await onConfirm();
-                  setOpen(false);
-                }, "已删除");
+                  setSubmitting(true);
+                  try {
+                    await onConfirm();
+                    setOpen(false);
+                  } finally {
+                    setSubmitting(false);
+                  }
+                }, "操作已提交");
               }}
             >
-              确认删除
+              {submitting ? "正在执行…" : "确认删除"}
             </Button>
           </>
         }
@@ -364,6 +373,7 @@ export function ErrorView({ error }: { error: string }) {
     /* 普通错误 */
   }
   const h = host;
+  const [trusting, setTrusting] = useState(false);
   return (
     <div className="error-view">
       <AlertTriangle size={17} />
@@ -379,18 +389,24 @@ export function ErrorView({ error }: { error: string }) {
             <p>请通过服务商控制台或可信渠道核验 SHA256 指纹。</p>
             <Button
               variant="danger"
+              loading={trusting}
+              disabled={trusting}
               onClick={() => {
-                void run(
-                  () =>
-                    call("trustHost", {
+                if (trusting) return;
+                void run(async () => {
+                  setTrusting(true);
+                  try {
+                    await call("trustHost", {
                       address: h.address,
                       fingerprint: h.fingerprint,
-                    }),
-                  "已更新主机信任，请重新连接",
-                );
+                    });
+                  } finally {
+                    setTrusting(false);
+                  }
+                }, "已更新主机信任，请重新连接");
               }}
             >
-              已独立核验，信任此指纹
+              {trusting ? "正在更新信任…" : "已独立核验，信任此指纹"}
             </Button>
           </>
         )}

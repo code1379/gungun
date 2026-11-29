@@ -19,10 +19,26 @@ export default function Network() {
   const [tab, setTab] = useState("services");
   const [zones, setZones] = useState<Zone[]>([]);
   const [zoneId, setZoneId] = useState("");
+  const [pendingRead, setPendingRead] = useState<string | null>(null);
+  const [pendingSave, setPendingSave] = useState<string | null>(null);
   if (!data) return null;
   const vps = data.vps.find((v) => v.id === vpsId);
   const isActionRunning = (name: string) => data.tasks.some((task) => task.vpsId === vpsId && task.type === name && ["queued", "running", "cancelling"].includes(task.state));
   const isDeployRunning = data.tasks.some((task) => task.vpsId === vpsId && task.type === "部署网站" && ["queued", "running", "cancelling"].includes(task.state));
+  const runRead = (id: string, action: () => Promise<unknown>, success = "") => {
+    if (pendingRead) return;
+    void run(async () => {
+      setPendingRead(id);
+      try { await action(); } finally { setPendingRead(null); }
+    }, success);
+  };
+  const runSave = (id: string, action: () => Promise<unknown>, success = "") => {
+    if (pendingSave) return;
+    void run(async () => {
+      setPendingSave(id);
+      try { await action(); } finally { setPendingSave(null); }
+    }, success);
+  };
   const load = async (id = vpsId, manual = false) => {
     setRemote(
       await call<RemoteState>("remoteRead", { vpsId: id, action: "config", ...(manual ? { manual: true } : {}) }),
@@ -62,9 +78,10 @@ export default function Network() {
               ))}
             </Select>
             <Button
-              disabled={!vpsId}
+              loading={pendingRead === "refresh"}
+              disabled={!vpsId || pendingRead !== null}
               onClick={() => {
-                void run(() => load(vpsId, true));
+                runRead("refresh", () => load(vpsId, true));
               }}
             >
               <RefreshCw size={15} />
@@ -141,13 +158,9 @@ export default function Network() {
               )}
               <div className="toolbar">
                 <Button
-                  onClick={() => {
-                    void run(async () =>
-                      setOutput(
-                        await call("remoteRead", { vpsId, action: "status" }),
-                      ),
-                    );
-                  }}
+                  loading={pendingRead === "service-status"}
+                  disabled={pendingRead !== null}
+                  onClick={() => runRead("service-status", async () => setOutput(await call("remoteRead", { vpsId, action: "status", manual: true })))}
                 >
                   检查服务状态
                 </Button>
@@ -196,9 +209,9 @@ export default function Network() {
                   </Select>
                   <Button
                     type="button"
-                    onClick={() => {
-                      void run(async () => setZones(await call<Zone[]>("zones")));
-                    }}
+                    loading={pendingRead === "zones"}
+                    disabled={pendingRead !== null}
+                    onClick={() => runRead("zones", async () => setZones(await call<Zone[]>("zones")))}
                   >
                     读取 Zone
                   </Button>
@@ -207,8 +220,10 @@ export default function Network() {
               <div className="toolbar">
                 <Button
                   variant="default"
+                  loading={pendingSave === "zone"}
+                  disabled={pendingSave !== null}
                   onClick={() => {
-                    void run(async () => {
+                    runSave("zone", async () => {
                       const selectedZone = zones.find((z) => z.id === zoneId);
                       if (zoneId && !selectedZone && zoneId !== vps.zoneId)
                         throw new Error("请先读取 Cloudflare Zone，再选择要绑定的域名");
@@ -242,7 +257,8 @@ export default function Network() {
                 </dl>
                 <Button
                   variant="default"
-                  disabled={!vps.zoneId || !vps.zoneName || !vps.accountId}
+                  loading={data.tasks.some((task) => task.vpsId === vpsId && task.type === "部署共享伪装站" && ["queued", "running", "cancelling"].includes(task.state))}
+                  disabled={!vps.zoneId || !vps.zoneName || !vps.accountId || data.tasks.some((task) => task.vpsId === vpsId && task.type === "部署共享伪装站" && ["queued", "running", "cancelling"].includes(task.state))}
                   onClick={() => void run(
                     () => call("deployCamouflage", { vpsId }),
                     "共享伪装站部署任务已加入任务中心",
@@ -360,8 +376,10 @@ export default function Network() {
                 <div className="toolbar">
                   <Button loading={isActionRunning("backup")} disabled={isActionRunning("backup")} onClick={() => action("backup")}>创建备份</Button>
                   <Button
+                    loading={pendingRead === "backups"}
+                    disabled={pendingRead !== null}
                     onClick={() => {
-                      void run(async () => {
+                      runRead("backups", async () => {
                         const result = await call<{ backups: string[] }>(
                           "remoteRead",
                           { vpsId, action: "backups" },

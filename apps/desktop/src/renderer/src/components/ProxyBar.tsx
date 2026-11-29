@@ -21,6 +21,7 @@ export default function ProxyBar({
   const [serviceId, setService] = useState("");
   const [choose, setChoose] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
   const [logs, setLogs] = useState(false);
   const update = useCallback(
     async () => setStatus(await call("proxyStatus")),
@@ -52,14 +53,19 @@ export default function ProxyBar({
       ? data?.chains.find((c) => c.id === active.id)
       : data?.nodes.find((n) => n.id === active?.id);
   const action = (name: string) => {
+    if (busy) return;
     setBusy(true);
+    setBusyAction(name);
     void run(async () => {
       try {
         await call("localProxyAction", { action: name, serviceId });
       } finally {
         await update();
       }
-    }).finally(() => setBusy(false));
+    }).finally(() => {
+      setBusy(false);
+      setBusyAction(null);
+    });
   };
   const loadNetwork = async () => {
     setService("");
@@ -121,6 +127,7 @@ export default function ProxyBar({
         variant="ghost"
         size="icon"
         title={running ? "停止本机核心并恢复系统代理" : "启动本机核心"}
+        loading={busyAction === "start" || busyAction === "stop"}
         disabled={processing || (!running && !subject)}
         onClick={() => action(running ? "stop" : "start")}
       >
@@ -130,6 +137,7 @@ export default function ProxyBar({
         variant="ghost"
         size="icon"
         title="重启本机核心"
+        loading={busyAction === "restart"}
         disabled={processing || !running}
         onClick={() => action("restart")}
       >
@@ -137,7 +145,7 @@ export default function ProxyBar({
       </Button>
       <Button
         variant={status?.system.enabled ? "secondary" : "default"}
-        loading={busy}
+        loading={busyAction === "enableSystem" || busyAction === "disableSystem"}
         disabled={processing || (!status?.system.enabled && !subject)}
         onClick={() => {
           if (status?.system.conflict) openSettings();
@@ -194,6 +202,7 @@ export default function ProxyBar({
           首次使用请先在设置中安装并授权系统代理辅助程序。
         </p>
         <Button
+          loading={busyAction === "enableSystem"}
           disabled={
             !serviceId ||
             busy ||
@@ -206,7 +215,7 @@ export default function ProxyBar({
             action("enableSystem");
           }}
         >
-          开启系统代理
+          {busyAction === "enableSystem" ? "正在开启系统代理…" : "开启系统代理"}
         </Button>
       </Modal>
     </footer>
