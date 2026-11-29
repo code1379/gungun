@@ -266,7 +266,7 @@ export default function Vps() {
                 loading={pendingAction === "status"}
                 disabled={pendingAction !== null}
                 onClick={() => runAction("status", async () => {
-                  setDetail(await call("remoteRead", { vpsId: current.id, action: "status" }));
+                  setDetail(await call("remoteRead", { vpsId: current.id, action: "status", manual: true }));
                   setDetailLabel("远程服务状态检查结果");
                 })}
               >

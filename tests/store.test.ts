@@ -196,4 +196,36 @@ describe("SQLite 数据一致性", () => {
     ).toThrow("failure");
     expect(s.all("tags")).toHaveLength(0);
   });
+  it("短操作统一写入任务中心并保存结果、耗时和目标 VPS", () => {
+    const s = store();
+    const v = vps();
+    s.saveVps(v);
+    const item = s.recordOperation("saveVps", v.name, true, undefined, 42, v.id);
+    const saved = s.get<Task>("tasks", item.id);
+    expect(saved.kind).toBe("operation");
+    expect(saved.state).toBe("success");
+    expect(saved.durationMs).toBe(42);
+    expect(saved.vpsId).toBe(v.id);
+    expect(s.snapshot().tasks.some((task) => task.id === item.id)).toBe(true);
+  });
+  it("把旧 Cloudflare 审计记录一次性迁移到任务中心", () => {
+    const path = mkdtempSync(join(tmpdir(), "gungun-audit-migration-"));
+    const first = new Store(join(path, "db.sqlite"));
+    first.removeLocal("cloudflareAuditMigrated");
+    first.db.prepare("INSERT INTO resource_audit(at,operation,resource,ok,error) VALUES(?,?,?,?,?)")
+      .run("2026-11-29T10:00:00.000Z", "dnsDelete", "zone/record-1", 0, "failed");
+    first.close();
+    const reopened = new Store(join(path, "db.sqlite"));
+    try {
+      const migrated = reopened.all<Task>("tasks").filter((task) => task.kind === "operation");
+      expect(migrated).toHaveLength(1);
+      expect(migrated[0].type).toBe("dnsDelete");
+      expect(migrated[0].state).toBe("failed");
+      expect(migrated[0].steps[0].name).toBe("zone/record-1");
+    } finally {
+      reopened.close();
+      rmSync(path, { recursive: true, force: true });
+    }
+  });
+
 });

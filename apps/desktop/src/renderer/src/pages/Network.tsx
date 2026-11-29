@@ -21,9 +21,11 @@ export default function Network() {
   const [zoneId, setZoneId] = useState("");
   if (!data) return null;
   const vps = data.vps.find((v) => v.id === vpsId);
-  const load = async (id = vpsId) => {
+  const isActionRunning = (name: string) => data.tasks.some((task) => task.vpsId === vpsId && task.type === name && ["queued", "running", "cancelling"].includes(task.state));
+  const isDeployRunning = data.tasks.some((task) => task.vpsId === vpsId && task.type === "部署网站" && ["queued", "running", "cancelling"].includes(task.state));
+  const load = async (id = vpsId, manual = false) => {
     setRemote(
-      await call<RemoteState>("remoteRead", { vpsId: id, action: "config" }),
+      await call<RemoteState>("remoteRead", { vpsId: id, action: "config", ...(manual ? { manual: true } : {}) }),
     );
   };
   const action = (name: string) => {
@@ -62,7 +64,7 @@ export default function Network() {
             <Button
               disabled={!vpsId}
               onClick={() => {
-                void run(() => load());
+                void run(() => load(vpsId, true));
               }}
             >
               <RefreshCw size={15} />
@@ -94,7 +96,7 @@ export default function Network() {
             <>
               <div className="section-heading">
                 <h2>运行配置</h2>
-                <Button onClick={() => action("restart")}>
+                <Button loading={isActionRunning("restart")} disabled={isActionRunning("restart")} onClick={() => action("restart")}>
                   验证并重启服务
                 </Button>
               </div>
@@ -158,7 +160,7 @@ export default function Network() {
                 >
                   实时日志
                 </Button>
-                <Button onClick={() => action("core update sing-box")}>
+                <Button loading={isActionRunning("core update sing-box")} disabled={isActionRunning("core update sing-box")} onClick={() => action("core update sing-box")}>
                   更新 sing-box
                 </Button>
               </div>
@@ -333,13 +335,15 @@ export default function Network() {
               <div className="toolbar wrap">
                 <Button
                   variant="default"
+                  loading={isActionRunning("warp install")}
+                  disabled={isActionRunning("warp install")}
                   onClick={() => action("warp install")}
                 >
                   安装并连接 WARP
                 </Button>
-                <Button onClick={() => action("warp connect")}>连接</Button>
-                <Button onClick={() => action("warp disconnect")}>断开</Button>
-                <Button onClick={() => action("warp status")}>检查状态</Button>
+                <Button loading={isActionRunning("warp connect")} disabled={isActionRunning("warp connect")} onClick={() => action("warp connect")}>连接</Button>
+                <Button loading={isActionRunning("warp disconnect")} disabled={isActionRunning("warp disconnect")} onClick={() => action("warp disconnect")}>断开</Button>
+                <Button loading={isActionRunning("warp status")} disabled={isActionRunning("warp status")} onClick={() => action("warp status")}>检查状态</Button>
               </div>
             </section>
           )}
@@ -354,7 +358,7 @@ export default function Network() {
                   </div>
                 </div>
                 <div className="toolbar">
-                  <Button onClick={() => action("backup")}>创建备份</Button>
+                  <Button loading={isActionRunning("backup")} disabled={isActionRunning("backup")} onClick={() => action("backup")}>创建备份</Button>
                   <Button
                     onClick={() => {
                       void run(async () => {
@@ -381,7 +385,8 @@ export default function Network() {
                     ))}
                   </Select>
                   <Button
-                    disabled={!backupId}
+                    loading={isActionRunning("restore")}
+                    disabled={!backupId || isActionRunning("restore")}
                     onClick={() => {
                       void run(
                         () =>
@@ -416,7 +421,7 @@ export default function Network() {
                   使用 Let's Encrypt DNS-01。Gungun
                   运行时每日检查，临近到期自动续期；Mac 离线时无法执行 DNS-01。
                 </p>
-                <Button onClick={() => action("renew")}>申请 / 续期证书</Button>
+                <Button loading={isActionRunning("renew")} disabled={isActionRunning("renew")} onClick={() => action("renew")}>申请 / 续期证书</Button>
               </section>
             </>
           )}
@@ -433,7 +438,7 @@ export default function Network() {
         title="网站与端口转发"
         description="填写目标地址和端口，自动管理 DNS、Caddy、证书与失败回滚。"
         wide
-        footer={<Button form="network-website-form" type="submit" variant="default">部署网站</Button>}
+        footer={<Button form="network-website-form" type="submit" variant="default" loading={isDeployRunning} disabled={isDeployRunning}>部署网站</Button>}
       >
         {website && (
           <form
