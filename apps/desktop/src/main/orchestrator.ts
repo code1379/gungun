@@ -73,6 +73,19 @@ export class Orchestrator {
   ) {
     this.certificates = new Certificates(store, ssh, certDir);
   }
+  private withVpsMetadata(vps: VPS, state: RemoteState): RemoteState {
+    return {
+      ...state,
+      schemaVersion: 1,
+      hostId: vps.id,
+      hostName: vps.name,
+      kind: vps.kind,
+      publicAddress: vps.publicAddress,
+      namespace: vps.namespace,
+      zoneName: vps.zoneName,
+    };
+  }
+
   private async ensureFqCurrent(vps: VPS, step: Step) {
     const arch = (await this.ssh.run(vps, "uname -m")).trim();
     const target = arch === "x86_64" ? "amd64" : ["aarch64", "arm64"].includes(arch) ? "arm64" : null;
@@ -307,6 +320,21 @@ export class Orchestrator {
       if (needsZone && (!vps.zoneId || !vps.zoneName))
         throw new Error("所选服务需要 Cloudflare Zone，请先绑定域名区域");
 
+      const needsCaddy =
+        services.some((service) => service.protocol === "vless-ws") ||
+        state.services.some((service) => service.protocol === "vless-ws") ||
+        state.websites.length > 0 ||
+        !!state.camouflage;
+      if (needsCaddy) {
+        await step("安装并初始化 Caddy", () =>
+          this.ssh.fq(vps, "core update caddy"),
+        );
+        state = this.withVpsMetadata(
+          vps,
+          await step("读取 Caddy 初始化后的配置", () => this.ssh.state(vps)),
+        );
+      }
+
       const cf = new Cloudflare(this.store.settings(), undefined, (account, tunnel, hosts) => this.store.saveLocal(`tunnelRoutes:${account}:${tunnel}`, hosts));
       const prefix: Record<Service["protocol"], string> = {
         hysteria2: "hy2",
@@ -366,10 +394,13 @@ export class Orchestrator {
               ),
           );
         if (needsCertificate) {
-          const issued = await step("DNS-01 申请 / 更新源站证书", () =>
+          await step("DNS-01 申请 / 更新源站证书", () =>
             this.certificates.issue(vps, certificateHosts, state),
           );
-          state.certificate = issued.certificate;
+          state = this.withVpsMetadata(
+            vps,
+            await step("读取证书安装后的远程配置", () => this.ssh.state(vps)),
+          );
         }
       }
 
@@ -435,12 +466,6 @@ export class Orchestrator {
         );
         state.camouflage = { domain, port: await this.allocatePort(state, vps) };
       }
-      if (services.some((service) => service.protocol === "vless-ws") || state.camouflage) {
-        await step("安装 / 更新 Caddy 伪装站与 WebSocket 入口", () =>
-          this.ssh.fq(vps, "core update caddy"),
-        );
-      }
-
       const hasArgo =
         state.services.some((service) => service.access === "argo") ||
         state.websites.some((website) => website.access === "argo") ||
@@ -648,6 +673,23 @@ export class Orchestrator {
           cf.edgeHostname(vps.zoneId, current.domain),
         );
       }
+
+      const needsCaddy =
+        !!website ||
+        service?.protocol === "vless-ws" ||
+        state.websites.length > 0 ||
+        state.services.some((item) => item.protocol === "vless-ws") ||
+        !!state.camouflage;
+      if (needsCaddy) {
+        await step("安装并初始化 Caddy", () =>
+          this.ssh.fq(vps, "core update caddy"),
+        );
+        state = this.withVpsMetadata(
+          vps,
+          await step("读取 Caddy 初始化后的配置", () => this.ssh.state(vps)),
+        );
+      }
+
       const certificateHosts = [
         ...(service &&
         !["snell", "vless-reality"].includes(service.protocol) &&
@@ -673,10 +715,13 @@ export class Orchestrator {
               ),
           ))
       ) {
-        const issued = await step("DNS-01 申请独立泛域名证书", () =>
+        await step("DNS-01 申请独立泛域名证书", () =>
           this.certificates.issue(vps, certificateHosts, state),
         );
-        state.certificate = issued.certificate;
+        state = this.withVpsMetadata(
+          vps,
+          await step("读取证书安装后的远程配置", () => this.ssh.state(vps)),
+        );
       }
       if (service) {
         service = { ...service };
@@ -709,11 +754,6 @@ export class Orchestrator {
           ),
           service,
         ];
-      }
-      if (website || service?.protocol === "vless-ws") {
-        await step("安装并校验 Caddy", () =>
-          this.ssh.fq(vps, "core update caddy"),
-        );
       }
       if (website) {
         state.websites = [

@@ -362,6 +362,231 @@ func makeCertificates(t *testing.T, dir string) {
 		}
 	}
 }
+func legacyVlessWSState() State {
+	state := fixture()
+	direct := service("vless-ws", 45501)
+	direct.ID = "vless-ws-direct"
+	direct.Domain = "vless-ws-direct.a7k2p.example.com"
+	direct.UUID = RandomUUID()
+
+	cdn := direct
+	cdn.ID = "vless-ws-cdn"
+	cdn.Access = "cdn"
+	cdn.Domain = "cdn.a7k2p.example.com"
+	cdn.EdgeScheme = "http"
+	cdn.EdgePort = 80
+
+	argo := direct
+	argo.ID = "vless-ws-argo"
+	argo.Access = "argo"
+	argo.Domain = "argo.a7k2p.example.com"
+	argo.PublicPort = 0
+
+	state.Services = []Service{direct, cdn, argo}
+	return state
+}
+
+func TestVerifyAllowsCaddyDeferredBeforeCertificate(t *testing.T) {
+	m := fakeManager(t)
+	backend, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil { t.Fatal(err) }
+	defer backend.Close()
+	backendPort := backend.Addr().(*net.TCPAddr).Port
+	state := fixture()
+	service := service("vless-ws", 45501)
+	service.BackendPort = backendPort
+	state.Services = []Service{service}
+	if err = state.Normalize(); err != nil { t.Fatal(err) }
+	if m.caddyEnabled(state) { t.Fatal("Caddy should be deferred without a source certificate") }
+	if err = m.verifyOnce(state); err != nil {
+		t.Fatalf("VLESS + WS backend should verify while Caddy is deferred: %v", err)
+	}
+}
+
+func TestInitializeCaddyStateMigratesLegacyVlessWSBeforeCertificate(t *testing.T) {
+	m := fakeManager(t)
+	legacy := legacyVlessWSState()
+	data, err := json.Marshal(legacy)
+	if err != nil { t.Fatal(err) }
+	if err = os.WriteFile(filepath.Join(m.Root, "state.json"), data, 0600); err != nil { t.Fatal(err) }
+
+	if err = m.initializeCaddyState(legacy); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := m.Load()
+	if err != nil { t.Fatal(err) }
+	if !ValidPort(stored.Services[0].BackendPort) {
+		t.Fatalf("Caddy pre-install did not migrate backendPort: %d", stored.Services[0].BackendPort)
+	}
+	if m.caddyEnabled(stored) {
+		t.Fatal("Caddy must remain deferred until the source certificate is installed")
+	}
+	if _, err = os.Stat(filepath.Join(m.Root, "sing-box.enabled")); err != nil {
+		t.Fatalf("sing-box should be enabled during certificate issuance: %v", err)
+	}
+	if _, err = os.Stat(filepath.Join(m.Root, "caddy.enabled")); !os.IsNotExist(err) {
+		t.Fatalf("Caddy should not be enabled before certificate issuance: %v", err)
+	}
+}
+
+func TestInstallCertificateMigratesLegacyVlessWSBackendPort(t *testing.T) {
+	m := fakeManager(t)
+	makeCertificates(t, m.Root)
+	certificate, err := os.ReadFile(filepath.Join(m.Root, "cert.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	legacy := legacyVlessWSState()
+	data, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(m.Root, "state.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	m.Verify = func(state State) error {
+		if len(state.Services) != 3 {
+			return fmt.Errorf("VLESS + WS service count = %d, want 3", len(state.Services))
+		}
+		backendPort := state.Services[0].BackendPort
+		if !ValidPort(backendPort) {
+			return fmt.Errorf("legacy backendPort was not migrated: %d", backendPort)
+		}
+		for _, item := range state.Services {
+			if item.BackendPort != backendPort {
+				return fmt.Errorf("access modes do not share backend port: %#v", state.Services)
+			}
+		}
+		singBox, readErr := os.ReadFile(filepath.Join(m.Root, "sing-box.json"))
+		if readErr != nil {
+			return readErr
+		}
+		caddy, readErr := os.ReadFile(filepath.Join(m.Root, "caddy.json"))
+		if readErr != nil {
+			return readErr
+		}
+		if !strings.Contains(string(singBox), fmt.Sprintf("\"listen_port\": %d", backendPort)) {
+			return errors.New("sing-box config does not contain the migrated backend port")
+		}
+		if !strings.Contains(string(caddy), fmt.Sprintf("127.0.0.1:%d", backendPort)) {
+			return errors.New("Caddy config does not target the migrated backend port")
+		}
+		return nil
+	}
+
+	result, err := m.InstallCertificate(string(certificate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result["ok"] != true {
+		t.Fatalf("certificate install result: %#v", result)
+	}
+	stored, err := m.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ValidPort(stored.Services[0].BackendPort) {
+		t.Fatalf("stored backendPort = %d", stored.Services[0].BackendPort)
+	}
+}
+
+func TestRestoreMigratesLegacyVlessWSBackendPort(t *testing.T) {
+	m := fakeManager(t)
+	makeCertificates(t, m.Root)
+	legacy := legacyVlessWSState()
+	data, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(m.Root, "state.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := m.Backup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.Apply(fixture()); err != nil {
+		t.Fatal(err)
+	}
+	m.Verify = func(state State) error {
+		for _, item := range state.Services {
+			if item.Protocol == "vless-ws" && !ValidPort(item.BackendPort) {
+				return fmt.Errorf("restored backendPort was not migrated: %d", item.BackendPort)
+			}
+		}
+		return nil
+	}
+	if _, err = m.Restore(backup); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := m.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ValidPort(stored.Services[0].BackendPort) {
+		t.Fatalf("restored backendPort = %d", stored.Services[0].BackendPort)
+	}
+}
+
+func TestApplyRollbackMigratesLegacyVlessWSBackendPort(t *testing.T) {
+	m := fakeManager(t)
+	makeCertificates(t, m.Root)
+	legacy := legacyVlessWSState()
+	data, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(m.Root, "state.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.Verify = func(state State) error {
+		if state.HostName == "force-rollback" {
+			return errors.New("forced verification failure")
+		}
+		for _, item := range state.Services {
+			if item.Protocol == "vless-ws" && !ValidPort(item.BackendPort) {
+				return fmt.Errorf("rollback backendPort was not migrated: %d", item.BackendPort)
+			}
+		}
+		return nil
+	}
+	next := legacy
+	next.HostName = "force-rollback"
+	if _, err = m.Apply(next); err == nil || !strings.Contains(err.Error(), "rolled back") {
+		t.Fatalf("expected successful legacy rollback, got %v", err)
+	}
+	stored, err := m.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.HostName == "force-rollback" || !ValidPort(stored.Services[0].BackendPort) {
+		t.Fatalf("legacy state was not restored and migrated: %#v", stored.Services)
+	}
+}
+
+func TestCaddyActivationWaitsForRequiredCertificate(t *testing.T) {
+	m := fakeManager(t)
+	state := fixture()
+	state.Websites = []Website{{
+		ID: "site", Domain: "site.a7k2p.example.com", Target: "127.0.0.1",
+		TargetPort: 3000, Access: "direct", Port: 38443, PublicPort: 38443, EdgePort: 443,
+	}}
+	if m.caddyEnabled(state) {
+		t.Fatal("TLS-backed Caddy should remain disabled before source certificate installation")
+	}
+	state.Websites[0].Access = "argo"
+	if !m.caddyEnabled(state) {
+		t.Fatal("Argo HTTP website should not require a source certificate")
+	}
+	makeCertificates(t, m.Root)
+	state.Websites[0].Access = "direct"
+	if !m.caddyEnabled(state) {
+		t.Fatal("Caddy should be enabled after source certificate installation")
+	}
+}
+
 func TestRealCoreSixProtocolsAndChain(t *testing.T) {
 	sing := os.Getenv("SING_BOX_BINARY")
 	if sing == "" {

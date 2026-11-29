@@ -33,7 +33,7 @@ try {
       `/usr/local/lib/gungun/${name}`,
     ]);
   run(["install"]);
-  const state = {
+  let state = {
     schemaVersion: 1,
     hostId: "integration-host",
     kind: "public",
@@ -76,15 +76,38 @@ try {
     ["cat", "/etc/gungun/test-cert.pem"],
     { encoding: "utf8" },
   );
+  // Simulate a pre-backendPort Gungun state exactly as found on upgraded VPSs.
+  const legacyVless = {
+    id: "vless-ws",
+    protocol: "vless-ws",
+    port: 45516,
+    publicPort: 45516,
+    edgePort: 443,
+    access: "direct",
+    egress: "DIRECT",
+    domain: "node.a7k2p.example.com",
+    password: "integration-long-password",
+    uuid: "6a8a09f4-4c4f-4933-978d-95eb3caf6dea",
+    path: "/gungun",
+  };
+  execFileSync("sudo", ["tee", "/etc/gungun/state.json"], {
+    input: JSON.stringify({ ...state, services: [legacyVless] }),
+    stdio: ["pipe", "ignore", "inherit"],
+  });
   run(["cert", "install"], { certificate });
+  state = run(["config"]);
+  const migratedVless = state.services.find((service) => service.protocol === "vless-ws");
+  assert.ok(migratedVless && migratedVless.backendPort > 0, "certificate installation must migrate legacy VLESS + WS backendPort");
+  console.log("PASS: legacy VLESS + WS certificate installation migrates loopback backendPort");
   state.services = [
-    "hysteria2",
-    "tuic",
-    "anytls",
-    "snell",
-    "vless-ws",
-    "vless-reality",
-  ].map((protocol) => ({
+    migratedVless,
+    ...[
+      "hysteria2",
+      "tuic",
+      "anytls",
+      "snell",
+      "vless-reality",
+    ].map((protocol) => ({
     id: protocol,
     protocol,
     port: 0,
@@ -98,7 +121,8 @@ try {
     uuid: "6a8a09f4-4c4f-4933-978d-95eb3caf6dea",
     realityServer: "www.microsoft.com",
     realityPort: 443,
-  }));
+    })),
+  ];
   run(["apply"], state);
   assert.equal(run(["status"]).services["gungun-sing-box"].active, true);
   assert.equal(run(["export"]).nodes.length, 6);

@@ -337,6 +337,40 @@ func SingBoxAssetName(arch string, alpine bool) string {
 	return "sing-box-1.14.4-linux-" + arch + flavor + ".tar.gz"
 }
 
+// initializeCaddyState migrates existing state and runtime configs after the
+// Caddy binary is installed. When TLS is still pending, it starts the other
+// managed services but deliberately leaves Caddy stopped until cert.pem exists.
+func (m *Manager) initializeCaddyState(state State) error {
+	backup, err := m.Backup()
+	if err != nil {
+		return err
+	}
+	rollback := func(cause error) error {
+		if restoreErr := m.restoreAndReconcile(backup); restoreErr != nil {
+			return errors.Join(cause, fmt.Errorf("Caddy state rollback failed: %w", restoreErr))
+		}
+		return cause
+	}
+	if err = state.Normalize(); err != nil {
+		return rollback(err)
+	}
+	if err = m.writeNormalizedState(&state); err != nil {
+		return rollback(err)
+	}
+	if err = m.precheck(state, m.Root); err != nil {
+		return rollback(err)
+	}
+	if err = m.restart(state); err != nil {
+		return rollback(err)
+	}
+	if m.caddyEnabled(state) {
+		if err = m.Verify(state); err != nil {
+			return rollback(err)
+		}
+	}
+	return nil
+}
+
 func (m *Manager) InstallCore(name string) (M, error) {
 	if runtime.GOOS != "linux" {
 		return nil, errors.New("fq service installation requires Linux")
@@ -446,9 +480,10 @@ func (m *Manager) InstallCore(name string) (M, error) {
 			}
 		}
 	case "caddy":
-		if len(state.Websites) > 0 {
-			unit = "gungun-caddy"
-			if _, err = m.Command(path, "validate", "--config", filepath.Join(m.Root, "caddy.json")); err != nil {
+		if caddyRequired(state) {
+			// Normalize legacy VLESS + WS state before DNS-01. Caddy remains
+			// stopped until its source certificate is available.
+			if err = m.initializeCaddyState(state); err != nil {
 				return rollback(err)
 			}
 		}
@@ -470,7 +505,8 @@ func (m *Manager) InstallCore(name string) (M, error) {
 	if previous {
 		_ = os.Remove(backupPath)
 	}
-	return M{"ok": true, "core": name, "version": strings.TrimSpace(string(out)), "asset": asset}, nil
+	deferred := name == "caddy" && caddyRequired(state) && !m.caddyEnabled(state)
+	return M{"ok": true, "core": name, "version": strings.TrimSpace(string(out)), "asset": asset, "deferred": deferred}, nil
 }
 
 func (m *Manager) InstallUnits() error { return m.InstallServices() }

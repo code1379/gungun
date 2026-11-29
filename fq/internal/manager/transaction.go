@@ -113,6 +113,33 @@ func caddyRequired(s State) bool {
 	return false
 }
 
+func caddyNeedsCertificate(s State) bool {
+	for _, service := range s.Services {
+		if service.Protocol == "vless-ws" {
+			return true
+		}
+	}
+	for _, website := range s.Websites {
+		if website.Access != "argo" {
+			return true
+		}
+	}
+	return false
+}
+
+// Caddy can be installed before DNS-01 finishes. Do not start or validate
+// TLS-backed Caddy routes until the source certificate is present.
+func (m *Manager) caddyEnabled(s State) bool {
+	if !caddyRequired(s) {
+		return false
+	}
+	if !caddyNeedsCertificate(s) {
+		return true
+	}
+	info, err := os.Stat(filepath.Join(m.Root, "cert.pem"))
+	return err == nil && !info.IsDir()
+}
+
 func (m *Manager) Backup() (string, error) {
 	id := time.Now().UTC().Format("20060102T150405.000000000Z")
 	dir := filepath.Join(m.Root, "backups", id)
@@ -179,13 +206,65 @@ func (m *Manager) RestoreFiles(id string) error {
 	}
 	return nil
 }
+// writeNormalizedState upgrades legacy state before services are restarted.
+// In particular, old VLESS + WS records may not contain backendPort.
+func (m *Manager) writeNormalizedState(s *State) error {
+	if err := s.Normalize(); err != nil {
+		return err
+	}
+	if strings.ContainsAny(s.TunnelToken, "\n\r\"\\") {
+		return errors.New("invalid tunnel token")
+	}
+	files := map[string]any{
+		"sing-box.json": SingBoxConfig(*s, m.Root),
+		"caddy.json":    CaddyConfig(*s, m.Root),
+		"state.json":    *s,
+	}
+	for name, value := range files {
+		data, err := json.MarshalIndent(value, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err = AtomicWrite(filepath.Join(m.Root, name), data, 0600); err != nil {
+			return err
+		}
+	}
+	return AtomicWrite(
+		filepath.Join(m.Root, "tunnel.env"),
+		[]byte("TUNNEL_TOKEN="+s.TunnelToken+"\n"),
+		0600,
+	)
+}
+
+// restoreAndReconcile restores a snapshot, migrates its state schema and
+// regenerates runtime configs before validating or restarting services.
+func (m *Manager) restoreAndReconcile(id string) error {
+	if err := m.RestoreFiles(id); err != nil {
+		return err
+	}
+	state, err := m.Load()
+	if err != nil {
+		return err
+	}
+	if err = m.writeNormalizedState(&state); err != nil {
+		return err
+	}
+	if err = m.precheck(state, m.Root); err != nil {
+		return err
+	}
+	if err = m.restart(state); err != nil {
+		return err
+	}
+	return m.Verify(state)
+}
+
 func (m *Manager) precheck(s State, dir string) error {
 	if len(s.Services) > 0 {
 		if _, e := m.Command(filepath.Join(m.Bin, "sing-box"), "check", "-c", filepath.Join(dir, "sing-box.json")); e != nil {
 			return e
 		}
 	}
-	if caddyRequired(s) {
+	if m.caddyEnabled(s) {
 		if _, e := m.Command(filepath.Join(m.Bin, "caddy"), "validate", "--config", filepath.Join(dir, "caddy.json")); e != nil { return e }
 	}
 	for _, v := range s.Services {
@@ -201,7 +280,7 @@ func (m *Manager) restart(s State) error {
 	for _, item := range []struct {
 		name    string
 		enabled bool
-	}{{"sing-box", len(s.Services) > 0}, {"caddy", caddyRequired(s)}, {"tunnel", s.TunnelToken != ""}} {
+	}{{"sing-box", len(s.Services) > 0}, {"caddy", m.caddyEnabled(s)}, {"tunnel", s.TunnelToken != ""}} {
 		path := filepath.Join(m.Root, item.name+".enabled")
 		if item.enabled {
 			if e := AtomicWrite(path, []byte("enabled\n"), 0600); e != nil {
@@ -217,7 +296,7 @@ func (m *Manager) restart(s State) error {
 	for _, item := range []struct {
 		name    string
 		enabled bool
-	}{{"gungun-sing-box", len(s.Services) > 0}, {"gungun-caddy", caddyRequired(s)}, {"gungun-tunnel", s.TunnelToken != ""}} {
+	}{{"gungun-sing-box", len(s.Services) > 0}, {"gungun-caddy", m.caddyEnabled(s)}, {"gungun-tunnel", s.TunnelToken != ""}} {
 		verb := "stop"
 		if item.enabled { verb = "restart" }
 		if _, e := m.ServiceAction(item.name, verb); e != nil {
@@ -275,13 +354,7 @@ func (m *Manager) Apply(s State) (M, error) {
 		return nil, fmt.Errorf("precheck failed (backup %s): %w", backup, e)
 	}
 	rollback := func(cause error) (M, error) {
-		r := m.RestoreFiles(backup)
-		if r == nil {
-			r = m.restart(old)
-		}
-		if r == nil {
-			r = m.Verify(old)
-		}
+		r := m.restoreAndReconcile(backup)
 		if r != nil {
 			return nil, fmt.Errorf("apply failed: %v; ROLLBACK FAILED: %v; backup %s", cause, r, backup)
 		}
@@ -337,7 +410,7 @@ func (m *Manager) withServiceLogs(s State, cause error) error {
 	for _, item := range []struct {
 		name    string
 		enabled bool
-	}{{"gungun-sing-box", len(s.Services) > 0}, {"gungun-caddy", caddyRequired(s)}, {"gungun-tunnel", s.TunnelToken != ""}} {
+	}{{"gungun-sing-box", len(s.Services) > 0}, {"gungun-caddy", m.caddyEnabled(s)}, {"gungun-tunnel", s.TunnelToken != ""}} {
 		if !item.enabled || !strings.Contains(cause.Error(), "service "+item.name+" status check failed") {
 			continue
 		}
@@ -370,7 +443,7 @@ func (m *Manager) verifyOnce(s State) error {
 	for _, item := range []struct {
 		name    string
 		enabled bool
-	}{{"gungun-sing-box", len(s.Services) > 0}, {"gungun-caddy", caddyRequired(s)}, {"gungun-tunnel", s.TunnelToken != ""}} {
+	}{{"gungun-sing-box", len(s.Services) > 0}, {"gungun-caddy", m.caddyEnabled(s)}, {"gungun-tunnel", s.TunnelToken != ""}} {
 		if item.enabled {
 			status, statusErr := m.ServiceAction(item.name, "status")
 			if statusErr != nil {
@@ -388,6 +461,7 @@ func (m *Manager) verifyOnce(s State) error {
 			return err
 		}
 	}
+	caddyActive := m.caddyEnabled(s)
 	for _, v := range s.Services {
 		if v.Protocol == "tuic" || v.Protocol == "hysteria2" {
 			out, e := m.Command("ss", "-H", "-lnu", "sport", "=", fmt.Sprintf(":%d", v.Port))
@@ -399,11 +473,16 @@ func (m *Manager) verifyOnce(s State) error {
 			}
 			continue
 		}
-		conn, e := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", v.Port), 500*time.Millisecond)
-		if e != nil {
-			return fmt.Errorf("listen verification: %w", e)
+		// VLESS + WS public listener belongs to Caddy. During the intentional
+		// pre-certificate phase Caddy is stopped, but the sing-box loopback
+		// backend must still be running and is verified independently below.
+		if v.Protocol != "vless-ws" || caddyActive {
+			conn, e := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", v.Port), 500*time.Millisecond)
+			if e != nil {
+				return fmt.Errorf("listen verification: %w", e)
+			}
+			conn.Close()
 		}
-		conn.Close()
 		if v.Protocol == "vless-ws" {
 			backend, backendErr := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", v.BackendPort), 500*time.Millisecond)
 			if backendErr != nil {
@@ -412,17 +491,19 @@ func (m *Manager) verifyOnce(s State) error {
 			backend.Close()
 		}
 	}
-	if s.Camouflage != nil {
+	if s.Camouflage != nil && caddyActive {
 		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", s.Camouflage.Port), 500*time.Millisecond)
 		if err != nil { return fmt.Errorf("shared camouflage listener verification: %w", err) }
 		conn.Close()
 	}
-	for _, w := range s.Websites {
-		conn, e := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", w.Port), 500*time.Millisecond)
-		if e != nil {
-			return fmt.Errorf("website listener: %w", e)
+	if caddyActive {
+		for _, w := range s.Websites {
+			conn, e := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", w.Port), 500*time.Millisecond)
+			if e != nil {
+				return fmt.Errorf("website listener: %w", e)
+			}
+			conn.Close()
 		}
-		conn.Close()
 	}
 	return nil
 }
@@ -440,33 +521,13 @@ func Decode(reader io.Reader, target any) error {
 	return nil
 }
 func (m *Manager) Restore(id string) (M, error) {
-	current, e := m.Backup()
-	if e != nil {
-		return nil, e
+	current, err := m.Backup()
+	if err != nil {
+		return nil, err
 	}
-	if e = m.RestoreFiles(id); e != nil {
-		return nil, e
-	}
-	s, e := m.Load()
-	if e == nil {
-		e = m.precheck(s, m.Root)
-	}
-	if e == nil {
-		e = m.restart(s)
-	}
-	if e == nil {
-		e = m.Verify(s)
-	}
-	if e != nil {
-		rollback := m.RestoreFiles(current)
-		if rollback == nil {
-			old, load := m.Load()
-			rollback = load
-			if rollback == nil {
-				rollback = m.restart(old)
-			}
-		}
-		return nil, fmt.Errorf("restore failed: %v; rollback: %v", e, rollback)
+	if err = m.restoreAndReconcile(id); err != nil {
+		rollback := m.restoreAndReconcile(current)
+		return nil, fmt.Errorf("restore failed: %v; rollback: %v", err, rollback)
 	}
 	return M{"ok": true, "backupId": current}, nil
 }
