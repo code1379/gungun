@@ -285,6 +285,27 @@ export function generatedDNS(vps: VPS, hostname: string): ExpectedDNSRecord | un
   if (isCDN || isDirect) return { hostname: host, type: ipType, content: vps.publicAddress, proxied: isCDN };
   return undefined;
 }
+export function isPotentialVpsDNSRecord(
+  record: DNSRecord,
+  vps: VPS,
+  knownTargetHosts: Set<string>,
+) {
+  const hostname = normalizeDomain(record.name);
+  if (!hostname || knownTargetHosts.has(hostname)) return false;
+  const content = normalizeDomain(record.content);
+  const tunnelTarget = vps.tunnelId
+    ? normalizeDomain(`${vps.tunnelId}.cfargotunnel.com`)
+    : "";
+  const pointsAtVpsIP =
+    (record.type === "A" || record.type === "AAAA") &&
+    record.content === vps.publicAddress;
+  const pointsAtTunnel =
+    record.type === "CNAME" && !!tunnelTarget && content === tunnelTarget;
+  const aliasesKnownHost =
+    record.type === "CNAME" && knownTargetHosts.has(content);
+  return pointsAtVpsIP || pointsAtTunnel || aliasesKnownHost;
+}
+
 function nodeDomainReferences(nodes: ProxyNode[]) {
   // SNI 经常是第三方伪装域名，不能当作 VPS 自己拥有的 DNS。
   return uniqueDomains(nodes.flatMap((node) => [node.address, node.host]));
@@ -631,17 +652,14 @@ export class VpsRetirement {
         const knownTargetHosts = new Set(targetHosts);
         for (const record of records) {
           const hostname = normalizeDomain(record.name);
-          if (!hostname || knownTargetHosts.has(hostname) || record.comment !== "Gungun managed") continue;
-          const content = normalizeDomain(record.content);
-          const pointsAtVpsIP = (record.type === "A" || record.type === "AAAA") && record.content === vps.publicAddress;
-          const pointsAtTunnel = record.type === "CNAME" && !!tunnelTarget && content === tunnelTarget;
-          const aliasesKnownHost = record.type === "CNAME" && knownTargetHosts.has(content);
-          if (!pointsAtVpsIP && !pointsAtTunnel && !aliasesKnownHost) continue;
+          if (!isPotentialVpsDNSRecord(record, vps, knownTargetHosts)) continue;
           cloudflare.unverifiedDNS.push({
             id: record.id, hostname,
             detail: `${record.type} → ${record.content}${record.proxied ? "（橙云）" : "（灰云）"}`,
             action: "keep",
-            reason: "记录目标指向此 VPS 的公网地址、Tunnel 或已知入口，但缺少本机节点/部署清单证明其归属；可能是共享 IP 或其他服务，安全起见保留",
+            reason: record.comment === "Gungun managed"
+              ? "记录目标指向此 VPS 的公网地址、Tunnel 或已知入口，但缺少本机节点/部署清单证明其归属；可能是共享 IP 或其他服务，安全起见保留"
+              : "这是手动或外部 DNS 记录，目标指向此 VPS 的公网地址、Tunnel 或已知入口；没有部署清单证明归属，安全起见保留",
             revision: digest(record),
           });
         }

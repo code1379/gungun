@@ -381,7 +381,7 @@ export default function Vps() {
                       ? "SSH 在线，fq 主机 ID 与域名空间匹配，可执行远程卸载"
                       : retirementPreview.remote.error || "SSH 可连接，但无法确认远程主机身份"
                     : "SSH 不可连接：按离线退役处理，跳过远程卸载；仍可继续检查和清理 Cloudflare 资源"}</p>
-                  <p className="text-sm">协议服务 {retirementPreview.remote.serviceCount} 项 · 网站 {retirementPreview.remote.websiteCount} 项 · 伪装站 {retirementPreview.remote.hasCamouflage ? "有" : "无"}</p>
+                  <p className="text-sm">协议服务 {retirementPreview.remote.stateAvailable ? `${retirementPreview.remote.serviceCount} 项` : "无法读取"} · 网站 {retirementPreview.remote.stateAvailable ? `${retirementPreview.remote.websiteCount} 项` : "无法读取"} · 伪装站 {retirementPreview.remote.stateAvailable ? (retirementPreview.remote.hasCamouflage ? "有" : "无") : "无法读取"}</p>
                   <p className="text-sm">源站证书域名：{retirementPreview.remote.certificateDomains.join("、") || "无/无法读取"}</p>
                 </section>
                 <label className="flex items-start gap-2 text-sm">
