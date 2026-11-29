@@ -196,6 +196,9 @@ export interface TaskStep {
   at: string;
 }
 export interface Task {
+  /** Distinguishes short synchronous operation records from queued background tasks. */
+  kind?: "operation" | "task";
+  durationMs?: number;
   output?: unknown;
   summary?: string;
   canRetry?: boolean;

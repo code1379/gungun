@@ -98,12 +98,40 @@ export class API {
     );
   }
   invoke(operation: string, input: unknown): Promise<unknown> {
-    if (["activateProxy", "localProxyAction", "saveSettings", "importData", "remove", "retireVps"].includes(operation)) {
-      const job = this.proxyLane.then(() => this.execute(operation, input));
-      this.proxyLane = job.catch(() => {});
-      return job;
-    }
-    return this.execute(operation, input);
+    const run = () => this.execute(operation, input);
+    const serialized = ["activateProxy", "localProxyAction", "saveSettings", "importData", "remove", "retireVps"].includes(operation);
+    const job = serialized ? this.proxyLane.then(run) : run();
+    if (serialized) this.proxyLane = job.catch(() => {});
+    const recorded = new Set([
+      "saveVps", "saveNode", "saveTag", "saveChain", "delete", "saveSettings",
+      "generateKey", "rotateKey", "activateSSHKey", "installSSHKey", "trustHost",
+      "sshTest", "activateProxy", "localProxyAction", "importData", "applyIP",
+      "importSubscription", "export", "candidateIPs",
+    ]);
+    const manualRead = operation === "remoteRead" && !!(input && typeof input === "object" && (input as Record<string, unknown>).manual === true);
+    if (!recorded.has(operation) && !manualRead) return job;
+    const started = Date.now();
+    const resource = (() => {
+      if (input && typeof input === "object") {
+        const value = input as Record<string, unknown>;
+        return String(value.name || value.vpsId || value.id || value.kind || "本机");
+      }
+      return typeof input === "string" ? input : "本机";
+    })();
+    const vpsId = input && typeof input === "object" && typeof (input as Record<string, unknown>).vpsId === "string"
+      ? String((input as Record<string, unknown>).vpsId) : null;
+    return job.then(
+      (value) => {
+        this.store.recordOperation(operation, resource, true, undefined, Date.now() - started, vpsId);
+        this.notify();
+        return value;
+      },
+      (error) => {
+        this.store.recordOperation(operation, resource, false, String(error instanceof Error ? error.message : error), Date.now() - started, vpsId);
+        this.notify();
+        throw error;
+      },
+    );
   }
   private async execute(operation: string, input: unknown): Promise<unknown> {
     const s = this.store;

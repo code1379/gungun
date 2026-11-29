@@ -39,6 +39,23 @@ export class Store {
  CREATE TABLE IF NOT EXISTS local_state(key TEXT PRIMARY KEY,data TEXT NOT NULL CHECK(json_valid(data)));
  CREATE TABLE IF NOT EXISTS resource_audit(id INTEGER PRIMARY KEY,at TEXT NOT NULL,operation TEXT NOT NULL,resource TEXT NOT NULL,ok INTEGER NOT NULL,error TEXT);
  `);
+    if (!this.local<boolean>("cloudflareAuditMigrated")) {
+      const legacy = this.db.prepare("SELECT at,operation,resource,ok,error FROM resource_audit ORDER BY id").all() as {
+        at: string; operation: string; resource: string; ok: number; error: string | null;
+      }[];
+      for (const row of legacy) {
+        const at = row.at || new Date().toISOString();
+        const ok = row.ok === 1;
+        const task: Task = {
+          id: randomUUID(), kind: "operation", type: row.operation, vpsId: null,
+          state: ok ? "success" : "failed", progress: 100,
+          steps: [{ name: row.resource, state: ok ? "success" : "failed", ...(row.error ? { message: row.error } : {}), at }],
+          error: row.error, createdAt: at, updatedAt: at,
+        };
+        this.putRaw("tasks", task);
+      }
+      this.saveLocal("cloudflareAuditMigrated", true);
+    }
     for (const t of this.all<Task>("tasks"))
       if (t.state === "running" || t.state === "queued" || t.state === "cancelling")
         this.putRaw("tasks", {
@@ -61,8 +78,20 @@ export class Store {
   saveLocal(key: string, value: unknown) {
     this.db.prepare("INSERT INTO local_state VALUES(?,?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(key, JSON.stringify(value));
   }
+  recordOperation(operation: string, resource: string, ok: boolean, error?: string, durationMs = 0, vpsId: string | null = null) {
+    const now = new Date().toISOString();
+    const task: Task = {
+      id: randomUUID(), kind: "operation", type: operation, vpsId,
+      state: ok ? "success" : "failed", progress: 100,
+      steps: [{ name: resource, state: ok ? "success" : "failed", ...(error ? { message: error.slice(-2000) } : {}), at: now }],
+      error: error || null, durationMs, createdAt: now, updatedAt: now,
+    };
+    this.putRaw("tasks", task);
+    this.db.prepare("INSERT INTO resource_audit(at,operation,resource,ok,error) VALUES(?,?,?,?,?)").run(now, operation, resource, Number(ok), error || null);
+    return task;
+  }
   audit(operation: string, resource: string, ok: boolean, error?: string) {
-    this.db.prepare("INSERT INTO resource_audit(at,operation,resource,ok,error) VALUES(?,?,?,?,?)").run(new Date().toISOString(), operation, resource, Number(ok), error || null);
+    this.recordOperation(operation, resource, ok, error);
   }
   audits() { return this.db.prepare("SELECT * FROM resource_audit ORDER BY id DESC LIMIT 100").all(); }
   get<T>(kind: Kind, id: string): T {
@@ -299,6 +328,7 @@ export class Store {
     const now = new Date().toISOString();
     return this.putRaw("tasks", {
       id: randomUUID(),
+      kind: "task",
       type,
       ...(summary ? { summary } : {}),
       vpsId,

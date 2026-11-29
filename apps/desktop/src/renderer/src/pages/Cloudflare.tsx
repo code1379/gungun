@@ -1079,18 +1079,6 @@ export default function CloudflarePage() {
     </>
   );
 }
-function Audit({ rows }: { rows: Record<string, unknown>[] }) {
-  return rows.length ? (
-    <div className="mt-4 max-h-80 overflow-auto text-xs">
-      {rows.map((row) => (
-        <p key={String(row.id)}>
-          {String(row.at)} {String(row.operation)} {String(row.resource)}{" "}
-          {row.ok ? "成功" : "失败"}
-        </p>
-      ))}
-    </div>
-  ) : null;
-}
 function ExternalConfirmation({
   checked,
   change,

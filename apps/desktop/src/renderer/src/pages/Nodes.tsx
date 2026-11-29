@@ -124,6 +124,8 @@ export default function Nodes() {
     });
   };
   const menuSubject = subjects.find((n) => n.id === menu?.id);
+  const activeTest = data.tasks.some((task) => ["真连接延迟测试", "多主机延迟和速度测试"].includes(task.type) && ["queued", "running", "cancelling"].includes(task.state));
+  const activeSubscriptionUpdate = data.tasks.some((task) => task.type === "更新外部订阅" && ["queued", "running", "cancelling"].includes(task.state));
   const optResults = (data.tasks.find((t) => t.id === optTask)?.output ||
     []) as Candidate[];
   return (
@@ -217,7 +219,8 @@ export default function Nodes() {
             onClick={() => {
               void test(false, batchSubjectIds);
             }}
-            disabled={!subjects.length}
+            loading={activeTest}
+            disabled={!subjects.length || activeTest}
           >
             <Activity size={15} />
             一键测试真连接延迟
@@ -226,7 +229,8 @@ export default function Nodes() {
             onClick={() => {
               void test(true, batchSubjectIds);
             }}
-            disabled={!subjects.length}
+            loading={activeTest}
+            disabled={!subjects.length || activeTest}
           >
             <Gauge size={15} />
             一键多线程测试延迟和速度
@@ -293,6 +297,8 @@ export default function Nodes() {
         <span className="grow" />
         {currentTag?.kind === "subscription" && (
           <Button
+            loading={activeSubscriptionUpdate}
+            disabled={activeSubscriptionUpdate}
             onClick={() => {
               void run(
                 () => call("updateSubscription", currentTag.id),

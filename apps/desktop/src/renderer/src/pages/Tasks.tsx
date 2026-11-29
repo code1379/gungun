@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, RefreshCw, XCircle } from "lucide-react";
+import { ChevronDown, RefreshCw, XCircle, Search, Filter } from "lucide-react";
 import { useApp } from "../api";
 import { Badge, Button, Empty, ErrorView, PageHeader, Progress } from "../components/ui";
 
@@ -28,17 +28,29 @@ export default function Tasks() {
   const { data, call, run } = useApp();
   const [expandedTasks, setExpandedTasks] = useState<Record<string, boolean>>({});
   const [retryingTaskId, setRetryingTaskId] = useState<string | null>(null);
+  const [filter, setFilter] = useState<"all" | "running" | "success" | "failed" | "cancelled">("all");
+  const [query, setQuery] = useState("");
   if (!data) return null;
 
   return (
     <>
       <PageHeader
         title="任务中心"
-        description="查看执行步骤、错误原因和回滚结果。不同 VPS 的任务可以同时执行。"
+        description="所有重要操作的统一记录中心。短操作记录结果，长任务保留进度、步骤和重试能力。"
       />
+      <div className="toolbar wrap">
+        <div className="search"><Search size={15}/><input aria-label="搜索操作记录" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索操作、VPS 或结果"/></div>
+        <Filter size={15}/>
+        {([["all","全部"],["running","执行中"],["success","成功"],["failed","失败"],["cancelled","已取消"]] as const).map(([value,label]) => <Button key={value} size="sm" variant={filter === value ? "default" : "ghost"} onClick={() => setFilter(value)}>{label}</Button>)}
+      </div>
       {data.tasks.length ? (
         <div className="tasks-list">
-          {[...data.tasks].reverse().map((task) => {
+          {[...data.tasks].reverse().filter((task) => {
+            const matchesFilter = filter === "all" || (filter === "running" ? ["queued","running","cancelling"].includes(task.state) : filter === "cancelled" ? ["cancelled","interrupted"].includes(task.state) : task.state === filter);
+            const vpsName = data.vps.find((vps) => vps.id === task.vpsId)?.name || "本机";
+            const matchesQuery = !query || [task.type, vpsName, task.summary, task.error, ...task.steps.map((step) => step.name)].some((value) => String(value || "").toLowerCase().includes(query.toLowerCase()));
+            return matchesFilter && matchesQuery;
+          }).map((task) => {
             const cancellable = ["queued", "running", "cancelling"].includes(task.state);
             const expanded = expandedTasks[task.id] ?? false;
             return (
@@ -60,10 +72,12 @@ export default function Tasks() {
                         >
                           <div className="task-summary-title">
                             <h2>{task.type}</h2>
+                            {task.kind === "operation" && <Badge>操作记录</Badge>}
                             <p>
                               {data.vps.find((vps) => vps.id === task.vpsId)?.name || "本机任务"}
                               {" · "}
                               {new Date(task.createdAt).toLocaleString()}
+                              {task.durationMs !== undefined ? ` · ${task.durationMs} ms` : ""}
                             </p>
                             {task.summary && (
                               <p className="task-summary-description">{task.summary}</p>
@@ -144,7 +158,7 @@ export default function Tasks() {
                           </button>
                         </div>
                       </div>
-                      {!expanded && ["queued", "running", "cancelling"].includes(task.state) && (
+                      {task.kind !== "operation" && !expanded && ["queued", "running", "cancelling"].includes(task.state) && (
                         <Progress
                           value={task.progress}
                           max={100}
@@ -154,11 +168,12 @@ export default function Tasks() {
                     </div>
                     {expanded && (
                       <div className="task-card-details">
-                        <div className="task-progress-meta">
-                          <span>执行进度</span>
-                          <strong>{task.progress}%</strong>
-                        </div>
-                        <Progress value={task.progress} max={100} aria-label="任务进度" />
+                        {task.kind !== "operation" && (
+                          <>
+                            <div className="task-progress-meta"><span>执行进度</span><strong>{task.progress}%</strong></div>
+                            <Progress value={task.progress} max={100} aria-label="任务进度" />
+                          </>
+                        )}
                         <div className="task-steps">
                           {task.steps.map((step, index) => (
                             <div key={index} className={`task-step step-${step.state}`}>

@@ -40,6 +40,11 @@ const navigation = [
 ];
 export default function App() {
   const [page, setPage] = useState("dashboard");
+  const [visitedPages, setVisitedPages] = useState<Set<string>>(() => new Set(["dashboard"]));
+  const navigate = (id: string) => {
+    setVisitedPages((current) => new Set(current).add(id));
+    setPage(id);
+  };
   const [collapsed, setCollapsed] = useState(false);
   const { data } = useApp();
   const params = new URLSearchParams(window.location.search);
@@ -78,7 +83,7 @@ export default function App() {
               key={item.id}
               title={collapsed ? item.label : undefined}
               className={`nav-item justify-start ${page === item.id ? "active" : ""}`}
-              onClick={() => setPage(item.id)}
+              onClick={() => navigate(item.id)}
             >
               <item.icon size={18} />
               {!collapsed && <span>{item.label}</span>}
@@ -117,16 +122,20 @@ export default function App() {
             {running ? `${running} 个任务进行中` : "本地管理 · SSH 同步"}
           </span>
         </div>
-        <div className="page-content flex-1 overflow-auto px-7 py-7">
-          {page === "dashboard" && <Dashboard navigate={setPage} />}
-          {page === "vps" && <Vps />}
-          <div hidden={page !== "deploy"}><Deploy /></div>
-          {page === "cloudflare" && <Cloudflare />}
-          {page === "network" && <Network />}
-          {page === "nodes" && <Nodes />}
-          {page === "tasks" && <Tasks />}
-          {page === "settings" && <Settings />}
-          {page === "help" && <Help />}
+        <div className="page-content relative min-h-0 flex-1 overflow-hidden">
+          {navigation.map((item) => {
+            if (!visitedPages.has(item.id)) return null;
+            const content = item.id === "dashboard" ? <Dashboard navigate={navigate} />
+              : item.id === "vps" ? <Vps />
+              : item.id === "deploy" ? <Deploy />
+              : item.id === "cloudflare" ? <Cloudflare />
+              : item.id === "network" ? <Network />
+              : item.id === "nodes" ? <Nodes />
+              : item.id === "tasks" ? <Tasks />
+              : item.id === "settings" ? <Settings />
+              : <Help />;
+            return <section key={item.id} className="page-panel absolute inset-0 overflow-auto px-7 py-7" hidden={page !== item.id}>{content}</section>;
+          })}
         </div>
         <ProxyBar openSettings={() => setPage("settings")} />
       </main>
