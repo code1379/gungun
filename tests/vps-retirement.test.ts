@@ -253,7 +253,7 @@ describe("VPS 退役资源归属检查", () => {
       accountId: "account",
       tunnelId: "tunnel-1",
     };
-    const manualRecord = { ...record, id: "manual-1", name: "custom.example.net", comment: "manual" };
+    const manualRecord = { ...record, id: "manual-1", name: "custom.example.net", content: "192.0.2.20", comment: "manual" };
     expect(isPotentialVpsDNSRecord(manualRecord, host, new Set())).toBe(true);
     expect(isPotentialVpsDNSRecord(
       { ...manualRecord, content: "192.0.2.99" },

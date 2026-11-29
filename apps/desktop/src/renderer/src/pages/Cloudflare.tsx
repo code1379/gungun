@@ -71,7 +71,6 @@ const tabs = [
 ] as const;
 export default function CloudflarePage() {
   const { data, call, run } = useApp();
-  const [audit, setAudit] = useState<Record<string, unknown>[]>([]);
   const [zones, setZones] = useState<Zone[]>([]);
   const [zoneId, setZone] = useState("");
   const [accountId, setAccount] = useState("");
@@ -319,17 +318,7 @@ export default function CloudflarePage() {
             API Key 仅在本机请求 Cloudflare。删除 VPS 或服务不会自动删除
             DNS。旧记录没有可信归属标记时按外部资源处理。
           </p>
-          <Button
-            onClick={() =>
-              void run(async () => {
-                const rows = await request<Record<string, unknown>[]>("audit");
-                setAudit(rows);
-              })
-            }
-          >
-            查看最近操作结果
-          </Button>
-          <Audit rows={audit} />
+          <p className="hint">Cloudflare 资源变更记录统一显示在「任务中心」。</p>
         </section>
       )}
       {tab === "dns" && (
