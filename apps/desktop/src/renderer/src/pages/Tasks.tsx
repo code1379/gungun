@@ -211,7 +211,7 @@ export default function Tasks() {
                         </div>
                         {task.progressDetail && (() => {
                           const detail = task.progressDetail as { kind?: string; stage?: string; message?: string; scanned?: number; total?: number; available?: number; downloadCompleted?: number; downloadTotal?: number; officialCIDRCount?: number; cfstCIDRCount?: number; mergedCIDRCount?: number; cfstVersion?: string };
-                          if (detail.kind !== "cloudflare-ip-scan-progress") return null;
+                          if (!detail.stage) return null;
                           const stages = [{ id: "sources", label: "获取 Cloudflare 网段" }, { id: "prepare", label: "准备 CloudflareSpeedTest" }, { id: "latency", label: "批量延迟扫描" }, { id: "download", label: "下载速度筛选" }, { id: "report", label: "生成最终报告" }];
                           return <div className="mt-4 grid gap-3 rounded-lg border p-3">
                             <div className="flex items-center justify-between"><strong>实时执行详情</strong><Badge tone="blue">{detail.message || "正在执行"}</Badge></div>

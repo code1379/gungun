@@ -24,7 +24,7 @@ const HISTORY_LIMIT = 10;
 const RETRY_AFTER_FAILURE_MS = 6 * 60 * 60 * 1000;
 
 type ScanProgress = {
-  kind: "cloudflare-ip-scan-progress";
+  kind?: "cloudflare-ip-scan-progress";
   progress: number;
   stage: "sources" | "download" | "latency" | "parse";
   message: string;
