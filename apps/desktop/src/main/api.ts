@@ -157,7 +157,7 @@ export class API {
     return taskId;
   }
   startCloudflareIPScheduler() {
-    this.cloudflareIPOptimizer.startScheduler(() => { void this.startCloudflareIPScan("自动更新 Cloudflare IP 候选池"); });
+    this.cloudflareIPOptimizer.startScheduler(() => { void this.startCloudflareIPScan("自动扫描 Cloudflare IP 候选池"); });
   }
   private async execute(operation: string, input: unknown): Promise<unknown> {
     const s = this.store;
