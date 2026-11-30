@@ -209,7 +209,7 @@ export default function Tasks() {
                             </div>
                           ))}
                         </div>
-                        {task.progressDetail && (() => {
+                        {Boolean(task.progressDetail) && (() => {
                           const detail = task.progressDetail as { kind?: string; stage?: string; message?: string; scanned?: number; total?: number; available?: number; downloadCompleted?: number; downloadTotal?: number; officialCIDRCount?: number; cfstCIDRCount?: number; mergedCIDRCount?: number; cfstVersion?: string };
                           if (!detail.stage) return null;
                           const stages = [{ id: "sources", label: "获取 Cloudflare 网段" }, { id: "prepare", label: "准备 CloudflareSpeedTest" }, { id: "latency", label: "批量延迟扫描" }, { id: "download", label: "下载速度筛选" }, { id: "report", label: "生成最终报告" }];
@@ -224,7 +224,7 @@ export default function Tasks() {
                             <p className="text-xs text-muted-foreground">官方网段 {detail.officialCIDRCount ?? "—"} 条 · CFST 网段 {detail.cfstCIDRCount ?? "—"} 条 · 合并后 {detail.mergedCIDRCount ?? "—"} 条 · CFST {detail.cfstVersion || "准备中"}</p>
                           </div>;
                         })()}
-                        {task.output && (() => {
+                        {Boolean(task.output) && (() => {
                           const report = task.output as { kind?: string; candidates?: { address: string; latencyMs: number; lossRate: number; speedMBps: number; colo: string }[]; scannedCount?: number; availableCount?: number; candidateCount?: number; durationMs?: number; cfstVersion?: string; parameters?: Record<string, unknown> };
                           if (report.kind !== "cloudflare-ip-scan") return null;
                           return <div className="mt-4 grid gap-3 rounded-lg border p-3">

@@ -26,11 +26,17 @@ const RETRY_AFTER_FAILURE_MS = 6 * 60 * 60 * 1000;
 type ScanProgress = {
   kind?: "cloudflare-ip-scan-progress";
   progress: number;
-  stage: "sources" | "download" | "latency" | "parse";
+  stage: "sources" | "prepare" | "download" | "latency" | "report";
   message: string;
   scanned?: number;
   total?: number;
   available?: number;
+  officialCIDRCount?: number;
+  cfstCIDRCount?: number;
+  mergedCIDRCount?: number;
+  cfstVersion?: string;
+  downloadCompleted?: number;
+  downloadTotal?: number;
 };
 
 type ReleaseAsset = {
