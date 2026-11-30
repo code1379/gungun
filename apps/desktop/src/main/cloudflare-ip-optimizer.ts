@@ -24,6 +24,7 @@ const HISTORY_LIMIT = 10;
 const RETRY_AFTER_FAILURE_MS = 6 * 60 * 60 * 1000;
 
 type ScanProgress = {
+  kind: "cloudflare-ip-scan-progress";
   progress: number;
   stage: "sources" | "download" | "latency" | "parse";
   message: string;
@@ -490,7 +491,7 @@ export class CloudflareIPOptimizer {
   ): Promise<CloudflareIPScan> {
     if (signal.aborted) throw abortError();
     const started = Date.now();
-    onProgress({ progress: 2, stage: "sources", message: "正在获取 Cloudflare 官方网段和 CloudflareSpeedTest 网段" });
+    onProgress({ kind: "cloudflare-ip-scan-progress", progress: 2, stage: "sources", message: "正在获取 Cloudflare 官方网段和 CloudflareSpeedTest 网段" });
     const [officialText, cfstText] = await Promise.all([
       fetchText(OFFICIAL_IPV4_URL, signal),
       fetchText(CFST_IP_LIST_URL, signal),
@@ -506,7 +507,7 @@ export class CloudflareIPOptimizer {
       message: "已合并 " + officialCIDRs.length + " 条官方网段和 " + cfstCIDRs.length + " 条 CFST 网段，共 " + mergedCIDRs.length + " 条去重 CIDR",
     });
     const binary = await ensureCFSTBinary(this.dataDir, signal);
-    onProgress({ progress: 10, stage: "latency", message: "CloudflareSpeedTest " + binary.version + " 已就绪，开始直接连接扫描" });
+    onProgress({ kind: "cloudflare-ip-scan-progress", progress: 10, stage: "latency", cfstVersion: binary.version, message: "CloudflareSpeedTest " + binary.version + " 已就绪，开始直接连接扫描" });
 
     const tempDir = await mkdtemp(join(tmpdir(), "gungun-cfst-scan-"));
     try {
@@ -571,11 +572,12 @@ export class CloudflareIPOptimizer {
         if (progress && progress.total > scannedCount) scannedCount = progress.total;
       }
 
-      onProgress({ progress: 96, stage: "parse", message: "扫描完成，正在读取并保存优选结果" });
+      onProgress({ kind: "cloudflare-ip-scan-progress", progress: 96, stage: "report", scanned: scannedCount, total: scannedCount, available: availableCount, message: "扫描完成，正在生成并保存最终检测报告" });
       const csv = await readFile(csvPath, "utf8");
       const candidates = parseCFSTCSV(csv);
       if (!candidates.length) throw new Error("CloudflareSpeedTest 没有返回有效下载测速结果");
       const scan: CloudflareIPScan = {
+        kind: "cloudflare-ip-scan",
         id: crypto.randomUUID(),
         scannedAt: new Date().toISOString(),
         source: "local",
@@ -588,10 +590,11 @@ export class CloudflareIPOptimizer {
         availableCount,
         candidateCount: candidates.length,
         candidates,
+        parameters: { latencyThreads: 200, latencyTimes: 4, downloadCandidates: CFST_MAX_CANDIDATES, downloadDurationSeconds: 10, testPort: 443, maxLossRate: 0.25, scanAllIPs: false },
         durationMs: Date.now() - started,
       };
       this.saveScan(scan);
-      onProgress({ progress: 100, stage: "parse", message: "已保存 " + candidates.length + " 个优选候选 IP" });
+      onProgress({ kind: "cloudflare-ip-scan-progress", progress: 100, stage: "report", scanned: scannedCount, total: scannedCount, available: availableCount, downloadCompleted: candidates.length, downloadTotal: CFST_MAX_CANDIDATES, message: "最终检测报告已保存：" + candidates.length + " 个候选 IP" });
       return scan;
     } finally {
       await rm(tempDir, { recursive: true, force: true });

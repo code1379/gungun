@@ -788,19 +788,66 @@ export class API {
           "真实代理优选 IP",
           null,
           (step) => step(`测试 ${q.addresses.length} 个候选地址`, async () => {
-            const results: { address: string; latencyMs: number | null; speedMBps: number | null; error: string | null }[] = [];
+            const results: { address: string; latencyMs: number | null; speedMBps: number | null; error: string | null; status: "success" | "partial" | "failed" }[] = [];
             await pooled(q.addresses, s.settings().concurrency, async (address) => {
               try {
-                const result = await this.testGate.run(() =>
+                const measurement = await this.testGate.run(() =>
                   this.benchmark.measure([{ ...node, address }], undefined, source, s.settings(), true),
                 );
-                results.push({ address, ...result });
+                const hasLatency = Number.isFinite(measurement.latencyMs);
+                const hasSpeed = Number.isFinite(measurement.speedMBps);
+                results.push({
+                  address,
+                  latencyMs: hasLatency ? measurement.latencyMs : null,
+                  speedMBps: hasSpeed ? measurement.speedMBps : null,
+                  error: measurement.error,
+                  status: !hasLatency ? "failed" : measurement.error || !hasSpeed ? "partial" : "success",
+                });
               } catch (error) {
-                results.push({ address, latencyMs: null, speedMBps: null, error: String(error) });
+                results.push({ address, latencyMs: null, speedMBps: null, error: String(error), status: "failed" });
               }
-              this.tasks.report(taskId, results.length, q.addresses.length, { ...reportBase, results: [...results] });
+              const succeeded = results.filter((item) => item.status === "success").length;
+              const partial = results.filter((item) => item.status === "partial").length;
+              const failed = results.filter((item) => item.status === "failed").length;
+              this.tasks.report(taskId, results.length, q.addresses.length, {
+                kind: "proxy-ip-optimization-progress",
+                nodeId: node.id,
+                nodeName: node.name,
+                sourceName: reportBase.sourceName,
+                completed: results.length,
+                total: q.addresses.length,
+                succeeded,
+                partial,
+                failed,
+                latest: results[results.length - 1],
+                results: [...results],
+              });
             });
-            return { ...reportBase, completedAt: new Date().toISOString(), results: [...results] };
+            const succeeded = results.filter((item) => item.status === "success").length;
+            const partial = results.filter((item) => item.status === "partial").length;
+            const failed = results.filter((item) => item.status === "failed").length;
+            const report = {
+              ...reportBase,
+              completedAt: new Date().toISOString(),
+              resultStatus: succeeded === results.length ? "success" : succeeded + partial > 0 ? "partial" : "failed",
+              succeeded,
+              partial,
+              failed,
+              results: [...results],
+            };
+            if (succeeded + partial === 0) {
+              this.tasks.report(taskId, q.addresses.length, q.addresses.length, {
+                kind: "proxy-ip-optimization-progress",
+                completed: results.length,
+                total: q.addresses.length,
+                succeeded,
+                partial,
+                failed,
+                results: [...results],
+              });
+              throw new Error("全部 " + failed + " 个候选 IP 均未能建立代理连接。请展开实时详情查看每个 IP 的失败原因。");
+            }
+            return report;
           }),
           `节点：${node.name} · 测试来源：${source?.name || "Mac 本机"}`,
           undefined,

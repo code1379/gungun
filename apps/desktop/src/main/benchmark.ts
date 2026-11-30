@@ -18,7 +18,7 @@ const exec = promisify(execFile);
 export interface Measurement {
   latencyMs: number;
   speedMBps: number | null;
-  error: null;
+  error: string | null;
 }
 
 export function parseCurlLatencySamples(output: string): number[] {
@@ -198,34 +198,41 @@ export class Benchmark {
       ];
       let speedMBps: number | null = null;
       if (speed) {
-        const { stdout: out } = await exec(
-          "/usr/bin/curl",
-          [
-            ...common,
-            "--max-filesize",
-            String(settings.downloadBytes),
-            "--range",
-            `0-${settings.downloadBytes - 1}`,
-            "--",
-            downloadURL.toString(),
-          ],
-          {
-            timeout: settings.timeoutMs + 2000,
-            env: {
-              ...process.env,
-              HTTP_PROXY: "",
-              HTTPS_PROXY: "",
-              ALL_PROXY: "",
-              http_proxy: "",
-              https_proxy: "",
-              all_proxy: "",
+        try {
+          const { stdout: out } = await exec(
+            "/usr/bin/curl",
+            [
+              ...common,
+              "--max-filesize",
+              String(settings.downloadBytes),
+              "--range",
+              `0-${settings.downloadBytes - 1}`,
+              "--",
+              downloadURL.toString(),
+            ],
+            {
+              timeout: settings.timeoutMs + 2000,
+              env: {
+                ...process.env,
+                HTTP_PROXY: "",
+                HTTPS_PROXY: "",
+                ALL_PROXY: "",
+                http_proxy: "",
+                https_proxy: "",
+                all_proxy: "",
+              },
             },
-          },
-        );
-        const [status, duration, size] = out.trim().split(" ").map(Number);
-        if (status < 200 || status >= 300 || size < 100000)
-          throw new Error("下载数据量不足或响应异常");
-        speedMBps = size / duration / 1000000;
+          );
+          const [status, duration, size] = out.trim().split(" ").map(Number);
+          if (status < 200 || status >= 300 || size < 100000)
+            throw new Error("下载数据量不足或响应异常");
+          speedMBps = size / duration / 1000000;
+        } catch (downloadError) {
+          const detail = downloadError && typeof downloadError === "object"
+            ? String((downloadError as { stderr?: string }).stderr || (downloadError as Error).message || downloadError)
+            : String(downloadError);
+          return { latencyMs, speedMBps: null, error: "延迟成功，下载失败：" + detail };
+        }
       }
       return { latencyMs, speedMBps, error: null };
     } catch (e) {

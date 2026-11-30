@@ -225,19 +225,23 @@ func (m *Manager) Benchmark(r BenchRequest) (measurement M, runErr error) {
 		tracker := newSpeedTracker(time.Now())
 		res, requestErr := downloadClient.Do(request)
 		if requestErr != nil {
-			return nil, requestErr
+			result["error"] = requestErr.Error()
+			return result, nil
 		}
 		if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
 			res.Body.Close()
-			return nil, fmt.Errorf("download HTTP %d", res.StatusCode)
+			result["error"] = fmt.Sprintf("download HTTP %d", res.StatusCode)
+			return result, nil
 		}
 		count, copyErr := io.Copy(speedTrackingWriter{tracker: tracker}, io.LimitReader(res.Body, r.DownloadBytes))
 		res.Body.Close()
 		if copyErr != nil {
-			return nil, copyErr
+			result["error"] = copyErr.Error()
+			return result, nil
 		}
 		if count < 100000 {
-			return nil, fmt.Errorf("download too small: %d", count)
+			result["error"] = fmt.Sprintf("download too small: %d", count)
+			return result, nil
 		}
 		average, peak := tracker.finish(time.Now())
 		result["speedMBps"] = average

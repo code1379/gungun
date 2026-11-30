@@ -209,6 +209,31 @@ export default function Tasks() {
                             </div>
                           ))}
                         </div>
+                        {task.progressDetail && (() => {
+                          const detail = task.progressDetail as { kind?: string; stage?: string; message?: string; scanned?: number; total?: number; available?: number; downloadCompleted?: number; downloadTotal?: number; officialCIDRCount?: number; cfstCIDRCount?: number; mergedCIDRCount?: number; cfstVersion?: string };
+                          if (detail.kind !== "cloudflare-ip-scan-progress") return null;
+                          const stages = [{ id: "sources", label: "获取 Cloudflare 网段" }, { id: "prepare", label: "准备 CloudflareSpeedTest" }, { id: "latency", label: "批量延迟扫描" }, { id: "download", label: "下载速度筛选" }, { id: "report", label: "生成最终报告" }];
+                          return <div className="mt-4 grid gap-3 rounded-lg border p-3">
+                            <div className="flex items-center justify-between"><strong>实时执行详情</strong><Badge tone="blue">{detail.message || "正在执行"}</Badge></div>
+                            <div className="grid grid-cols-3 gap-2">
+                              <div className="rounded-md bg-muted/50 p-2"><strong className="text-lg tabular-nums">{detail.scanned ?? 0}{detail.total ? " / " + detail.total : ""}</strong><p className="text-xs text-muted-foreground">延迟扫描</p></div>
+                              <div className="rounded-md bg-muted/50 p-2"><strong className="text-lg tabular-nums">{detail.available ?? 0}</strong><p className="text-xs text-muted-foreground">可用 IP</p></div>
+                              <div className="rounded-md bg-muted/50 p-2"><strong className="text-lg tabular-nums">{detail.downloadCompleted ?? 0}{detail.downloadTotal ? " / " + detail.downloadTotal : ""}</strong><p className="text-xs text-muted-foreground">下载测速</p></div>
+                            </div>
+                            <div className="grid gap-2">{stages.map((stage) => <div key={stage.id} className="flex items-center justify-between text-sm"><span>{stage.label}</span><Badge tone={detail.stage === stage.id ? "blue" : stages.findIndex((item) => item.id === detail.stage) > stages.findIndex((item) => item.id === stage.id) ? "good" : "neutral"}>{detail.stage === stage.id ? "当前阶段" : stages.findIndex((item) => item.id === detail.stage) > stages.findIndex((item) => item.id === stage.id) ? "已完成" : "等待中"}</Badge></div>)}</div>
+                            <p className="text-xs text-muted-foreground">官方网段 {detail.officialCIDRCount ?? "—"} 条 · CFST 网段 {detail.cfstCIDRCount ?? "—"} 条 · 合并后 {detail.mergedCIDRCount ?? "—"} 条 · CFST {detail.cfstVersion || "准备中"}</p>
+                          </div>;
+                        })()}
+                        {task.output && (() => {
+                          const report = task.output as { kind?: string; candidates?: { address: string; latencyMs: number; lossRate: number; speedMBps: number; colo: string }[]; scannedCount?: number; availableCount?: number; candidateCount?: number; durationMs?: number; cfstVersion?: string; parameters?: Record<string, unknown> };
+                          if (report.kind !== "cloudflare-ip-scan") return null;
+                          return <div className="mt-4 grid gap-3 rounded-lg border p-3">
+                            <div className="flex items-center justify-between"><strong>最终检测报告</strong><Badge tone="good">已保存</Badge></div>
+                            <div className="grid grid-cols-3 gap-2"><div className="rounded-md bg-muted/50 p-2"><strong className="text-lg">{report.scannedCount}</strong><p className="text-xs text-muted-foreground">扫描 IP</p></div><div className="rounded-md bg-muted/50 p-2"><strong className="text-lg">{report.availableCount}</strong><p className="text-xs text-muted-foreground">可用 IP</p></div><div className="rounded-md bg-muted/50 p-2"><strong className="text-lg">{report.candidateCount}</strong><p className="text-xs text-muted-foreground">候选 IP</p></div></div>
+                            <div className="overflow-hidden rounded-md border"><div className="grid grid-cols-[minmax(120px,1fr)_70px_70px_90px] gap-2 bg-muted/50 px-3 py-2 text-xs text-muted-foreground"><span>IP</span><span className="text-right">延迟</span><span className="text-right">丢包</span><span className="text-right">下载</span></div>{(report.candidates || []).map((item) => <div key={item.address} className="grid grid-cols-[minmax(120px,1fr)_70px_70px_90px] gap-2 border-t px-3 py-2 text-xs"><span className="truncate font-mono">{item.address}</span><span className="text-right">{item.latencyMs} ms</span><span className="text-right">{(item.lossRate * 100).toFixed(1)}%</span><span className="text-right">{item.speedMBps.toFixed(2)} MB/s</span></div>)}</div>
+                            <p className="text-xs text-muted-foreground">CFST {report.cfstVersion} · 扫描耗时 {Math.round((report.durationMs || 0) / 1000)} 秒</p>
+                          </div>;
+                        })()}
                         {task.error && <ErrorView error={task.error} />}
                       </div>
                     )}
