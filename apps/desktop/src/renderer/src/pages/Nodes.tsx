@@ -153,6 +153,7 @@ export default function Nodes() {
     testedAt: string;
     completedAt?: string;
     testMode?: "cloudflare-edge-http";
+    resultStatus?: "success" | "partial" | "failed";
     targetHost?: string;
     results: Candidate[];
   };

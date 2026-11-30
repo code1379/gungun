@@ -97,6 +97,7 @@ describe("Cloudflare Edge HTTP probe", () => {
   it("uses plain HTTP for non-TLS Argo endpoints", () => {
     const httpNode = { ...node, port: 80, tls: false };
     const args = buildCloudflareEdgeProbeArgs(httpNode, "104.16.1.2", 10000, "probe-http");
-    expect(args[args.length - 1]).toBe("http://cdn.example.com:80/?gungun_probe=probe-http");
+    expect(args[args.length - 1]).toBe("http://cdn.example.com/?gungun_probe=probe-http");
+    expect(args[args.indexOf("--resolve") + 1]).toBe("cdn.example.com:80:104.16.1.2");
   });
 });

@@ -141,7 +141,7 @@ export function parseCloudflareEdgeProbeOutput(
     httpStatus,
     tcpMs: connectSeconds * 1000,
     tlsMs: appConnectSeconds > 0
-      ? Math.max(0, appConnectSeconds - connectSeconds) * 1000
+      ? Math.round(Math.max(0, appConnectSeconds - connectSeconds) * 1000000) / 1000
       : null,
     ttfbMs: startTransferSeconds * 1000,
     totalMs: totalSeconds * 1000,
