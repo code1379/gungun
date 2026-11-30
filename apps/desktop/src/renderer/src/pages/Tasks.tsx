@@ -224,6 +224,67 @@ export default function Tasks() {
                             <p className="text-xs text-muted-foreground">官方网段 {detail.officialCIDRCount ?? "—"} 条 · CFST 网段 {detail.cfstCIDRCount ?? "—"} 条 · 合并后 {detail.mergedCIDRCount ?? "—"} 条 · CFST {detail.cfstVersion || "准备中"}</p>
                           </div>;
                         })()}
+                        {Boolean(task.progressDetail) && (() => {
+                          const detail = task.progressDetail as {
+                            kind?: string;
+                            testMode?: string;
+                            targetHost?: string;
+                            completed?: number;
+                            total?: number;
+                            succeeded?: number;
+                            partial?: number;
+                            failed?: number;
+                            results?: { address: string; latencyMs: number | null; tcpMs?: number | null; tlsMs?: number | null; httpStatus?: number | null; speedMBps?: number | null; error: string | null; status?: string }[];
+                          };
+                          if (detail.kind !== "proxy-ip-optimization-progress") return null;
+                          return <div className="mt-4 grid gap-3 rounded-lg border p-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2"><strong>实时 Edge 探测</strong><Badge tone="blue">{detail.completed || 0} / {detail.total || 0}</Badge></div>
+                            <p className="text-xs text-muted-foreground">{detail.targetHost || "Cloudflare 节点"} · 直接 HTTP 探测，不经过 VLESS / WARP</p>
+                            <div className="grid grid-cols-3 gap-2">
+                              <div className="rounded-md bg-muted/50 p-2"><strong className="text-lg tabular-nums">{detail.succeeded || 0}</strong><p className="text-xs text-muted-foreground">HTTP 200</p></div>
+                              <div className="rounded-md bg-muted/50 p-2"><strong className="text-lg tabular-nums">{detail.partial || 0}</strong><p className="text-xs text-muted-foreground">部分可达</p></div>
+                              <div className="rounded-md bg-muted/50 p-2"><strong className="text-lg tabular-nums">{detail.failed || 0}</strong><p className="text-xs text-muted-foreground">连接失败</p></div>
+                            </div>
+                            <div className="max-h-56 overflow-y-auto rounded-md border">
+                              {(detail.results || []).map((item) => <div key={item.address} className="grid grid-cols-[minmax(110px,1fr)_65px_65px_55px] gap-2 border-b px-3 py-2 text-xs last:border-0">
+                                <div className="min-w-0"><div className="truncate font-mono">{item.address}</div>{item.error && <div className="truncate text-destructive" title={item.error}>{item.error}</div>}</div>
+                                <span className="text-right tabular-nums">{item.tcpMs == null ? "—" : item.tcpMs.toFixed(0) + " ms"}</span>
+                                <span className="text-right tabular-nums">{item.latencyMs == null ? "—" : item.latencyMs.toFixed(0) + " ms"}</span>
+                                <span className="text-right tabular-nums">{item.httpStatus ?? "—"}</span>
+                              </div>)}
+                            </div>
+                          </div>;
+                        })()}
+                        {Boolean(task.output) && (() => {
+                          const report = task.output as {
+                            kind?: string;
+                            testMode?: string;
+                            nodeName?: string;
+                            targetHost?: string;
+                            sourceName?: string;
+                            resultStatus?: string;
+                            succeeded?: number;
+                            partial?: number;
+                            failed?: number;
+                            results?: { address: string; latencyMs: number | null; tcpMs?: number | null; tlsMs?: number | null; httpStatus?: number | null; speedMBps?: number | null; cfstLatencyMs?: number | null; cfstLossRate?: number | null; error: string | null; status?: string }[];
+                          };
+                          if (report.kind !== "proxy-ip-optimization") return null;
+                          return <div className="mt-4 grid gap-3 rounded-lg border p-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2"><strong>{report.testMode === "cloudflare-edge-http" ? "最终 Cloudflare Edge 报告" : "历史代理测速报告"} · {report.nodeName}</strong><Badge tone={report.resultStatus === "success" ? "good" : "blue"}>{report.resultStatus === "success" ? "全部可达" : "部分可达"}</Badge></div>
+                            <p className="text-xs text-muted-foreground">目标：{report.targetHost || "—"} · 测试来源：{report.sourceName} · 成功：{report.succeeded} · 部分：{report.partial} · 失败：{report.failed}</p>
+                            <div className="overflow-hidden rounded-md border">
+                              <div className="grid grid-cols-[minmax(105px,1fr)_58px_58px_65px_50px] gap-2 bg-muted/50 px-3 py-2 text-xs text-muted-foreground"><span>IP / CFST</span><span className="text-right">TCP</span><span className="text-right">TLS</span><span className="text-right">响应</span><span className="text-right">HTTP</span></div>
+                              {(report.results || []).map((item) => <div key={item.address} className="grid grid-cols-[minmax(105px,1fr)_58px_58px_65px_50px] gap-2 border-t px-3 py-2 text-xs">
+                                <div className="min-w-0"><div className="truncate font-mono">{item.address}</div><div className="truncate text-[10px] text-muted-foreground">{item.speedMBps == null ? "CFST —" : "CFST " + item.speedMBps.toFixed(2) + " MB/s"}</div>{item.error && <div className="truncate text-destructive" title={item.error}>{item.error}</div>}</div>
+                                <span className="text-right tabular-nums">{item.tcpMs == null ? "—" : item.tcpMs.toFixed(0) + " ms"}</span>
+                                <span className="text-right tabular-nums">{item.tlsMs == null ? "—" : item.tlsMs.toFixed(0) + " ms"}</span>
+                                <span className="text-right tabular-nums">{item.latencyMs == null ? "—" : item.latencyMs.toFixed(0) + " ms"}</span>
+                                <span className="text-right tabular-nums">{item.httpStatus ?? "—"}</span>
+                              </div>)}
+                            </div>
+                            <p className="text-xs text-muted-foreground">响应时间为 HTTP 首字节时间（TTFB）；下载速度来自第一阶段 CFST 扫描。</p>
+                          </div>;
+                        })()}
                         {Boolean(task.output) && (() => {
                           const report = task.output as { kind?: string; candidates?: { address: string; latencyMs: number; lossRate: number; speedMBps: number; colo: string }[]; scannedCount?: number; availableCount?: number; candidateCount?: number; durationMs?: number; cfstVersion?: string; parameters?: Record<string, unknown> };
                           if (report.kind !== "cloudflare-ip-scan") return null;

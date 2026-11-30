@@ -8,8 +8,14 @@ import { Badge, Button, Confirm, Empty, Field, Modal, PageHeader, protocolLabels
 type Candidate = {
   address: string;
   latencyMs: number | null;
+  tcpMs?: number | null;
+  tlsMs?: number | null;
+  httpStatus?: number | null;
   speedMBps: number | null;
+  cfstLatencyMs?: number | null;
+  cfstLossRate?: number | null;
   error: string | null;
+  status?: "success" | "partial" | "failed";
 };
 export default function Nodes() {
   const { data, call, run } = useApp();
@@ -33,8 +39,8 @@ export default function Nodes() {
   const [ipStatus, setIpStatus] = useState<CloudflareIPStatus | null>(null);
   const [optTask, setOptTask] = useState("");
   const [optHistoryTaskId, setOptHistoryTaskId] = useState("");
-  const [optSort, setOptSort] = useState<"speed" | "latency">("speed");
-  const [optFilter, setOptFilter] = useState<"all" | "success" | "failed">("all");
+  const [optSort, setOptSort] = useState<"speed" | "latency">("latency");
+  const [optFilter, setOptFilter] = useState<"all" | "success" | "partial" | "failed">("all");
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const runAction = (id: string, action: () => Promise<unknown>, success = "") => {
     if (pendingAction) return;
@@ -146,6 +152,8 @@ export default function Nodes() {
     sourceName: string;
     testedAt: string;
     completedAt?: string;
+    testMode?: "cloudflare-edge-http";
+    targetHost?: string;
     results: Candidate[];
   };
   const optHistory = data.tasks.filter((task) => {
@@ -156,10 +164,13 @@ export default function Nodes() {
   const selectedOptTask = data.tasks.find((task) => task.id === (optHistoryTaskId || optTask));
   const optReport = selectedOptTask?.output as OptimizationReport | undefined;
   const optResults = optReport?.results || [];
-  const successfulOptResults = optResults.filter((result) => !result.error && result.latencyMs !== null);
-  const bestOptResult = [...successfulOptResults].sort((a, b) => (b.speedMBps ?? -1) - (a.speedMBps ?? -1))[0];
+  const candidateStatus = (result: Candidate) =>
+    result.status || (result.latencyMs === null ? "failed" : result.error ? "partial" : "success");
+  const successfulOptResults = optResults.filter((result) => candidateStatus(result) === "success");
+  const partialOptResults = optResults.filter((result) => candidateStatus(result) === "partial");
+  const bestOptResult = [...successfulOptResults].sort((a, b) => (a.latencyMs ?? Infinity) - (b.latencyMs ?? Infinity))[0];
   const sortedOptResults = [...optResults]
-    .filter((result) => optFilter === "all" || (optFilter === "success" ? !result.error && result.latencyMs !== null : !!result.error || result.latencyMs === null))
+    .filter((result) => optFilter === "all" || candidateStatus(result) === optFilter)
     .sort((a, b) => optSort === "speed"
       ? (b.speedMBps ?? -1) - (a.speedMBps ?? -1)
       : (a.latencyMs ?? Infinity) - (b.latencyMs ?? Infinity));
@@ -598,7 +609,7 @@ export default function Nodes() {
                   onClick={() => {
                     setOptimizing(menuSubject);
                     setOptTask("");
-                    setOptSort("speed");
+                    setOptSort("latency");
                     setOptFilter("all");
                     setMenu(null);
                     const previous = data.tasks.filter((task) => {
@@ -1185,12 +1196,12 @@ export default function Nodes() {
         open={!!optimizing}
         onClose={() => setOptimizing(null)}
         title="优选 IP"
-        description="只测试当前 CDN / Argo 节点。历史测速结果会保留，关闭窗口不会丢失。"
+        description="直接探测当前 CDN / Argo 域名：固定候选 IP，保留 SNI 和 Host，不经过 VLESS 或 WARP。下载速度沿用第一阶段 CFST 结果。"
         wide
         footer={
           <>
             <Button loading={pendingAction === "candidate-ips"} disabled={pendingAction !== null || !ipStatus?.latest} onClick={() => runAction("candidate-ips", async () => { const status = await call<CloudflareIPStatus>("cloudflareIPStatus"); setIpStatus(status); setAddresses(status.latest?.candidates.map((item) => item.address).join("\n") || ""); })}>载入已保存候选 IP</Button>
-            <Button variant="default" loading={!!activeOptTask && ["queued", "running", "cancelling"].includes(activeOptTask.state)} disabled={!addresses.trim() || pendingAction !== null || (!!activeOptTask && ["queued", "running", "cancelling"].includes(activeOptTask.state))} onClick={() => { runAction("optimize", async () => { const id = await call<string>("optimize", { nodeId: optimizing!.id, addresses: addresses.trim().split(/\s+/), sourceId: displaySource }); setOptTask(id); setOptHistoryTaskId(id); }, "优选测试任务已加入任务中心"); }}>测试当前节点</Button>
+            <Button variant="default" loading={!!activeOptTask && ["queued", "running", "cancelling"].includes(activeOptTask.state)} disabled={!addresses.trim() || pendingAction !== null || (!!activeOptTask && ["queued", "running", "cancelling"].includes(activeOptTask.state))} onClick={() => { runAction("optimize", async () => { const id = await call<string>("optimize", { nodeId: optimizing!.id, addresses: addresses.trim().split(/\s+/), sourceId: displaySource }); setOptTask(id); setOptHistoryTaskId(id); }, "Cloudflare Edge 接入测试已加入任务中心"); }}>测试当前节点</Button>
           </>
         }
       >
@@ -1204,7 +1215,7 @@ export default function Nodes() {
                 <Select value={optHistoryTaskId || optHistory[optHistory.length - 1].id} onValueChange={setOptHistoryTaskId}>
                   {optHistory.map((task) => {
                     const report = task.output as OptimizationReport;
-                    return <option key={task.id} value={task.id}>{new Date(report.testedAt).toLocaleString()} · {report.sourceName} · {report.results?.length || 0} 个结果 · {task.state === "success" ? "成功" : task.state === "failed" ? "失败" : "执行中"}</option>;
+                    return <option key={task.id} value={task.id}>{new Date(report.testedAt).toLocaleString()} · {report.sourceName} · {report.results?.length || 0} 个结果 · {task.state === "success" ? "完成" : task.state === "failed" ? "失败" : "执行中"}</option>;
                   })}
                 </Select>
               </Field>
@@ -1212,46 +1223,57 @@ export default function Nodes() {
             {selectedOptTask && optReport && (
               <div className="grid gap-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-sm text-muted-foreground">{optReport.nodeName} · {optReport.sourceName} · {new Date(optReport.testedAt).toLocaleString()}</span>
-                  <Badge tone={selectedOptTask.state === "success" ? "good" : selectedOptTask.state === "failed" ? "bad" : "blue"}>{selectedOptTask.state === "success" ? "已完成" : selectedOptTask.state === "failed" ? "失败" : "执行中"}</Badge>
+                  <span className="text-sm text-muted-foreground">{optReport.nodeName} · {optReport.targetHost || optReport.sourceName} · {new Date(optReport.testedAt).toLocaleString()}</span>
+                  <Badge tone={optReport.resultStatus === "partial" ? "blue" : selectedOptTask.state === "success" ? "good" : selectedOptTask.state === "failed" ? "bad" : "blue"}>{optReport.resultStatus === "partial" ? "部分可达" : selectedOptTask.state === "success" ? "已完成" : selectedOptTask.state === "failed" ? "失败" : "执行中"}</Badge>
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   <div className="rounded-md border p-3"><div className="text-xl font-semibold tabular-nums">{optResults.length}</div><div className="text-xs text-muted-foreground">已测试 IP</div></div>
-                  <div className="rounded-md border p-3"><div className="text-xl font-semibold tabular-nums">{successfulOptResults.length}</div><div className="text-xs text-muted-foreground">成功连接</div></div>
-                  <div className="rounded-md border p-3"><div className="text-xl font-semibold tabular-nums">{bestOptResult?.speedMBps?.toFixed(2) || "—"} <span className="text-xs font-normal">MB/s</span></div><div className="text-xs text-muted-foreground">最高下载速度</div></div>
+                  <div className="rounded-md border p-3"><div className="text-xl font-semibold tabular-nums">{successfulOptResults.length}</div><div className="text-xs text-muted-foreground">HTTP 200</div></div>
+                  <div className="rounded-md border p-3"><div className="text-xl font-semibold tabular-nums">{bestOptResult?.latencyMs?.toFixed(0) || "—"} <span className="text-xs font-normal">ms</span></div><div className="text-xs text-muted-foreground">最佳首字节响应</div></div>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Select className="inline-select" value={optSort} onValueChange={(value) => setOptSort(value as "speed" | "latency")}>
-                      <option value="speed">按下载速度排序</option>
-                      <option value="latency">按延迟排序</option>
+                      <option value="latency">按响应时间排序</option>
+                      <option value="speed">按 CFST 下载速度排序</option>
                     </Select>
-                    <Select className="inline-select" value={optFilter} onValueChange={(value) => setOptFilter(value as "all" | "success" | "failed")}>
+                    <Select className="inline-select" value={optFilter} onValueChange={(value) => setOptFilter(value as "all" | "success" | "partial" | "failed")}>
                       <option value="all">全部结果</option>
-                      <option value="success">仅成功</option>
-                      <option value="failed">仅失败</option>
+                      <option value="success">HTTP 200</option>
+                      <option value="partial">HTTP 非 200 / 部分成功</option>
+                      <option value="failed">连接失败</option>
                     </Select>
                   </div>
-                  <span className="text-xs text-muted-foreground">共 {optResults.length} 条 · 成功率 {optResults.length ? Math.round(successfulOptResults.length / optResults.length * 100) : 0}%</span>
+                  <span className="text-xs text-muted-foreground">共 {optResults.length} 条 · 部分结果 {partialOptResults.length} 条</span>
                 </div>
                 <div className="overflow-hidden rounded-lg border">
-                  <div className="grid grid-cols-[42px_minmax(130px,1fr)_82px_100px_72px] gap-2 border-b bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-                    <span>排名</span><span>IP 地址</span><span className="text-right">延迟</span><span className="text-right">下载速度</span><span className="text-right">操作</span>
+                  <div className="grid grid-cols-[36px_minmax(110px,1fr)_55px_55px_65px_55px_72px] gap-2 border-b bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+                    <span>排名</span><span>IP / CFST</span><span className="text-right">TCP</span><span className="text-right">TLS</span><span className="text-right">响应</span><span className="text-right">HTTP</span><span className="text-right">操作</span>
                   </div>
                   <div className="max-h-[320px] overflow-y-auto">
                     {sortedOptResults.map((result, index) => {
-                      const isBest = !result.error && result.address === bestOptResult?.address;
-                      return <div key={result.address} className="grid grid-cols-[42px_minmax(130px,1fr)_82px_100px_72px] items-center gap-2 border-b px-3 py-2.5 text-sm last:border-b-0">
-                        <span className="font-medium tabular-nums text-muted-foreground">{optSort === "speed" && index < 3 && !result.error ? ["🥇", "🥈", "🥉"][index] : "#" + (index + 1)}</span>
-                        <div className="min-w-0"><div className="truncate font-mono text-xs">{result.address}</div>{isBest && <Badge tone="good">最快</Badge>}{result.error && <div className="truncate text-xs text-destructive" title={result.error}>{result.error}</div>}</div>
-                        <span className="text-right tabular-nums">{result.latencyMs == null ? "—" : result.latencyMs.toFixed(0) + " ms"}</span>
-                        <span className="text-right tabular-nums font-medium">{result.speedMBps == null ? "—" : result.speedMBps.toFixed(2) + " MB/s"}</span>
-                        <div className="text-right">{result.error || result.latencyMs == null ? <Badge tone="bad">失败</Badge> : <Button size="sm" loading={pendingAction === "apply-ip-" + result.address} disabled={pendingAction !== null} onClick={() => runAction("apply-ip-" + result.address, () => call("applyIP", { nodeId: optimizing.id, address: result.address }), "Address 已更新")}>应用</Button>}</div>
+                      const status = candidateStatus(result);
+                      const isBest = status === "success" && result.address === bestOptResult?.address;
+                      const canApply = status !== "failed" && result.latencyMs !== null;
+                      return <div key={result.address} className="grid grid-cols-[36px_minmax(110px,1fr)_55px_55px_65px_55px_72px] items-center gap-2 border-b px-3 py-2.5 text-sm last:border-b-0">
+                        <span className="font-medium tabular-nums text-muted-foreground">{optSort === "latency" && index < 3 && status === "success" ? ["🥇", "🥈", "🥉"][index] : "#" + (index + 1)}</span>
+                        <div className="min-w-0">
+                          <div className="truncate font-mono text-xs">{result.address}</div>
+                          <div className="truncate text-[10px] text-muted-foreground">{result.speedMBps == null ? "CFST 速度 —" : "CFST " + result.speedMBps.toFixed(2) + " MB/s"}{result.cfstLatencyMs == null ? "" : " · " + result.cfstLatencyMs.toFixed(0) + " ms"}{result.cfstLossRate == null ? "" : " · 丢包 " + (result.cfstLossRate * 100).toFixed(0) + "%"}</div>
+                          {isBest && <Badge tone="good">最佳响应</Badge>}
+                          {result.error && <div className="truncate text-xs text-destructive" title={result.error}>{result.error}</div>}
+                        </div>
+                        <span className="text-right tabular-nums">{result.tcpMs == null ? "—" : result.tcpMs.toFixed(0) + " ms"}</span>
+                        <span className="text-right tabular-nums">{result.tlsMs == null ? "—" : result.tlsMs.toFixed(0) + " ms"}</span>
+                        <span className="text-right tabular-nums font-medium">{result.latencyMs == null ? "—" : result.latencyMs.toFixed(0) + " ms"}</span>
+                        <span className="text-right tabular-nums">{result.httpStatus ?? "—"}</span>
+                        <div className="text-right">{canApply ? <Button size="sm" loading={pendingAction === "apply-ip-" + result.address} disabled={pendingAction !== null} onClick={() => runAction("apply-ip-" + result.address, () => call("applyIP", { nodeId: optimizing.id, address: result.address }), "Address 已更新")}>应用</Button> : <Badge tone="bad">失败</Badge>}</div>
                       </div>;
                     })}
                     {sortedOptResults.length === 0 && <div className="p-6 text-center text-sm text-muted-foreground">暂无符合条件的测试结果</div>}
                   </div>
                 </div>
+                <p className="text-xs text-muted-foreground">TCP / TLS 为连接阶段耗时；响应为 HTTP 首字节时间（TTFB）。CFST 下载速度来自第一阶段扫描，不是本阶段重复下载测得。</p>
               </div>
             )}
             {optTask && activeOptTask && ["queued", "running", "cancelling"].includes(activeOptTask.state) && <p className="text-xs text-muted-foreground">测试任务正在执行，结果会持续保存；关闭此窗口不会中断测试。</p>}

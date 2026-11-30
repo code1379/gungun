@@ -770,49 +770,83 @@ export class API {
           sourceId: id.default("local"),
         }).parse(input);
         const node = s.get<ProxyNode>("nodes", q.nodeId);
-        if (node.access === "direct") throw new Error("优选 IP 仅用于 CDN 或 Argo 节点");
+        if (node.access !== "cdn" && node.access !== "argo")
+          throw new Error("优选 IP 仅用于 CDN 或 Argo 节点");
+        if (node.protocol !== "vless-ws")
+          throw new Error("当前 Cloudflare Edge 探测仅支持 VLESS + WS 节点");
         const source = q.sourceId === "local" ? null : s.get<VPS>("vps", q.sourceId);
-        if (source?.id === node.vpsId) throw new Error("VPS 不能测试自身节点");
+        const cfstScan = this.cloudflareIPOptimizer.getStatus().latest;
+        const cfstByAddress = new Map((cfstScan?.candidates || []).map((item) => [item.address, item]));
+        const targetHost = node.sni || node.host || node.address;
         const reportBase = {
           kind: "proxy-ip-optimization" as const,
+          testMode: "cloudflare-edge-http" as const,
           nodeId: node.id,
           nodeName: node.name,
           originalAddress: node.address,
+          targetHost,
+          targetPort: node.port,
+          scheme: node.tls ? "https" : "http",
           sourceId: q.sourceId,
           sourceName: source?.name || "Mac 本机",
+          cfstScanId: cfstScan?.id || null,
+          cfstScannedAt: cfstScan?.scannedAt || null,
           addresses: [...q.addresses],
           testedAt: new Date().toISOString(),
         };
         let taskId = "";
         taskId = this.tasks.submit(
-          "真实代理优选 IP",
+          "Cloudflare Edge 接入测试",
           null,
-          (step) => step(`测试 ${q.addresses.length} 个候选地址`, async () => {
-            const results: { address: string; latencyMs: number | null; speedMBps: number | null; error: string | null; status: "success" | "partial" | "failed" }[] = [];
-            await pooled(q.addresses, s.settings().concurrency, async (address) => {
+          (step) => step("逐个探测 " + q.addresses.length + " 个候选 IP", async (_report, signal) => {
+            const results: {
+              address: string;
+              latencyMs: number | null;
+              tcpMs: number | null;
+              tlsMs: number | null;
+              speedMBps: number | null;
+              cfstLatencyMs: number | null;
+              cfstLossRate: number | null;
+              httpStatus: number | null;
+              error: string | null;
+              status: "success" | "partial" | "failed";
+            }[] = [];
+            await pooled(q.addresses, Math.min(4, s.settings().concurrency), async (address) => {
               try {
                 const measurement = await this.testGate.run(() =>
-                  this.benchmark.measure([{ ...node, address }], undefined, source, s.settings(), true),
+                  this.benchmark.probeCloudflareEdge(node, address, s.settings(), source, signal),
                 );
-                const hasLatency = Number.isFinite(measurement.latencyMs);
-                const hasSpeed = Number.isFinite(measurement.speedMBps);
+                const cfst = cfstByAddress.get(address);
                 results.push({
+                  ...measurement,
                   address,
-                  latencyMs: hasLatency ? measurement.latencyMs : null,
-                  speedMBps: hasSpeed ? measurement.speedMBps : null,
-                  error: measurement.error,
-                  status: !hasLatency ? "failed" : measurement.error || !hasSpeed ? "partial" : "success",
+                  speedMBps: cfst?.speedMBps ?? null,
+                  cfstLatencyMs: cfst?.latencyMs ?? null,
+                  cfstLossRate: cfst?.lossRate ?? null,
                 });
               } catch (error) {
-                results.push({ address, latencyMs: null, speedMBps: null, error: String(error), status: "failed" });
+                results.push({
+                  address,
+                  latencyMs: null,
+                  tcpMs: null,
+                  tlsMs: null,
+                  speedMBps: cfstByAddress.get(address)?.speedMBps ?? null,
+                  cfstLatencyMs: cfstByAddress.get(address)?.latencyMs ?? null,
+                  cfstLossRate: cfstByAddress.get(address)?.lossRate ?? null,
+                  httpStatus: null,
+                  error: String(error),
+                  status: "failed",
+                });
               }
               const succeeded = results.filter((item) => item.status === "success").length;
               const partial = results.filter((item) => item.status === "partial").length;
               const failed = results.filter((item) => item.status === "failed").length;
               this.tasks.report(taskId, results.length, q.addresses.length, {
                 kind: "proxy-ip-optimization-progress",
+                testMode: "cloudflare-edge-http",
                 nodeId: node.id,
                 nodeName: node.name,
+                targetHost,
                 sourceName: reportBase.sourceName,
                 completed: results.length,
                 total: q.addresses.length,
@@ -838,6 +872,7 @@ export class API {
             if (succeeded + partial === 0) {
               this.tasks.report(taskId, q.addresses.length, q.addresses.length, {
                 kind: "proxy-ip-optimization-progress",
+                testMode: "cloudflare-edge-http",
                 completed: results.length,
                 total: q.addresses.length,
                 succeeded,
@@ -845,11 +880,11 @@ export class API {
                 failed,
                 results: [...results],
               });
-              throw new Error("全部 " + failed + " 个候选 IP 均未能建立代理连接。请展开实时详情查看每个 IP 的失败原因。");
+              throw new Error("全部 " + failed + " 个候选 IP 均无法完成 Cloudflare Edge HTTP 探测。请查看每个 IP 的 TCP/TLS 失败原因。");
             }
             return report;
           }),
-          `节点：${node.name} · 测试来源：${source?.name || "Mac 本机"}`,
+          "节点：" + node.name + " · 目标：" + targetHost + " · 测试来源：" + (source?.name || "Mac 本机"),
           undefined,
           node.name,
         );

@@ -1,4 +1,5 @@
 import { spawn, execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +13,7 @@ import {
   type TestResult,
   type VPS,
 } from "@gungun/domain";
-import type { SSH } from "./ssh";
+import { shellQuote, type SSH } from "./ssh";
 import { createCoreReadiness } from "./core-readiness";
 const exec = promisify(execFile);
 export interface Measurement {
@@ -70,11 +71,201 @@ async function freePort() {
   await new Promise<void>((r) => s.close(() => r()));
   return port;
 }
+
+export type CloudflareEdgeProbeSample = {
+  httpStatus: number;
+  tcpMs: number;
+  tlsMs: number | null;
+  ttfbMs: number;
+  totalMs: number;
+};
+
+type CloudflareProbeNode = Pick<
+  ProxyNode,
+  "address" | "port" | "sni" | "host" | "tls" | "insecure"
+>;
+
+export function buildCloudflareEdgeProbeArgs(
+  node: CloudflareProbeNode,
+  address: string,
+  timeoutMs: number,
+  nonce: string,
+): string[] {
+  if (net.isIP(address) !== 4) throw new Error("候选地址必须是 IPv4");
+  const sni = node.sni || node.host || node.address;
+  const hostHeader = node.host || sni;
+  const scheme = node.tls ? "https" : "http";
+  const url = new URL(scheme + "://" + sni + ":" + node.port + "/");
+  url.searchParams.set("gungun_probe", nonce);
+  const args = [
+    "--silent",
+    "--show-error",
+    "--connect-timeout",
+    String(Math.max(3, timeoutMs / 1000)),
+    "--max-time",
+    String(Math.max(3, timeoutMs / 1000)),
+    "--output",
+    "/dev/null",
+    "--write-out",
+    "%{http_code} %{time_connect} %{time_appconnect} %{time_starttransfer} %{time_total}\\n",
+    "--resolve",
+    sni + ":" + node.port + ":" + address,
+    "--noproxy",
+    "*",
+    "--proxy",
+    "",
+    "--header",
+    "Host: " + hostHeader,
+    "--header",
+    "Cache-Control: no-cache",
+    "--header",
+    "Pragma: no-cache",
+    "--user-agent",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  ];
+  if (node.insecure) args.push("--insecure");
+  args.push("--", url.toString());
+  return args;
+}
+
+export function parseCloudflareEdgeProbeOutput(
+  output: string,
+): CloudflareEdgeProbeSample | null {
+  const values = output.trim().split(/\s+/).map(Number);
+  if (values.length < 5 || values.some((value) => !Number.isFinite(value)))
+    return null;
+  const [httpStatus, connectSeconds, appConnectSeconds, startTransferSeconds, totalSeconds] = values;
+  if (httpStatus < 100 || httpStatus > 599 || connectSeconds < 0 || totalSeconds < 0)
+    return null;
+  return {
+    httpStatus,
+    tcpMs: connectSeconds * 1000,
+    tlsMs: appConnectSeconds > 0
+      ? Math.max(0, appConnectSeconds - connectSeconds) * 1000
+      : null,
+    ttfbMs: startTransferSeconds * 1000,
+    totalMs: totalSeconds * 1000,
+  };
+}
+
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  if (sorted.length % 2) return sorted[middle];
+  return (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
 export class Benchmark {
   constructor(
     private corePath: string,
     private ssh: SSH,
   ) {}
+
+  async probeCloudflareEdge(
+    node: ProxyNode,
+    address: string,
+    settings: Settings,
+    source: VPS | null,
+    signal?: AbortSignal,
+  ): Promise<{
+    latencyMs: number | null;
+    tcpMs: number | null;
+    tlsMs: number | null;
+    speedMBps: null;
+    httpStatus: number | null;
+    error: string | null;
+    status: "success" | "partial" | "failed";
+  }> {
+    if (node.access !== "cdn" && node.access !== "argo")
+      throw new Error("Cloudflare Edge 探测仅支持 CDN 或 Argo 节点");
+    const samples: CloudflareEdgeProbeSample[] = [];
+    const errors: string[] = [];
+    let lastHttpStatus: number | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (signal?.aborted)
+        throw Object.assign(new Error("任务已取消"), { name: "AbortError" });
+      const args = buildCloudflareEdgeProbeArgs(
+        node,
+        address,
+        settings.timeoutMs,
+        randomUUID(),
+      );
+      try {
+        let output: string;
+        if (source) {
+          const command = "curl " + args.map(shellQuote).join(" ");
+          output = await this.ssh.run(
+            source,
+            command,
+            "",
+            settings.timeoutMs + 3000,
+            1024 * 1024,
+            signal,
+          );
+        } else {
+          const result = await exec("/usr/bin/curl", args, {
+            timeout: settings.timeoutMs + 3000,
+            signal,
+            env: {
+              ...process.env,
+              HTTP_PROXY: "",
+              HTTPS_PROXY: "",
+              ALL_PROXY: "",
+              http_proxy: "",
+              https_proxy: "",
+              all_proxy: "",
+            },
+          });
+          output = result.stdout;
+        }
+        const sample = parseCloudflareEdgeProbeOutput(output);
+        if (!sample)
+          throw new Error("curl 未返回有效的 HTTP/TLS 计时数据：" + output.trim());
+        lastHttpStatus = sample.httpStatus;
+        if (sample.httpStatus !== 200) {
+          return {
+            latencyMs: sample.ttfbMs,
+            tcpMs: sample.tcpMs,
+            tlsMs: sample.tlsMs,
+            speedMBps: null,
+            httpStatus: sample.httpStatus,
+            error: "Cloudflare / 源站返回 HTTP " + sample.httpStatus,
+            status: "partial",
+          };
+        }
+        samples.push(sample);
+      } catch (error) {
+        if (signal?.aborted || (error instanceof Error && error.name === "AbortError"))
+          throw error;
+        errors.push(String(error));
+      }
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 120));
+    }
+    if (!samples.length) {
+      return {
+        latencyMs: null,
+        tcpMs: null,
+        tlsMs: null,
+        speedMBps: null,
+        httpStatus: lastHttpStatus,
+        error: errors.join(" | ") || "无法连接 Cloudflare Edge",
+        status: "failed",
+      };
+    }
+    const complete = samples.length === 3;
+    return {
+      latencyMs: median(samples.map((sample) => sample.ttfbMs)),
+      tcpMs: median(samples.map((sample) => sample.tcpMs)),
+      tlsMs: samples[0].tlsMs === null
+        ? null
+        : median(samples.map((sample) => sample.tlsMs ?? 0)),
+      speedMBps: null,
+      httpStatus: 200,
+      error: complete ? null : "仅 " + samples.length + "/3 次请求成功" + (errors.length ? "：" + errors.join(" | ") : ""),
+      status: complete ? "success" : "partial",
+    };
+  }
+
   async measure(
     nodes: ProxyNode[],
     chain: Chain | undefined,
