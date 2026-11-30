@@ -174,11 +174,18 @@ export class TaskCenter {
     if (task.state !== "failed") this.retryFactories.delete(task.id);
   }
 
-  report(id: string, completed: number, total: number, output?: unknown) {
+  report(
+    id: string,
+    completed: number,
+    total: number,
+    progressDetail?: unknown,
+    output?: unknown,
+  ) {
     const task = this.store.get<Task>("tasks", id);
     this.store.putRaw("tasks", {
       ...task,
       progress: Math.max(task.progress, Math.min(95, Math.round(completed / Math.max(1, total) * 95))),
+      progressDetail: progressDetail ?? task.progressDetail,
       output: output ?? task.output,
       updatedAt: new Date().toISOString(),
     });
@@ -192,6 +199,7 @@ export class TaskCenter {
       ...task,
       progress: Math.max(task.progress, latest.progress),
       output: task.output ?? latest.output,
+      progressDetail: task.progressDetail ?? latest.progressDetail,
     });
     this.notify();
   }

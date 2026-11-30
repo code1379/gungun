@@ -202,6 +202,8 @@ export interface Task {
   /** Stable display name for a target that may be removed before the task finishes. */
   resourceName?: string;
   output?: unknown;
+  /** Frequently updated execution telemetry, separate from the final report in output. */
+  progressDetail?: unknown;
   summary?: string;
   canRetry?: boolean;
   id: string;
@@ -287,7 +289,55 @@ export function matchesDNSName(pattern: string, hostname: string) {
 }
 
 
-export interface CloudflareIPCandidate { address: string; sent: number; received: number; lossRate: number; latencyMs: number; speedMBps: number; colo: string; }
-export interface CloudflareIPScan { id: string; scannedAt: string; source: "local"; sourceLabel: string; cfstVersion: string; officialCIDRCount: number; cfstCIDRCount: number; mergedCIDRCount: number; scannedCount: number; availableCount: number; candidateCount: number; candidates: CloudflareIPCandidate[]; durationMs: number; }
+export interface CloudflareIPCandidate {
+  address: string;
+  sent: number;
+  received: number;
+  lossRate: number;
+  latencyMs: number;
+  speedMBps: number;
+  colo: string;
+}
+export interface CloudflareIPScanParameters {
+  latencyThreads: number;
+  latencyTimes: number;
+  downloadCandidates: number;
+  downloadDurationSeconds: number;
+  testPort: number;
+  maxLossRate: number;
+  scanAllIPs: boolean;
+}
+export interface CloudflareIPScanProgress {
+  kind: "cloudflare-ip-scan-progress";
+  stage: "sources" | "prepare" | "latency" | "download" | "report";
+  progress: number;
+  message: string;
+  officialCIDRCount?: number;
+  cfstCIDRCount?: number;
+  mergedCIDRCount?: number;
+  cfstVersion?: string;
+  scanned?: number;
+  total?: number;
+  available?: number;
+  downloadCompleted?: number;
+  downloadTotal?: number;
+}
+export interface CloudflareIPScan {
+  kind: "cloudflare-ip-scan";
+  id: string;
+  scannedAt: string;
+  source: "local";
+  sourceLabel: string;
+  cfstVersion: string;
+  officialCIDRCount: number;
+  cfstCIDRCount: number;
+  mergedCIDRCount: number;
+  scannedCount: number;
+  availableCount: number;
+  candidateCount: number;
+  candidates: CloudflareIPCandidate[];
+  parameters: CloudflareIPScanParameters;
+  durationMs: number;
+}
 export interface CloudflareIPSettings { autoScanEnabled: boolean; intervalDays: number; }
 export interface CloudflareIPStatus { settings: CloudflareIPSettings; latest: CloudflareIPScan | null; history: CloudflareIPScan[]; nextScanAt: string | null; lastAttemptAt: string | null; lastError: string | null; }
