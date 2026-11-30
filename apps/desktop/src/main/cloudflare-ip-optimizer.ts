@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isIP } from "node:net";
+import { net } from "electron";
 import type {
   CloudflareIPCandidate,
   CloudflareIPScan,
@@ -200,9 +201,37 @@ function abortError() {
   return Object.assign(new Error("Cloudflare IP 扫描已取消"), { name: "AbortError" });
 }
 
+function describeNetworkError(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const cause = error.cause;
+  if (cause instanceof Error && cause.message !== error.message)
+    return error.message + " (" + describeNetworkError(cause) + ")";
+  const code = "code" in error && typeof error.code === "string" ? error.code : "";
+  return code ? error.message + " [" + code + "]" : error.message;
+}
+
+async function fetchRemote(url: string, init: RequestInit = {}): Promise<Response> {
+  try {
+    // Electron net.fetch uses Chromium networking and the macOS system proxy.
+    return await net.fetch(url, init);
+  } catch (systemError) {
+    if (init.signal?.aborted) throw abortError();
+    try {
+      // Keep a direct Node fetch fallback for networks where Electron proxy settings are unavailable.
+      return await fetch(url, init);
+    } catch (directError) {
+      const hostname = new URL(url).hostname;
+      throw new Error(
+        "连接 " + hostname + " 失败。系统网络：" + describeNetworkError(systemError) +
+        "；直连：" + describeNetworkError(directError),
+        { cause: directError },
+      );
+    }
+  }
+}
 async function fetchText(url: string, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(30000);
-  const response = await fetch(url, {
+  const response = await fetchRemote(url, {
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     headers: { "user-agent": "Gungun Cloudflare IP optimizer" },
   });
@@ -217,7 +246,7 @@ async function ensureCFSTBinary(dataDir: string, signal?: AbortSignal) {
     throw new Error("CloudflareSpeedTest 当前仅提供 Gungun macOS Apple Silicon（arm64）运行包");
 
   const timeout = AbortSignal.timeout(30000);
-  const releaseResponse = await fetch(CFST_RELEASE_API, {
+  const releaseResponse = await fetchRemote(CFST_RELEASE_API, {
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     headers: { accept: "application/vnd.github+json", "user-agent": "Gungun" },
   });
@@ -251,7 +280,7 @@ async function ensureCFSTBinary(dataDir: string, signal?: AbortSignal) {
   try {
     const archivePath = join(tempDir, "cfst.zip");
     const downloadTimeout = AbortSignal.timeout(120000);
-    const download = await fetch(downloadURL, {
+    const download = await fetchRemote(downloadURL.toString(), {
       signal: signal ? AbortSignal.any([signal, downloadTimeout]) : downloadTimeout,
       headers: { "user-agent": "Gungun" },
     });
