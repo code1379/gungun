@@ -41,7 +41,8 @@ export class TaskCenter {
     if (retryFactory) this.retryFactories.set(task.id, retryFactory);
     this.pending.push({ task, run, controller: new AbortController() });
     this.notify();
-    this.pump();
+    // Do not execute user task code until submit() has returned its ID.
+    queueMicrotask(() => this.pump());
     return task.id;
   }
 

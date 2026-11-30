@@ -226,3 +226,25 @@ it("运行中的任务收到 AbortSignal 并标记为已取消", async () => {
     rmSync(path, { recursive: true, force: true });
   }
 });
+
+
+it("submit 返回任务 ID 后才执行任务体，允许安全引用任务 ID", async () => {
+  const path = mkdtempSync(join(tmpdir(), "gungun-task-id-order-"));
+  const store = new Store(join(path, "db"));
+  const center = new TaskCenter(store, () => {}, 1);
+  let observedId = "";
+  try {
+    const taskId = center.submit("deferred task start", null, async () => {
+      observedId = taskId;
+      return { taskId };
+    });
+    expect(observedId).toBe("");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(observedId).toBe(taskId);
+    expect(store.get<Task>("tasks", taskId).state).toBe("success");
+    expect(store.get<Task>("tasks", taskId).output).toEqual({ taskId });
+  } finally {
+    store.close();
+    rmSync(path, { recursive: true, force: true });
+  }
+});
