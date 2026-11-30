@@ -169,8 +169,28 @@ export function parseCFSTCSV(content: string): CloudflareIPCandidate[] {
   ).slice(0, CFST_MAX_CANDIDATES);
 }
 
+function stripAnsiSequences(value: string): string {
+  let result = "";
+  for (let index = 0; index < value.length; index += 1) {
+    if (value.charCodeAt(index) !== 27) {
+      result += value[index];
+      continue;
+    }
+    if (value.charCodeAt(index + 1) !== 91) {
+      if (index + 1 < value.length) index += 1;
+      continue;
+    }
+    index += 2;
+    while (index < value.length) {
+      const code = value.charCodeAt(index);
+      if (code >= 0x40 && code <= 0x7e) break;
+      index += 1;
+    }
+  }
+  return result;
+}
 export function parseCFSTProgress(line: string) {
-  const cleaned = line.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "");
+  const cleaned = stripAnsiSequences(line);
   const match = cleaned.match(/(\d+)\s*\/\s*(\d+)\s*\[/);
   if (!match) return null;
   return { completed: Number(match[1]), total: Number(match[2]) };
@@ -480,7 +500,7 @@ export class CloudflareIPOptimizer {
         "-o", csvPath,
       ];
       const output = await runCFST(binary.path, args, tempDir, signal, (chunk) => {
-        const lines = (lineBuffer + chunk.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "")).split(/[\r\n]+/);
+        const lines = (lineBuffer + stripAnsiSequences(chunk)).split(/[\r\n]+/);
         lineBuffer = lines.pop() || "";
         for (const line of lines) {
           if (line.includes("开始下载测速")) {
@@ -514,7 +534,7 @@ export class CloudflareIPOptimizer {
           }
         }
       });
-      const finalLines = (lineBuffer + "\n" + output.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "")).split(/[\r\n]+/);
+      const finalLines = (lineBuffer + "\n" + stripAnsiSequences(output)).split(/[\r\n]+/);
       for (const line of finalLines) {
         const available = line.match(/可用\s*[:：]\s*(\d+)/);
         if (available) availableCount = Number(available[1]);
