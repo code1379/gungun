@@ -35,7 +35,7 @@ import { VpsRetirement } from "./vps-retirement";
 import { LocalRuntime, type ActiveProxy } from "./local-runtime";
 import { ProxyController, MacProxyAdapter } from "./system-proxy";
 import { ensureLocalCore } from "./core-download";
-import { CloudflareIPOptimizer } from "./cloudflare-ip-optimizer";
+import { CloudflareIPOptimizer, normalizeCFSTDownloadUrl } from "./cloudflare-ip-optimizer";
 const id = z.string().min(1).max(200);
 const DEFAULT_SSH_KEY_PATH = "~/.ssh/id_ed25519_gungun";
 const NAMESPACE_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -726,8 +726,8 @@ export class API {
       case "cloudflareIPStatus":
         return this.cloudflareIPOptimizer.getStatus();
       case "saveCloudflareIPSettings": {
-        const q = z.object({ autoScanEnabled: z.boolean(), intervalDays: z.literal(3) }).parse(input);
-        return this.cloudflareIPOptimizer.saveSettings(q);
+        const q = z.object({ autoScanEnabled: z.boolean(), intervalDays: z.literal(3), downloadUrl: z.string().max(2048).default("") }).parse(input);
+        return this.cloudflareIPOptimizer.saveSettings({ ...q, downloadUrl: normalizeCFSTDownloadUrl(q.downloadUrl) });
       }
       case "scanCloudflareIPs":
         return this.startCloudflareIPScan();

@@ -306,6 +306,9 @@ export interface CloudflareIPScanParameters {
   testPort: number;
   maxLossRate: number;
   scanAllIPs: boolean;
+  downloadUrl: string;
+  downloadSource: "custom-cloudflare-cdn" | "cfst-default-public-redirect";
+  downloadPreflight: CloudflareIPDownloadPreflight | null;
 }
 export interface CloudflareIPScanProgress {
   kind: "cloudflare-ip-scan-progress";
@@ -339,5 +342,16 @@ export interface CloudflareIPScan {
   parameters: CloudflareIPScanParameters;
   durationMs: number;
 }
-export interface CloudflareIPSettings { autoScanEnabled: boolean; intervalDays: number; }
+export interface CloudflareIPDownloadPreflight {
+  httpStatus: number;
+  downloadedBytes: number;
+  durationMs: number;
+  cfRay: string;
+}
+export interface CloudflareIPSettings {
+  autoScanEnabled: boolean;
+  intervalDays: number;
+  /** Empty keeps CloudflareSpeedTest's built-in public redirect URL. */
+  downloadUrl: string;
+}
 export interface CloudflareIPStatus { settings: CloudflareIPSettings; latest: CloudflareIPScan | null; history: CloudflareIPScan[]; nextScanAt: string | null; lastAttemptAt: string | null; lastError: string | null; }

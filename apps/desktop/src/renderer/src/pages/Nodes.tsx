@@ -37,6 +37,7 @@ export default function Nodes() {
   const [optimizing, setOptimizing] = useState<ProxyNode | null>(null);
   const [addresses, setAddresses] = useState("");
   const [ipStatus, setIpStatus] = useState<CloudflareIPStatus | null>(null);
+  const [cfstDownloadUrl, setCfstDownloadUrl] = useState("");
   const [optTask, setOptTask] = useState("");
   const [optHistoryTaskId, setOptHistoryTaskId] = useState("");
   const [optSort, setOptSort] = useState<"speed" | "latency">("latency");
@@ -71,8 +72,8 @@ export default function Nodes() {
     };
   }, [menu]);
 
-  useEffect(() => { void call<CloudflareIPStatus>("cloudflareIPStatus").then(setIpStatus).catch(() => {}); }, [call]);
-  useEffect(() => { if (data?.tasks.some((task) => task.type.includes("扫描 Cloudflare IP") && ["success", "failed", "cancelled"].includes(task.state))) void call<CloudflareIPStatus>("cloudflareIPStatus").then(setIpStatus).catch(() => {}); }, [data?.tasks, call]);
+  useEffect(() => { void call<CloudflareIPStatus>("cloudflareIPStatus").then((status) => { setIpStatus(status); setCfstDownloadUrl(status.settings.downloadUrl || ""); }).catch(() => {}); }, [call]);
+  useEffect(() => { if (data?.tasks.some((task) => task.type.includes("扫描 Cloudflare IP") && ["success", "failed", "cancelled"].includes(task.state))) void call<CloudflareIPStatus>("cloudflareIPStatus").then((status) => { setIpStatus(status); setCfstDownloadUrl(status.settings.downloadUrl || ""); }).catch(() => {}); }, [data?.tasks, call]);
   if (!data) return null;
   const isChain = tagId === "chains";
   let nodes: ProxyNode[] = [];
@@ -226,10 +227,19 @@ export default function Nodes() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <label className="checkbox compact">
-              <Checkbox checked={ipStatus?.settings.autoScanEnabled ?? true} onCheckedChange={(checked) => { void run(async () => setIpStatus(await call<CloudflareIPStatus>("saveCloudflareIPSettings", { autoScanEnabled: checked, intervalDays: 3 })), "自动扫描设置已保存"); }} />
+              <Checkbox checked={ipStatus?.settings.autoScanEnabled ?? true} onCheckedChange={(checked) => { void run(async () => setIpStatus(await call<CloudflareIPStatus>("saveCloudflareIPSettings", { autoScanEnabled: checked, intervalDays: 3, downloadUrl: cfstDownloadUrl })), "自动扫描设置已保存"); }} />
               每 3 天自动扫描
             </label>
             <Button disabled={pendingAction !== null || data.tasks.some((task) => task.type.includes("扫描 Cloudflare IP") && ["queued", "running", "cancelling"].includes(task.state))} loading={data.tasks.some((task) => task.type.includes("扫描 Cloudflare IP") && ["queued", "running", "cancelling"].includes(task.state))} onClick={() => runAction("cloudflare-ip-scan", async () => { await call("scanCloudflareIPs"); setIpStatus(await call<CloudflareIPStatus>("cloudflareIPStatus")); }, "Cloudflare IP 扫描任务已加入任务中心")}>立即扫描</Button>
+          </div>
+        </div>
+        <div className="mt-3 grid gap-2">
+          <Field label="下载测速地址（可选）" hint="建议填写由 Cloudflare 代理的固定静态文件 HTTPS URL，支持 Range 请求；留空则使用 CFST 默认公共跳转测速源。">
+            <Input value={cfstDownloadUrl} onChange={setCfstDownloadUrl} placeholder="https://speed.example.com/100mb.bin" />
+          </Field>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="outline" disabled={pendingAction !== null || cfstDownloadUrl === (ipStatus?.settings.downloadUrl || "")} loading={pendingAction === "save-cfst-url"} onClick={() => runAction("save-cfst-url", async () => { const status = await call<CloudflareIPStatus>("saveCloudflareIPSettings", { autoScanEnabled: ipStatus?.settings.autoScanEnabled ?? true, intervalDays: 3, downloadUrl: cfstDownloadUrl }); setIpStatus(status); setCfstDownloadUrl(status.settings.downloadUrl || ""); }, "测速地址设置已保存")}>保存测速地址</Button>
+            <span className="text-xs text-muted-foreground">{cfstDownloadUrl.trim() ? "扫描前会检查 HTTPS、HTTP 206、Range 和 CF-Ray" : "当前使用 CFST 默认测速源（公共重定向）"}</span>
           </div>
         </div>
       </section>

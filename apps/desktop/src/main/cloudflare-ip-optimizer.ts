@@ -20,6 +20,7 @@ const OFFICIAL_IPV4_URL = "https://www.cloudflare.com/ips-v4";
 const CFST_IP_LIST_URL = "https://raw.githubusercontent.com/XIU2/CloudflareSpeedTest/master/ip.txt";
 const CFST_RELEASE_API = "https://api.github.com/repos/XIU2/CloudflareSpeedTest/releases/latest";
 const CFST_MAX_CANDIDATES = 30;
+const CFST_DEFAULT_DOWNLOAD_URL = "https://cf.xiu2.xyz/url";
 const HISTORY_LIMIT = 10;
 const RETRY_AFTER_FAILURE_MS = 6 * 60 * 60 * 1000;
 
@@ -56,6 +57,7 @@ type CidrRange = { start: number; end: number };
 const defaultSettings: CloudflareIPSettings = {
   autoScanEnabled: true,
   intervalDays: 3,
+  downloadUrl: "",
 };
 
 function defaultStatus(): CloudflareIPStatus {
@@ -175,6 +177,97 @@ export function parseCFSTCSV(content: string): CloudflareIPCandidate[] {
     a.latencyMs - b.latencyMs ||
     a.lossRate - b.lossRate,
   ).slice(0, CFST_MAX_CANDIDATES);
+}
+
+
+export function normalizeCFSTDownloadUrl(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    throw new Error("自定义测速地址不是有效 URL");
+  }
+  if (url.protocol !== "https:") throw new Error("自定义测速地址必须使用 HTTPS");
+  if (url.username || url.password) throw new Error("测速地址不能包含用户名或密码");
+  if (url.hostname === "localhost" || isIP(url.hostname)) throw new Error("测速地址必须使用公开域名");
+  if (url.hash) throw new Error("测速地址不能包含 URL fragment");
+  return url.toString();
+}
+
+function redactCFSTDownloadUrl(value: string): string {
+  try {
+    const url = new URL(value);
+    for (const key of [...url.searchParams.keys()]) {
+      if (/(token|key|secret|auth|signature|sig|credential|password)/i.test(key)) url.searchParams.set(key, "[redacted]");
+    }
+    return url.toString();
+  } catch {
+    return "[invalid URL]";
+  }
+}
+
+async function preflightCFSTDownloadUrl(
+  url: string,
+  signal: AbortSignal,
+): Promise<{
+  httpStatus: number;
+  downloadedBytes: number;
+  durationMs: number;
+  cfRay: string;
+}> {
+  const started = Date.now();
+  const timeout = AbortSignal.timeout(15000);
+  const requestSignal = AbortSignal.any([signal, timeout]);
+  const response = await fetchRemote(url, {
+    method: "GET",
+    redirect: "manual",
+    signal: requestSignal,
+    headers: {
+      "user-agent": "Gungun Cloudflare IP optimizer",
+      range: "bytes=0-262143",
+      "accept-encoding": "identity",
+      "cache-control": "no-cache",
+    },
+  });
+  if (response.status !== 206) {
+    await response.body?.cancel().catch(() => {});
+    if ([301, 302, 303, 307, 308].includes(response.status))
+      throw new Error("测速地址发生 HTTP 重定向；请填写最终静态文件 URL，不要使用跳转地址");
+    throw new Error("测速地址预检需要 HTTP 206 Partial Content，实际返回 HTTP " + response.status);
+  }
+  const cfRay = response.headers.get("cf-ray") || "";
+  if (!cfRay) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error("测速地址未返回 CF-Ray，无法确认文件由 Cloudflare CDN 代理");
+  }
+  const contentRange = response.headers.get("content-range") || "";
+  if (!/^bytes\s+0-\d+\/\d+$/i.test(contentRange)) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error("测速地址未正确支持 Range 请求（缺少有效 Content-Range）");
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("测速地址响应没有正文");
+  let downloadedBytes = 0;
+  try {
+    while (downloadedBytes < 64 * 1024) {
+      const item = await reader.read();
+      if (item.done) break;
+      downloadedBytes += item.value.byteLength;
+      if (downloadedBytes > 64 * 1024) break;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  if (downloadedBytes < 16 * 1024)
+    throw new Error("测速文件预检下载量不足（至少需要 16 KB）");
+  return {
+    httpStatus: response.status,
+    downloadedBytes,
+    durationMs: Date.now() - started,
+    cfRay,
+  };
 }
 
 function stripAnsiSequences(value: string): string {
@@ -405,8 +498,10 @@ export class CloudflareIPOptimizer {
     const next: CloudflareIPStatus = {
       ...current,
       settings: {
+        ...current.settings,
         autoScanEnabled: settings.autoScanEnabled,
         intervalDays: settings.intervalDays,
+        downloadUrl: normalizeCFSTDownloadUrl(settings.downloadUrl),
       },
     };
     if (!settings.autoScanEnabled) {
@@ -497,6 +592,13 @@ export class CloudflareIPOptimizer {
   ): Promise<CloudflareIPScan> {
     if (signal.aborted) throw abortError();
     const started = Date.now();
+    const configuredDownloadUrl = normalizeCFSTDownloadUrl(this.getStatus().settings.downloadUrl);
+    const effectiveDownloadUrl = configuredDownloadUrl || CFST_DEFAULT_DOWNLOAD_URL;
+    let downloadPreflight: Awaited<ReturnType<typeof preflightCFSTDownloadUrl>> | null = null;
+    if (configuredDownloadUrl) {
+      onProgress({ kind: "cloudflare-ip-scan-progress", progress: 1, stage: "prepare", message: "正在预检自定义 Cloudflare CDN 测速文件" });
+      downloadPreflight = await preflightCFSTDownloadUrl(configuredDownloadUrl, signal);
+    }
     onProgress({ kind: "cloudflare-ip-scan-progress", progress: 2, stage: "sources", message: "正在获取 Cloudflare 官方网段和 CloudflareSpeedTest 网段" });
     const [officialText, cfstText] = await Promise.all([
       fetchText(OFFICIAL_IPV4_URL, signal),
@@ -530,6 +632,7 @@ export class CloudflareIPOptimizer {
         "-dn", String(CFST_MAX_CANDIDATES),
         "-dt", "10",
         "-tp", "443",
+        ...(configuredDownloadUrl ? ["-url", configuredDownloadUrl] : []),
         "-tlr", "0.25",
         "-p", String(CFST_MAX_CANDIDATES),
         "-f", cidrPath,
@@ -596,7 +699,7 @@ export class CloudflareIPOptimizer {
         availableCount,
         candidateCount: candidates.length,
         candidates,
-        parameters: { latencyThreads: 200, latencyTimes: 4, downloadCandidates: CFST_MAX_CANDIDATES, downloadDurationSeconds: 10, testPort: 443, maxLossRate: 0.25, scanAllIPs: false },
+        parameters: { latencyThreads: 200, latencyTimes: 4, downloadCandidates: CFST_MAX_CANDIDATES, downloadDurationSeconds: 10, testPort: 443, maxLossRate: 0.25, scanAllIPs: false, downloadUrl: redactCFSTDownloadUrl(effectiveDownloadUrl), downloadSource: configuredDownloadUrl ? "custom-cloudflare-cdn" : "cfst-default-public-redirect", downloadPreflight },
         durationMs: Date.now() - started,
       };
       this.saveScan(scan);

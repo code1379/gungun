@@ -4,6 +4,7 @@ import {
   parseCFSTCSV,
   parseCFSTProgress,
   parseIPv4CIDRs,
+  normalizeCFSTDownloadUrl,
 } from "../apps/desktop/src/main/cloudflare-ip-optimizer";
 
 describe("Cloudflare IP optimizer", () => {
@@ -43,5 +44,23 @@ describe("Cloudflare IP optimizer", () => {
       total: 5955,
     });
     expect(parseCFSTProgress("开始下载测速")).toBeNull();
+  });
+});
+
+
+describe("CFST download URL validation", () => {
+  it("allows an empty value to keep the upstream default", () => {
+    expect(normalizeCFSTDownloadUrl("  ")).toBe("");
+  });
+
+  it("normalizes a public HTTPS static-file URL", () => {
+    expect(normalizeCFSTDownloadUrl("https://speed.example.com/100mb.bin")).toBe("https://speed.example.com/100mb.bin");
+  });
+
+  it("rejects HTTP, embedded credentials, localhost and IP literals", () => {
+    expect(() => normalizeCFSTDownloadUrl("http://speed.example.com/file.bin")).toThrow("HTTPS");
+    expect(() => normalizeCFSTDownloadUrl("https://user:pass@speed.example.com/file.bin")).toThrow("用户名或密码");
+    expect(() => normalizeCFSTDownloadUrl("https://localhost/file.bin")).toThrow("公开域名");
+    expect(() => normalizeCFSTDownloadUrl("https://1.1.1.1/file.bin")).toThrow("公开域名");
   });
 });
