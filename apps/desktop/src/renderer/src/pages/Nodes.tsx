@@ -1254,7 +1254,7 @@ export default function Nodes() {
                     {sortedOptResults.map((result, index) => {
                       const status = candidateStatus(result);
                       const isBest = status === "success" && result.address === bestOptResult?.address;
-                      const canApply = status !== "failed" && result.latencyMs !== null;
+                      const canApply = status !== "failed" && result.latencyMs !== null && (result.httpStatus == null || result.httpStatus === 200);
                       return <div key={result.address} className="grid grid-cols-[36px_minmax(110px,1fr)_55px_55px_65px_55px_72px] items-center gap-2 border-b px-3 py-2.5 text-sm last:border-b-0">
                         <span className="font-medium tabular-nums text-muted-foreground">{optSort === "latency" && index < 3 && status === "success" ? ["🥇", "🥈", "🥉"][index] : "#" + (index + 1)}</span>
                         <div className="min-w-0">
