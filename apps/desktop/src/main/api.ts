@@ -764,55 +764,47 @@ export class API {
         return candidates;
       }
       case "optimize": {
-        const q = z
-          .object({
-            nodeId: id,
-            addresses: z.array(hostSchema).min(1).max(100),
-            sourceId: id.default("local"),
-          })
-          .parse(input);
+        const q = z.object({
+          nodeId: id,
+          addresses: z.array(hostSchema).min(1).max(100),
+          sourceId: id.default("local"),
+        }).parse(input);
         const node = s.get<ProxyNode>("nodes", q.nodeId);
-        if (node.access === "direct")
-          throw new Error("优选 IP 仅用于 CDN 或 Argo 节点");
-        const source =
-          q.sourceId === "local" ? null : s.get<VPS>("vps", q.sourceId);
+        if (node.access === "direct") throw new Error("优选 IP 仅用于 CDN 或 Argo 节点");
+        const source = q.sourceId === "local" ? null : s.get<VPS>("vps", q.sourceId);
         if (source?.id === node.vpsId) throw new Error("VPS 不能测试自身节点");
+        const reportBase = {
+          kind: "proxy-ip-optimization" as const,
+          nodeId: node.id,
+          nodeName: node.name,
+          originalAddress: node.address,
+          sourceId: q.sourceId,
+          sourceName: source?.name || "Mac 本机",
+          addresses: [...q.addresses],
+          testedAt: new Date().toISOString(),
+        };
         let taskId = "";
-        taskId = this.tasks.submit("真实代理优选 IP", null, (step) =>
-          step(`测试 ${q.addresses.length} 个候选地址`, async () => {
-            const results: {
-              address: string;
-              latencyMs: number | null;
-              speedMBps: number | null;
-              error: string | null;
-            }[] = [];
-            await pooled(
-              q.addresses,
-              s.settings().concurrency,
-              async (address) => {
-                try {
-                  const r = await this.testGate.run(() =>
-                    this.benchmark.measure(
-                      [{ ...node, address }],
-                      undefined,
-                      source,
-                      s.settings(),
-                      true,
-                    ),
-                  );
-                  results.push({ address, ...r });
-                } catch (e) {
-                  results.push({
-                    address,
-                    latencyMs: null,
-                    speedMBps: null,
-                    error: String(e),
-                  });
-                }
-                this.tasks.report(taskId, results.length, q.addresses.length, results);
-              },
-            );
+        taskId = this.tasks.submit(
+          "真实代理优选 IP",
+          null,
+          (step) => step(\`测试 \${q.addresses.length} 个候选地址\`, async () => {
+            const results: { address: string; latencyMs: number | null; speedMBps: number | null; error: string | null }[] = [];
+            await pooled(q.addresses, s.settings().concurrency, async (address) => {
+              try {
+                const result = await this.testGate.run(() =>
+                  this.benchmark.measure([{ ...node, address }], undefined, source, s.settings(), true),
+                );
+                results.push({ address, ...result });
+              } catch (error) {
+                results.push({ address, latencyMs: null, speedMBps: null, error: String(error) });
+              }
+              this.tasks.report(taskId, results.length, q.addresses.length, { ...reportBase, results: [...results] });
+            });
+            return { ...reportBase, completedAt: new Date().toISOString(), results: [...results] };
           }),
+          \`节点：\${node.name} · 测试来源：\${source?.name || "Mac 本机"}\`,
+          undefined,
+          node.name,
         );
         return taskId;
       }
