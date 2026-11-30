@@ -8,6 +8,13 @@ Gungun packages the following upstream binary for proxy connection testing and c
   - Corresponding source: https://github.com/SagerNet/sing-box/archive/refs/tags/v1.14.4.tar.gz
   - Gungun does not modify this upstream binary. Download integrity is checked against the upstream release asset SHA256 digest.
 
+Gungun downloads the unmodified upstream CloudflareSpeedTest macOS arm64 release at runtime:
+- Project: https://github.com/XIU2/CloudflareSpeedTest
+- License: GNU General Public License v3.0
+- License text: https://github.com/XIU2/CloudflareSpeedTest/blob/master/LICENSE
+- Source: https://github.com/XIU2/CloudflareSpeedTest
+- The upstream release archive SHA256 digest is verified against GitHub Release metadata before extraction. The binary is stored in the user's application data directory.
+
 Electron and JavaScript dependency notices are retained in their packaged distributions.
 
 fq can download official sing-box, Caddy and cloudflared releases on the user's VPS. Their source repositories and license notices are available at https://github.com/SagerNet/sing-box, https://github.com/caddyserver/caddy and https://github.com/cloudflare/cloudflared.

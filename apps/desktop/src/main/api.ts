@@ -35,6 +35,7 @@ import { VpsRetirement } from "./vps-retirement";
 import { LocalRuntime, type ActiveProxy } from "./local-runtime";
 import { ProxyController, MacProxyAdapter } from "./system-proxy";
 import { ensureLocalCore } from "./core-download";
+import { CloudflareIPOptimizer } from "./cloudflare-ip-optimizer";
 const id = z.string().min(1).max(200);
 const DEFAULT_SSH_KEY_PATH = "~/.ssh/id_ed25519_gungun";
 const NAMESPACE_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -55,6 +56,7 @@ export class API {
   readonly benchmark: Benchmark;
   readonly cloudflare: CloudflareResources;
   readonly retirement: VpsRetirement;
+  readonly cloudflareIPOptimizer: CloudflareIPOptimizer;
   readonly proxy: ProxyController;
   private localCore: () => Promise<string>;
   constructor(
@@ -66,6 +68,7 @@ export class API {
     helperBinary?: string,
   ) {
     this.cloudflare = new CloudflareResources(store);
+    this.cloudflareIPOptimizer = new CloudflareIPOptimizer(dataDir, store);
     this.localCore = () => ensureLocalCore(resources, dataDir, true);
     this.proxy = new ProxyController(new LocalRuntime(
       () => ensureLocalCore(resources, dataDir), join(dataDir, "local-runtime"), notify,
@@ -133,6 +136,28 @@ export class API {
         throw error;
       },
     );
+  }
+  private cloudflareIPScanId: string | null = null;
+  startCloudflareIPScan(label = "手动扫描 Cloudflare IP") {
+    if (this.cloudflareIPScanId) {
+      const existing = this.store.all<Task>("tasks").find((task) => task.id === this.cloudflareIPScanId);
+      if (existing && ["queued", "running", "cancelling"].includes(existing.state)) return existing.id;
+    }
+    let taskId = "";
+    taskId = this.tasks.submit(label, null, async (_step, signal) => {
+      this.cloudflareIPOptimizer.markAttempt();
+      try {
+        return await this.cloudflareIPOptimizer.scan(signal, (progress) => this.tasks.report(taskId, progress.progress, 100, progress));
+      } catch (error) {
+        if (!(error instanceof Error && error.name === "AbortError")) this.cloudflareIPOptimizer.markFailure(String(error));
+        throw error;
+      } finally { this.cloudflareIPScanId = null; }
+    });
+    this.cloudflareIPScanId = taskId;
+    return taskId;
+  }
+  startCloudflareIPScheduler() {
+    this.cloudflareIPOptimizer.startScheduler(() => { void this.startCloudflareIPScan("自动更新 Cloudflare IP 候选池"); });
   }
   private async execute(operation: string, input: unknown): Promise<unknown> {
     const s = this.store;
@@ -698,6 +723,14 @@ export class API {
         );
         return taskId;
       }
+      case "cloudflareIPStatus":
+        return this.cloudflareIPOptimizer.getStatus();
+      case "saveCloudflareIPSettings": {
+        const q = z.object({ autoScanEnabled: z.boolean(), intervalDays: z.literal(3) }).parse(input);
+        return this.cloudflareIPOptimizer.saveSettings(q);
+      }
+      case "scanCloudflareIPs":
+        return this.startCloudflareIPScan();
       case "candidateIPs": {
         const r = await fetch("https://www.cloudflare.com/ips-v4", {
           signal: AbortSignal.timeout(15000),

@@ -99,6 +99,7 @@ if (!app.requestSingleInstanceLock()) {
       : join(app.getAppPath(), "../../resources/bin");
     api = new API(store, notify, resources, data, openWindow, app.isPackaged && process.platform === "darwin" ? join(dirname(app.getPath("exe")), "gungun-proxy-helper") : undefined);
     void api.proxy.initialize();
+    api.startCloudflareIPScheduler();
     ipcMain.handle("invoke", async (event, op: unknown, input: unknown) => {
       trusted(event);
       const operation = z.string().max(64).parse(op);

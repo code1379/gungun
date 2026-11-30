@@ -2,7 +2,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs"
 import { useEffect, useState } from "react";
 import { randomUUID } from "../utils";
 import { Plus, MoreHorizontal, ArrowUp, ArrowDown, Download, Upload, RefreshCw, Gauge, Activity, Workflow, Search, Pencil, Trash2, Layers, Tag as TagIcon, Rss, Server } from "lucide-react";
-import { nodeSchema, resolveTag, type Chain, type ProxyNode, type Tag, type TestResult } from "@gungun/domain";
+import { nodeSchema, resolveTag, type Chain, type ProxyNode, type Tag, type TestResult, type CloudflareIPStatus } from "@gungun/domain";
 import { useApp } from "../api";
 import { Badge, Button, Confirm, Empty, Field, Modal, PageHeader, protocolLabels, Checkbox, Select, Input, Table, TableHeader, TableRow, TableHead, TableBody, TableCell, Textarea } from "../components/ui";
 type Candidate = {
@@ -30,6 +30,7 @@ export default function Nodes() {
   const [details, setDetails] = useState<string | null>(null);
   const [optimizing, setOptimizing] = useState<ProxyNode | null>(null);
   const [addresses, setAddresses] = useState("");
+  const [ipStatus, setIpStatus] = useState<CloudflareIPStatus | null>(null);
   const [optTask, setOptTask] = useState("");
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const runAction = (id: string, action: () => Promise<unknown>, success = "") => {
@@ -61,6 +62,8 @@ export default function Nodes() {
     };
   }, [menu]);
 
+  useEffect(() => { void call<CloudflareIPStatus>("cloudflareIPStatus").then(setIpStatus).catch(() => {}); }, [call]);
+  useEffect(() => { if (data?.tasks.some((task) => task.type.includes("扫描 Cloudflare IP") && ["success", "failed", "cancelled"].includes(task.state))) void call<CloudflareIPStatus>("cloudflareIPStatus").then(setIpStatus).catch(() => {}); }, [data?.tasks, call]);
   if (!data) return null;
   const isChain = tagId === "chains";
   let nodes: ProxyNode[] = [];
@@ -174,6 +177,23 @@ export default function Nodes() {
           </>
         }
       />
+      <section className="section settings-section">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2>Cloudflare IP 候选池</h2>
+            <p className="muted">{ipStatus?.latest ? `最近扫描 ${new Date(ipStatus.latest.scannedAt).toLocaleString()} · ${ipStatus.latest.scannedCount} 个 IP 完成延迟扫描 · 保存 ${ipStatus.latest.candidateCount} 个候选` : "尚无扫描结果。首次扫描会下载 CloudflareSpeedTest 并扫描数千个候选 IP。"}</p>
+            {ipStatus?.lastError && <p className="error-text">上次扫描失败：{ipStatus.lastError}</p>}
+            {ipStatus?.nextScanAt && <p className="muted">下次自动扫描：{new Date(ipStatus.nextScanAt).toLocaleString()}</p>}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="checkbox compact">
+              <Checkbox checked={ipStatus?.settings.autoScanEnabled ?? true} onCheckedChange={(checked) => { void run(async () => setIpStatus(await call<CloudflareIPStatus>("saveCloudflareIPSettings", { autoScanEnabled: checked, intervalDays: 3 })), "自动扫描设置已保存"); }} />
+              每 3 天自动扫描
+            </label>
+            <Button disabled={pendingAction !== null || data.tasks.some((task) => task.type.includes("扫描 Cloudflare IP") && ["queued", "running", "cancelling"].includes(task.state))} loading={data.tasks.some((task) => task.type.includes("扫描 Cloudflare IP") && ["queued", "running", "cancelling"].includes(task.state))} onClick={() => runAction("cloudflare-ip-scan", async () => { await call("scanCloudflareIPs"); setIpStatus(await call<CloudflareIPStatus>("cloudflareIPStatus")); }, "Cloudflare IP 扫描任务已加入任务中心")}>立即扫描</Button>
+          </div>
+        </div>
+      </section>
       <Tabs
         value={tagId}
         onValueChange={(value) => {
@@ -552,6 +572,7 @@ export default function Nodes() {
                     setOptimizing(menuSubject);
                     setOptTask("");
                     setMenu(null);
+                    void call<CloudflareIPStatus>("cloudflareIPStatus").then((status) => { setIpStatus(status); setAddresses(status.latest?.candidates.map((item) => item.address).join("\n") || ""); }).catch(() => setAddresses(""));
                   }}
                 >
                   优选 IP
@@ -1130,11 +1151,11 @@ export default function Nodes() {
         open={!!optimizing}
         onClose={() => setOptimizing(null)}
         title="优选 IP"
-        description="仅临时替换 Address，保留 Host、SNI 和协议参数。应用后只修改本机节点。"
+        description="使用已保存的 Cloudflare 候选 IP，仅测试当前节点。保留 Host、SNI 和协议参数；应用后只修改本机节点。"
         wide
         footer={
           <>
-            <Button loading={pendingAction === "candidate-ips"} disabled={pendingAction !== null} onClick={() => runAction("candidate-ips", async () => setAddresses((await call<string[]>("candidateIPs")).join("\n")))}>获取 Cloudflare 候选 IP</Button>
+            <Button loading={pendingAction === "candidate-ips"} disabled={pendingAction !== null || !ipStatus?.latest} onClick={() => runAction("candidate-ips", async () => { const status = await call<CloudflareIPStatus>("cloudflareIPStatus"); setIpStatus(status); setAddresses(status.latest?.candidates.map((item) => item.address).join("\n") || ""); })}>载入已保存候选 IP</Button>
             <Button
               variant="default"
               loading={!!optTask && data.tasks.some((task) => task.id === optTask && ["queued", "running", "cancelling"].includes(task.state))}
