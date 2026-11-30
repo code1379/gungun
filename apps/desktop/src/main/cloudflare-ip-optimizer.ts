@@ -20,7 +20,7 @@ const OFFICIAL_IPV4_URL = "https://www.cloudflare.com/ips-v4";
 const CFST_IP_LIST_URL = "https://raw.githubusercontent.com/XIU2/CloudflareSpeedTest/master/ip.txt";
 const CFST_RELEASE_API = "https://api.github.com/repos/XIU2/CloudflareSpeedTest/releases/latest";
 const CFST_MAX_CANDIDATES = 30;
-const CFST_DEFAULT_DOWNLOAD_URL = "https://cf.xiu2.xyz/url";
+export const CFST_DEFAULT_DOWNLOAD_URL = "https://speed.cloudflare.com/__down?bytes=99999999";
 const HISTORY_LIMIT = 10;
 const RETRY_AFTER_FAILURE_MS = 6 * 60 * 60 * 1000;
 
@@ -208,11 +208,29 @@ function redactCFSTDownloadUrl(value: string): string {
   }
 }
 
+export function validateCFSTContentLength(value: string | null, custom: boolean): number {
+  const size = value === null ? NaN : Number(value);
+  if (!Number.isSafeInteger(size) || size <= 0)
+    throw new Error("测速文件没有提供有效 Content-Length；请使用可直接下载的固定大小文件");
+  const maxSize = 512 * 1024 * 1024;
+  if (size > maxSize)
+    throw new Error("测速文件超过 512 MiB，可能无法由 Cloudflare Edge 缓存");
+  const minSize = custom ? 200 * 1024 * 1024 : 90_000_000;
+  if (size < minSize) {
+    throw new Error(custom
+      ? "自定义测速文件建议至少 200 MiB；请使用 200–512 MiB 的 Cloudflare CDN 静态文件"
+      : "Cloudflare 官方测速接口返回的文件小于预期（至少 90 MB）");
+  }
+  return size;
+}
+
 async function preflightCFSTDownloadUrl(
   url: string,
   signal: AbortSignal,
+  custom: boolean,
 ): Promise<{
   httpStatus: number;
+  fileSizeBytes: number;
   downloadedBytes: number;
   durationMs: number;
   cfRay: string;
@@ -226,27 +244,24 @@ async function preflightCFSTDownloadUrl(
     signal: requestSignal,
     headers: {
       "user-agent": "Gungun Cloudflare IP optimizer",
-      range: "bytes=0-262143",
       "accept-encoding": "identity",
       "cache-control": "no-cache",
     },
   });
-  if (response.status !== 206) {
+  if (response.status !== 200) {
     await response.body?.cancel().catch(() => {});
     if ([301, 302, 303, 307, 308].includes(response.status))
-      throw new Error("测速地址发生 HTTP 重定向；请填写最终静态文件 URL，不要使用跳转地址");
-    throw new Error("测速地址预检需要 HTTP 206 Partial Content，实际返回 HTTP " + response.status);
+      throw new Error("测速地址发生 HTTP 重定向；请填写最终可直接下载的 URL");
+    if (response.status === 429)
+      throw new Error("测速源返回 HTTP 429（请求过多），本轮扫描已在开始前停止");
+    throw new Error("测速地址预检需要 HTTP 200，实际返回 HTTP " + response.status);
   }
   const cfRay = response.headers.get("cf-ray") || "";
   if (!cfRay) {
     await response.body?.cancel().catch(() => {});
-    throw new Error("测速地址未返回 CF-Ray，无法确认文件由 Cloudflare CDN 代理");
+    throw new Error("测速地址未返回 CF-Ray，无法确认文件由 Cloudflare CDN 提供");
   }
-  const contentRange = response.headers.get("content-range") || "";
-  if (!/^bytes\s+0-\d+\/\d+$/i.test(contentRange)) {
-    await response.body?.cancel().catch(() => {});
-    throw new Error("测速地址未正确支持 Range 请求（缺少有效 Content-Range）");
-  }
+  const fileSizeBytes = validateCFSTContentLength(response.headers.get("content-length"), custom);
   const reader = response.body?.getReader();
   if (!reader) throw new Error("测速地址响应没有正文");
   let downloadedBytes = 0;
@@ -264,6 +279,7 @@ async function preflightCFSTDownloadUrl(
     throw new Error("测速文件预检下载量不足（至少需要 16 KB）");
   return {
     httpStatus: response.status,
+    fileSizeBytes,
     downloadedBytes,
     durationMs: Date.now() - started,
     cfRay,
@@ -593,12 +609,16 @@ export class CloudflareIPOptimizer {
     if (signal.aborted) throw abortError();
     const started = Date.now();
     const configuredDownloadUrl = normalizeCFSTDownloadUrl(this.getStatus().settings.downloadUrl);
+    const isCustomDownloadUrl = configuredDownloadUrl.length > 0;
     const effectiveDownloadUrl = configuredDownloadUrl || CFST_DEFAULT_DOWNLOAD_URL;
-    let downloadPreflight: Awaited<ReturnType<typeof preflightCFSTDownloadUrl>> | null = null;
-    if (configuredDownloadUrl) {
-      onProgress({ kind: "cloudflare-ip-scan-progress", progress: 1, stage: "prepare", message: "正在预检自定义 Cloudflare CDN 测速文件" });
-      downloadPreflight = await preflightCFSTDownloadUrl(configuredDownloadUrl, signal);
-    }
+    onProgress({
+      kind: "cloudflare-ip-scan-progress",
+      progress: 1,
+      stage: "prepare",
+      message: isCustomDownloadUrl ? "正在预检自定义 Cloudflare CDN 测速文件" : "正在预检 Cloudflare 官方 Speed Test 下载接口",
+    });
+    const downloadPreflight = await preflightCFSTDownloadUrl(effectiveDownloadUrl, signal, isCustomDownloadUrl);
+    const downloadDurationSeconds = downloadPreflight.fileSizeBytes < 200 * 1024 * 1024 ? 5 : 10;
     onProgress({ kind: "cloudflare-ip-scan-progress", progress: 2, stage: "sources", message: "正在获取 Cloudflare 官方网段和 CloudflareSpeedTest 网段" });
     const [officialText, cfstText] = await Promise.all([
       fetchText(OFFICIAL_IPV4_URL, signal),
@@ -630,9 +650,9 @@ export class CloudflareIPOptimizer {
         "-n", "200",
         "-t", "4",
         "-dn", String(CFST_MAX_CANDIDATES),
-        "-dt", "10",
+        "-dt", String(downloadDurationSeconds),
         "-tp", "443",
-        ...(configuredDownloadUrl ? ["-url", configuredDownloadUrl] : []),
+        "-url", effectiveDownloadUrl,
         "-tlr", "0.25",
         "-p", String(CFST_MAX_CANDIDATES),
         "-f", cidrPath,
@@ -699,7 +719,7 @@ export class CloudflareIPOptimizer {
         availableCount,
         candidateCount: candidates.length,
         candidates,
-        parameters: { latencyThreads: 200, latencyTimes: 4, downloadCandidates: CFST_MAX_CANDIDATES, downloadDurationSeconds: 10, testPort: 443, maxLossRate: 0.25, scanAllIPs: false, downloadUrl: redactCFSTDownloadUrl(effectiveDownloadUrl), downloadSource: configuredDownloadUrl ? "custom-cloudflare-cdn" : "cfst-default-public-redirect", downloadPreflight },
+        parameters: { latencyThreads: 200, latencyTimes: 4, downloadCandidates: CFST_MAX_CANDIDATES, downloadDurationSeconds, testPort: 443, maxLossRate: 0.25, scanAllIPs: false, downloadUrl: redactCFSTDownloadUrl(effectiveDownloadUrl), downloadSource: isCustomDownloadUrl ? "custom-cloudflare-cdn" : "cloudflare-official-speed", downloadPreflight },
         durationMs: Date.now() - started,
       };
       this.saveScan(scan);

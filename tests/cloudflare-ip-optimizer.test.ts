@@ -4,6 +4,7 @@ import {
   parseCFSTCSV,
   parseCFSTProgress,
   parseIPv4CIDRs,
+  validateCFSTContentLength,
   normalizeCFSTDownloadUrl,
 } from "../apps/desktop/src/main/cloudflare-ip-optimizer";
 
@@ -62,5 +63,23 @@ describe("CFST download URL validation", () => {
     expect(() => normalizeCFSTDownloadUrl("https://user:pass@speed.example.com/file.bin")).toThrow("用户名或密码");
     expect(() => normalizeCFSTDownloadUrl("https://localhost/file.bin")).toThrow("公开域名");
     expect(() => normalizeCFSTDownloadUrl("https://1.1.1.1/file.bin")).toThrow("公开域名");
+  });
+});
+
+
+describe("CFST download file size validation", () => {
+  it("accepts the built-in Cloudflare Speed Test file size", () => {
+    expect(validateCFSTContentLength("99999999", false)).toBe(99999999);
+  });
+
+  it("requires custom Cloudflare CDN files to be 200-512 MiB", () => {
+    expect(validateCFSTContentLength(String(200 * 1024 * 1024), true)).toBe(200 * 1024 * 1024);
+    expect(() => validateCFSTContentLength(String(100 * 1024 * 1024), true)).toThrow("至少 200 MiB");
+    expect(() => validateCFSTContentLength(String(513 * 1024 * 1024), true)).toThrow("超过 512 MiB");
+  });
+
+  it("rejects missing or invalid Content-Length", () => {
+    expect(() => validateCFSTContentLength(null, false)).toThrow("Content-Length");
+    expect(() => validateCFSTContentLength("chunked", false)).toThrow("Content-Length");
   });
 });

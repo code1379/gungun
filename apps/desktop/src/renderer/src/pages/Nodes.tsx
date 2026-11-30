@@ -234,12 +234,12 @@ export default function Nodes() {
           </div>
         </div>
         <div className="mt-3 grid gap-2">
-          <Field label="下载测速地址（可选）" hint="建议填写由 Cloudflare 代理的固定静态文件 HTTPS URL，支持 Range 请求；留空则使用 CFST 默认公共跳转测速源。">
+          <Field label="高级：自定义下载测速地址（可选）" hint="默认使用 Cloudflare 官方 Speed Test（约 95 MB，测速 5 秒）。自定义地址必须是 Cloudflare CDN 直链，文件建议 200–512 MiB；扫描前会检查文件大小和 CF-Ray。">
             <Input value={cfstDownloadUrl} onChange={(event) => setCfstDownloadUrl(event.target.value)} placeholder="https://speed.example.com/100mb.bin" />
           </Field>
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" disabled={pendingAction !== null || cfstDownloadUrl === (ipStatus?.settings.downloadUrl || "")} loading={pendingAction === "save-cfst-url"} onClick={() => runAction("save-cfst-url", async () => { const status = await call<CloudflareIPStatus>("saveCloudflareIPSettings", { autoScanEnabled: ipStatus?.settings.autoScanEnabled ?? true, intervalDays: 3, downloadUrl: cfstDownloadUrl }); setIpStatus(status); setCfstDownloadUrl(status.settings.downloadUrl || ""); }, "测速地址设置已保存")}>保存测速地址</Button>
-            <span className="text-xs text-muted-foreground">{cfstDownloadUrl.trim() ? "扫描前会检查 HTTPS、HTTP 206、Range 和 CF-Ray" : "当前使用 CFST 默认测速源（公共重定向）"}</span>
+            <span className="text-xs text-muted-foreground">{cfstDownloadUrl.trim() ? "扫描前会检查 HTTPS、HTTP 200、Content-Length、文件大小和 CF-Ray" : "当前使用 Cloudflare 官方 Speed Test 直连接口（约 95 MB，5 秒测速）"}</span>
           </div>
         </div>
       </section>
