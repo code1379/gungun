@@ -235,7 +235,7 @@ export default function Nodes() {
         </div>
         <div className="mt-3 grid gap-2">
           <Field label="下载测速地址（可选）" hint="建议填写由 Cloudflare 代理的固定静态文件 HTTPS URL，支持 Range 请求；留空则使用 CFST 默认公共跳转测速源。">
-            <Input value={cfstDownloadUrl} onChange={setCfstDownloadUrl} placeholder="https://speed.example.com/100mb.bin" />
+            <Input value={cfstDownloadUrl} onChange={(event) => setCfstDownloadUrl(event.target.value)} placeholder="https://speed.example.com/100mb.bin" />
           </Field>
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" disabled={pendingAction !== null || cfstDownloadUrl === (ipStatus?.settings.downloadUrl || "")} loading={pendingAction === "save-cfst-url"} onClick={() => runAction("save-cfst-url", async () => { const status = await call<CloudflareIPStatus>("saveCloudflareIPSettings", { autoScanEnabled: ipStatus?.settings.autoScanEnabled ?? true, intervalDays: 3, downloadUrl: cfstDownloadUrl }); setIpStatus(status); setCfstDownloadUrl(status.settings.downloadUrl || ""); }, "测速地址设置已保存")}>保存测速地址</Button>

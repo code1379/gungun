@@ -286,7 +286,7 @@ export default function Tasks() {
                           </div>;
                         })()}
                         {Boolean(task.output) && (() => {
-                          const report = task.output as { kind?: string; candidates?: { address: string; latencyMs: number; lossRate: number; speedMBps: number; colo: string }[]; scannedCount?: number; availableCount?: number; candidateCount?: number; durationMs?: number; cfstVersion?: string; parameters?: Record<string, unknown> };
+                          const report = task.output as { kind?: string; candidates?: { address: string; latencyMs: number; lossRate: number; speedMBps: number; colo: string }[]; scannedCount?: number; availableCount?: number; candidateCount?: number; durationMs?: number; cfstVersion?: string; parameters?: { downloadSource?: string; downloadUrl?: string; downloadPreflight?: { httpStatus?: number; downloadedBytes?: number; durationMs?: number; cfRay?: string } | null } };
                           if (report.kind !== "cloudflare-ip-scan") return null;
                           return <div className="mt-4 grid gap-3 rounded-lg border p-3">
                             <div className="flex items-center justify-between"><strong>最终检测报告</strong><Badge tone="good">已保存</Badge></div>
