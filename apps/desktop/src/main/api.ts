@@ -787,7 +787,7 @@ export class API {
         taskId = this.tasks.submit(
           "真实代理优选 IP",
           null,
-          (step) => step(\`测试 \${q.addresses.length} 个候选地址\`, async () => {
+                    (step) => step(`测试 ${q.addresses.length} 个候选地址`, async () => {
             const results: { address: string; latencyMs: number | null; speedMBps: number | null; error: string | null }[] = [];
             await pooled(q.addresses, s.settings().concurrency, async (address) => {
               try {
@@ -802,7 +802,7 @@ export class API {
             });
             return { ...reportBase, completedAt: new Date().toISOString(), results: [...results] };
           }),
-          \`节点：\${node.name} · 测试来源：\${source?.name || "Mac 本机"}\`,
+          `节点：${node.name} · 测试来源：${source?.name || "Mac 本机"}`,
           undefined,
           node.name,
         );
