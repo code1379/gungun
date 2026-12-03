@@ -46,7 +46,20 @@ describe("SQLite 数据一致性", () => {
     stores.push(reopened);
     expect(reopened.settings().theme).toBe("light");
   });
-  it("已有原始节点的分组不能直接转换为动态聚合", () => {
+  it("migrates the old built-in download URL to CacheFly but preserves custom URLs", () => {
+    const s = store();
+    s.db.prepare("INSERT INTO settings(id,data) VALUES(1,?)").run(JSON.stringify({
+      downloadUrl: "https://speed.cloudflare.com/__down?bytes=10000000",
+      downloadBytes: 10000000,
+    }));
+    expect(s.settings().downloadUrl).toBe("https://cachefly.cachefly.net/50mb.test");
+    expect(s.settings().downloadBytes).toBe(50000000);
+    s.saveSettings({ ...s.settings(), downloadUrl: "https://example.com/custom.bin", downloadBytes: 2000000 });
+    expect(s.settings().downloadUrl).toBe("https://example.com/custom.bin");
+    expect(s.settings().downloadBytes).toBe(2000000);
+  });
+
+  it("已有原始节点的分组不能直接转换为动态聚合",
     const s = store();
     s.saveTag({ id: "manual", name: "manual", kind: "manual" });
     s.saveNode({
