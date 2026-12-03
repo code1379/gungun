@@ -222,8 +222,8 @@ export const settingsSchema = z.object({
   latencyUrl: z.url().default("https://www.google.com/generate_204"),
   downloadUrl: z
     .url()
-    .default("https://speed.cloudflare.com/__down?bytes=10000000"),
-  downloadBytes: z.number().int().min(100000).max(100000000).default(10000000),
+    .default("https://cachefly.cachefly.net/50mb.test"),
+  downloadBytes: z.number().int().min(100000).max(100000000).default(50000000),
   timeoutMs: z.number().int().min(3000).max(120000).default(20000),
   cloudflareEmail: z.string().default(""),
   cloudflareKey: z.string().default(""),
