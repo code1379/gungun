@@ -254,6 +254,14 @@ export class Store {
         parsed.latencyUrl === "https://www.gstatic.com/generate_204"
           ? "https://www.google.com/generate_204"
           : parsed.latencyUrl,
+      downloadUrl:
+        parsed.downloadUrl === "https://speed.cloudflare.com/__down?bytes=10000000"
+          ? "https://cachefly.cachefly.net/50mb.test"
+          : parsed.downloadUrl,
+      downloadBytes:
+        parsed.downloadUrl === "https://speed.cloudflare.com/__down?bytes=10000000" && parsed.downloadBytes === 10000000
+          ? 50000000
+          : parsed.downloadBytes,
       sshKeyPath: parsed.sshKeyPath || "~/.ssh/id_ed25519_gungun",
     };
   }
