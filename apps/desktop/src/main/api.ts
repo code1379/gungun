@@ -738,48 +738,141 @@ export class API {
             sourceId: id.default("local"),
           })
           .parse(input);
+        const addresses = [...new Set(q.addresses)];
         const node = s.get<ProxyNode>("nodes", q.nodeId);
         if (node.access === "direct")
           throw new Error("优选 IP 仅用于 CDN 或 Argo 节点");
+        if (node.protocol !== "vless-ws")
+          throw new Error("当前只有 VLESS + WS CDN / Argo 节点支持优选 IP");
         const source =
           q.sourceId === "local" ? null : s.get<VPS>("vps", q.sourceId);
-        if (source?.id === node.vpsId) throw new Error("VPS 不能测试自身节点");
+        if (source?.id === node.vpsId)
+          throw new Error("VPS 不能测试自身节点");
+        const settings = s.settings();
+        type CandidateResult = {
+          address: string;
+          latencyMs: number | null;
+          speedMBps: number | null;
+          error: string | null;
+          stage?: "verified" | "measured";
+        };
+        const results = new Map<string, CandidateResult>();
+        const orderedResults = () =>
+          addresses.flatMap((address) => {
+            const result = results.get(address);
+            return result ? [result] : [];
+          });
+        const total = addresses.length + Math.min(8, addresses.length);
+        let completed = 0;
         let taskId = "";
-        taskId = this.tasks.submit("真实代理优选 IP", null, (step) =>
-          step(`测试 ${q.addresses.length} 个候选地址`, async () => {
-            const results: {
-              address: string;
-              latencyMs: number | null;
-              speedMBps: number | null;
-              error: string | null;
-            }[] = [];
-            await pooled(
-              q.addresses,
-              s.settings().concurrency,
-              async (address) => {
-                try {
-                  const r = await this.testGate.run(() =>
-                    this.benchmark.measure(
-                      [{ ...node, address }],
-                      undefined,
-                      source,
-                      s.settings(),
-                      true,
-                    ),
+        taskId = this.tasks.submit(
+          "两阶段真实代理优选 IP",
+          null,
+          async (step, signal) => {
+            await step(
+              `真实代理连接初筛（${addresses.length} 个候选）与 Top 8 下载精测`,
+              async (_reportTransfer, stepSignal) => {
+                await pooled(
+                  addresses,
+                  Math.min(settings.concurrency, 10),
+                  async (address) => {
+                    if (stepSignal.aborted)
+                      throw Object.assign(new Error("任务已取消"), {
+                        name: "AbortError",
+                      });
+                    try {
+                      const measurement = await this.testGate.run(() =>
+                        this.benchmark.measure(
+                          [{ ...node, address }],
+                          undefined,
+                          source,
+                          settings,
+                          false,
+                          stepSignal,
+                        ),
+                      );
+                      results.set(address, {
+                        address,
+                        latencyMs: measurement.latencyMs,
+                        speedMBps: null,
+                        error: null,
+                        stage: "verified",
+                      });
+                    } catch (error) {
+                      if (stepSignal.aborted) throw error;
+                      results.set(address, {
+                        address,
+                        latencyMs: null,
+                        speedMBps: null,
+                        error: String(error),
+                      });
+                    }
+                    completed++;
+                    this.tasks.report(
+                      taskId,
+                      completed,
+                      total,
+                      orderedResults(),
+                    );
+                  },
+                );
+
+                // Only candidates that completed a real sing-box proxy request
+                // proceed. Serial candidate tests avoid bandwidth contention;
+                // each download itself uses parallel byte ranges.
+                const finalists = orderedResults()
+                  .filter(
+                    (candidate) =>
+                      candidate.stage === "verified" && !candidate.error,
+                  )
+                  .sort(
+                    (a, b) =>
+                      (a.latencyMs ?? Infinity) - (b.latencyMs ?? Infinity),
+                  )
+                  .slice(0, 8);
+                for (const candidate of finalists) {
+                  if (stepSignal.aborted)
+                    throw Object.assign(new Error("任务已取消"), {
+                      name: "AbortError",
+                    });
+                  try {
+                    const measurement = await this.testGate.run(() =>
+                      this.benchmark.measure(
+                        [{ ...node, address: candidate.address }],
+                        undefined,
+                        source,
+                        settings,
+                        true,
+                        stepSignal,
+                      ),
+                    );
+                    results.set(candidate.address, {
+                      ...candidate,
+                      latencyMs: measurement.latencyMs,
+                      speedMBps: measurement.speedMBps,
+                      error: null,
+                      stage: "measured",
+                    });
+                  } catch (error) {
+                    if (stepSignal.aborted) throw error;
+                    results.set(candidate.address, {
+                      ...candidate,
+                      error: String(error),
+                    });
+                  }
+                  completed++;
+                  this.tasks.report(
+                    taskId,
+                    completed,
+                    total,
+                    orderedResults(),
                   );
-                  results.push({ address, ...r });
-                } catch (e) {
-                  results.push({
-                    address,
-                    latencyMs: null,
-                    speedMBps: null,
-                    error: String(e),
-                  });
                 }
-                this.tasks.report(taskId, results.length, q.addresses.length, results);
+                return orderedResults();
               },
             );
-          }),
+            return orderedResults();
+          },
         );
         return taskId;
       }
