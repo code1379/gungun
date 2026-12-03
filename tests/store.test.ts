@@ -59,7 +59,7 @@ describe("SQLite 数据一致性", () => {
     expect(s.settings().downloadBytes).toBe(2000000);
   });
 
-  it("已有原始节点的分组不能直接转换为动态聚合",
+  it("已有原始节点的分组不能直接转换为动态聚合", () => {
     const s = store();
     s.saveTag({ id: "manual", name: "manual", kind: "manual" });
     s.saveNode({
