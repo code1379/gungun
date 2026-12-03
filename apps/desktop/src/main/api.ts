@@ -783,7 +783,7 @@ export class API {
                     try {
                       const measurement = await this.testGate.run(() =>
                         this.benchmark.measure(
-                          [{ ...node, address }],
+                          [{ ...node, address, sni: node.sni || node.host || node.address, host: node.host || node.sni || node.address }],
                           undefined,
                           source,
                           settings,
@@ -838,7 +838,7 @@ export class API {
                   try {
                     const measurement = await this.testGate.run(() =>
                       this.benchmark.measure(
-                        [{ ...node, address: candidate.address }],
+                        [{ ...node, address: candidate.address, sni: node.sni || node.host || node.address, host: node.host || node.sni || node.address }],
                         undefined,
                         source,
                         settings,
