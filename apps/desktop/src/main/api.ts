@@ -768,7 +768,7 @@ export class API {
         taskId = this.tasks.submit(
           "两阶段真实代理优选 IP",
           null,
-          async (step, signal) => {
+          async (step) => {
             await step(
               `真实代理连接初筛（${addresses.length} 个候选）与 Top 8 下载精测`,
               async (_reportTransfer, stepSignal) => {
