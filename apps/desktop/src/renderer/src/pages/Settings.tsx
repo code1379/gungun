@@ -285,14 +285,20 @@ export default function Settings() {
                 onChange={(e) => update("latencyUrl", e.target.value)}
               />
             </Field>
-            <Field label="下载测速 URL">
+            <Field
+              label="下载测速 URL"
+              hint="默认使用 CacheFly 50 MB 文件。支持 HTTP Range 时使用最多 8 条连接并发下载；不支持时自动回退单连接并限制下载量。"
+            >
               <Input
                 type="url"
                 value={values.downloadUrl}
                 onChange={(e) => update("downloadUrl", e.target.value)}
               />
             </Field>
-            <Field label="下载数据量（字节）">
+            <Field
+              label="下载数据量（字节）"
+              hint="默认 50,000,000 字节。Range 可用时分配给最多 8 条并发连接。"
+            >
               <Input
                 type="number"
                 min={100000}
