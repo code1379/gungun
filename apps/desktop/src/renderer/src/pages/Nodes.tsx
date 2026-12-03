@@ -10,6 +10,7 @@ type Candidate = {
   latencyMs: number | null;
   speedMBps: number | null;
   error: string | null;
+  stage?: "verified" | "measured";
 };
 export default function Nodes() {
   const { data, call, run } = useApp();
@@ -1130,7 +1131,7 @@ export default function Nodes() {
         open={!!optimizing}
         onClose={() => setOptimizing(null)}
         title="优选 IP"
-        description="仅临时替换 Address，保留 Host、SNI 和协议参数。应用后只修改本机节点。"
+        description="先用真实 sing-box 代理请求筛选可用 IP，再对延迟较好的前 8 个候选逐个进行多连接下载精测。仅替换 Address，保留 Host、SNI 和协议参数。"
         wide
         footer={
           <>
@@ -1141,7 +1142,7 @@ export default function Nodes() {
               disabled={!addresses.trim() || pendingAction !== null || (!!optTask && data.tasks.some((task) => task.id === optTask && ["queued", "running", "cancelling"].includes(task.state)))}
               onClick={() => { runAction("optimize", async () => setOptTask(await call<string>("optimize", { nodeId: optimizing!.id, addresses: addresses.trim().split(/\s+/), sourceId: displaySource })), "优选任务已加入队列"); }}
             >
-              测试真实延迟和速度
+              开始两阶段优选
             </Button>
           </>
         }
@@ -1158,24 +1159,27 @@ export default function Nodes() {
             {optTask && (
               <p className="hint">
                 {data.tasks.find((t) => t.id === optTask)?.state === "running"
-                  ? "测试进行中…"
+                  ? "两阶段优选进行中…"
                   : "任务已结束"}{" "}
-                · {optResults.length} 个结果
+                · {optResults.length} 个候选
+                · {optResults.filter((item) => item.stage === "verified" || item.stage === "measured").length} 个真实连接通过
+                · {optResults.filter((item) => item.stage === "measured").length} 个完成下载精测
               </p>
             )}
             <div className="candidate-list">
               {[...optResults]
-                .sort((a, b) => (b.speedMBps ?? -1) - (a.speedMBps ?? -1))
+                .sort((a, b) => (b.speedMBps ?? -1) - (a.speedMBps ?? -1) || (a.latencyMs ?? Infinity) - (b.latencyMs ?? Infinity))
                 .map((r) => (
                   <div className="candidate-row" key={r.address}>
                     <span>{r.address}</span>
                     <span>{r.latencyMs?.toFixed(0) ?? "—"} ms</span>
-                    <span>{r.speedMBps?.toFixed(2) ?? "—"} MB/s</span>
+                    <span>{r.speedMBps !== null ? `${r.speedMBps.toFixed(2)} MB/s` : r.stage === "verified" ? "待精测" : "—"}</span>
                     {r.error ? (
-                      <span className="error-text" title={r.error}>
-                        失败
-                      </span>
+                      <span className="error-text" title={r.error}>失败</span>
                     ) : (
+                      <span>{r.stage === "measured" ? "精测完成" : "连接通过"}</span>
+                    )}
+                    {!r.error ? (
                       <Button
                         loading={pendingAction === `apply-ip-${r.address}`}
                         disabled={pendingAction !== null}
