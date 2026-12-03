@@ -68,7 +68,7 @@ export interface CurlTransferStats {
 }
 
 export function parseCurlTransferStats(output: string): CurlTransferStats | null {
-  const [statusCode, durationSeconds, downloadedBytes] = output.trim().split(/\\s+/).map(Number);
+  const [statusCode, durationSeconds, downloadedBytes] = output.trim().split(/\s+/).map(Number);
   if (![statusCode, durationSeconds, downloadedBytes].every(Number.isFinite)) return null;
   return { statusCode, durationSeconds, downloadedBytes };
 }
