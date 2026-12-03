@@ -178,6 +178,80 @@ func (m *Manager) Benchmark(r BenchRequest) (measurement M, runErr error) {
 	}
 	totalTimeout := r.TimeoutMS*2 + 10000
 	if r.Speed {
+		totalTimeout += speedTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(totalTimeout)*time.Millisecond)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(m.Bin, "sing-box"), "run", "--disable-color", "-D", dir, "-c", path)
+	coreLog := &limitedLog{}
+	cmd.Stdout = coreLog
+	cmd.Stderr = coreLog
+	_ = listener.Close()
+	if e = cmd.Start(); e != nil {
+		return nil, e
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		if runErr != nil && coreLog.String() != "" {
+			runErr = fmt.Errorf("%w; core log: %s", runErr, coreLog.String())
+		}
+	}()
+	endpoint := fmt.Sprintf("127.0.0.1:%d", port)
+	if e = readiness.Wait(ctx); e != nil {
+		return nil, e
+	}
+	proxy, _ := url.Parse("socks5://" + endpoint)
+	transport := &http.Transport{
+		Proxy:               http.ProxyURL(proxy),
+		ForceAttemptHTTP2:   false,
+		MaxConnsPerHost:     8,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 8,
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: time.Duration(r.TimeoutMS) * time.Millisecond, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) > 5 {
+			return fmt.Errorf("redirect limit")
+		}
+		return nil
+	}}
+	// Match v2rayN: warm the connection with two sequential requests, separated
+	// by 100 ms, and report the faster successful response.
+	latencySamples := make([]float64, 0, 2)
+	for attempt := 0; attempt < 2; attempt++ {
+		start := time.Now()
+		res, requestErr := client.Get(r.LatencyURL)
+		if requestErr != nil {
+			return nil, requestErr
+		}
+		if res.StatusCode < 200 || res.StatusCode >= 400 {
+			body, _ := io.ReadAll(io.LimitReader(res.Body, 2048))
+			res.Body.Close()
+			return nil, fmt.Errorf("latency HTTP %d: %s", res.StatusCode, strings.TrimSpace(string(body)))
+		}
+		_, requestErr = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<20))
+		res.Body.Close()
+		if requestErr != nil {
+			return nil, requestErr
+		}
+		latencySamples = append(latencySamples, float64(time.Since(start).Microseconds())/1000)
+		if attempt == 0 {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	latencyMs := latencySamples[0]
+	if latencySamples[1] < latencyMs {
+		latencyMs = latencySamples[1]
+	}
+	result := M{
+		"latencyMs": latencyMs,
+		"speedMBps": nil,
+		"speedAvgMBps": nil,
+		"speedPeakMBps": nil,
+		"error": nil,
+	}
+	if r.Speed {
 		downloadClient := &http.Client{
 			Transport: transport,
 			Timeout: time.Duration(speedTimeout) * time.Millisecond,
@@ -186,7 +260,9 @@ func (m *Manager) Benchmark(r BenchRequest) (measurement M, runErr error) {
 		downloadCtx, downloadCancel := context.WithTimeout(ctx, time.Duration(speedTimeout)*time.Millisecond)
 		average, peak, downloadErr := measureBenchmarkDownload(downloadCtx, downloadClient, r.DownloadURL, r.DownloadBytes)
 		downloadCancel()
-		if downloadErr != nil { return nil, downloadErr }
+		if downloadErr != nil {
+			return nil, downloadErr
+		}
 		result["speedMBps"] = average
 		result["speedAvgMBps"] = average
 		result["speedPeakMBps"] = peak
