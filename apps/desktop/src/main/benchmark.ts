@@ -74,9 +74,7 @@ export function parseCurlTransferStats(output: string): CurlTransferStats | null
 }
 
 export function splitDownloadRanges(totalBytes: number, maxConnections = 8, minChunkBytes = 100000) {
-  if (!Number.isSafeInteger(totalBytes) || totalBytes < minChunkBytes) {
-    throw new Error("下载数据量不足，无法分段");
-  }
+  if (!Number.isSafeInteger(totalBytes) || totalBytes < minChunkBytes) throw new Error("下载数据量不足，无法分段");
   const count = Math.max(1, Math.min(maxConnections, Math.floor(totalBytes / minChunkBytes)));
   const base = Math.floor(totalBytes / count);
   const remainder = totalBytes % count;
@@ -89,22 +87,8 @@ export function splitDownloadRanges(totalBytes: number, maxConnections = 8, minC
   });
 }
 
-async function measureCurlDownload(
-  url: string,
-  bytes: number,
-  proxyPort: number,
-  timeoutMs: number,
-  signal?: AbortSignal,
-): Promise<number> {
-  const env = {
-    ...process.env,
-    HTTP_PROXY: "",
-    HTTPS_PROXY: "",
-    ALL_PROXY: "",
-    http_proxy: "",
-    https_proxy: "",
-    all_proxy: "",
-  };
+async function measureCurlDownload(url: string, bytes: number, proxyPort: number, timeoutMs: number, signal?: AbortSignal): Promise<number> {
+  const env = { ...process.env, HTTP_PROXY: "", HTTPS_PROXY: "", ALL_PROXY: "", http_proxy: "", https_proxy: "", all_proxy: "" };
   const common = [
     "--silent", "--show-error", "--fail", "--location", "--max-redirs", "5",
     "--proxy", `socks5h://127.0.0.1:${proxyPort}`, "--noproxy", "",
@@ -116,56 +100,34 @@ async function measureCurlDownload(
     const args = [...common];
     if (maxBytes !== undefined) args.push("--max-filesize", String(maxBytes));
     args.push("--range", range, "--", url);
-    const { stdout } = await exec("/usr/bin/curl", args, {
-      timeout: timeoutMs + 2000,
-      signal,
-      env,
-    });
+    const { stdout } = await exec("/usr/bin/curl", args, { timeout: timeoutMs + 2000, signal, env });
     const stats = parseCurlTransferStats(stdout);
     if (!stats) throw new Error(`测速源返回了无法解析的结果：${stdout.trim()}`);
     return stats;
   };
-
   let rangeSupported = false;
   try {
     const probe = await run("0-0", 1);
     rangeSupported = probe.statusCode === 206 && probe.downloadedBytes === 1;
   } catch (error) {
-    if (!/curl: \\(63\\)|maximum file size/i.test(String(error))) throw error;
+    if (!/curl: \(63\)|maximum file size/i.test(String(error))) throw error;
   }
-
   if (rangeSupported) {
     const ranges = splitDownloadRanges(bytes);
     const started = performance.now();
-    const parts = await Promise.allSettled(
-      ranges.map((range) => run(`${range.start}-${range.end}`, range.end - range.start + 1)),
-    );
+    const parts = await Promise.allSettled(ranges.map(range => run(`${range.start}-${range.end}`, range.end-range.start+1)));
     if (parts.every((part): part is PromiseFulfilledResult<CurlTransferStats> => part.status === "fulfilled")) {
-      const complete = parts.every(
-        (part, index) =>
-          part.value.statusCode === 206 &&
-          part.value.downloadedBytes === ranges[index].end - ranges[index].start + 1,
-      );
+      const complete = parts.every((part,index)=>part.value.statusCode===206 && part.value.downloadedBytes===ranges[index].end-ranges[index].start+1);
       if (complete) {
-        const transferred = parts.reduce(
-          (sum, part) => sum + (part.status === "fulfilled" ? part.value.downloadedBytes : 0),
-          0,
-        );
-        return transferred / Math.max(0.001, (performance.now() - started) / 1000) / 1000000;
+        const total = parts.reduce((sum,part)=>sum+(part.status==="fulfilled"?part.value.downloadedBytes:0),0);
+        return total / Math.max(0.001,(performance.now()-started)/1000) / 1000000;
       }
     }
   }
-
-  if (signal?.aborted) throw Object.assign(new Error("测速已取消"), { name: "AbortError" });
-  // Servers without byte-range support fall back to one capped download.
-  const fallback = await run(`0-${bytes - 1}`, bytes);
-  if (
-    (fallback.statusCode !== 200 && fallback.statusCode !== 206) ||
-    fallback.downloadedBytes < 100000 ||
-    fallback.durationSeconds <= 0
-  ) {
+  if (signal?.aborted) throw Object.assign(new Error("测速已取消"),{name:"AbortError"});
+  const fallback = await run(`0-${bytes-1}`,bytes);
+  if ((fallback.statusCode!==200 && fallback.statusCode!==206) || fallback.downloadedBytes<100000 || fallback.durationSeconds<=0)
     throw new Error("下载数据量不足或响应异常");
-  }
   return fallback.downloadedBytes / fallback.durationSeconds / 1000000;
 }
 
@@ -175,16 +137,48 @@ async function freePort() {
     s.listen(0, "127.0.0.1", r).once("error", e),
   );
   const port = (s.address() as net.AddressInfo).port;
-  await new Promise<vo      let speedMBps: number | null = null;
-      if (speed) {
-        speedMBps = await measureCurlDownload(
-          downloadURL.toString(),
-          settings.downloadBytes,
-          port,
-          Math.max(15000, settings.timeoutMs * 2),
-          signal,
+  await new Promise<void>((r) => s.close(() => r()));
+  return port;
+}
+export class Benchmark {
+  constructor(
+    private corePath: string,
+    private ssh: SSH,
+  ) {}
+  async measure(
+    nodes: ProxyNode[],
+    chain: Chain | undefined,
+    source: VPS | null,
+    settings: Settings,
+    speed: boolean,
+    signal?: AbortSignal,
+  ): Promise<Measurement> {
+    const downloadURL = new URL(settings.downloadUrl);
+    if (
+      downloadURL.hostname === "speed.cloudflare.com" &&
+      downloadURL.pathname === "/__down"
+    )
+      downloadURL.searchParams.set("bytes", String(settings.downloadBytes));
+    const config = singboxConfig(nodes, chain, await freePort());
+    const snellNode =
+      !chain && nodes.length === 1 && nodes[0].protocol === "snell"
+        ? nodes[0]
+        : undefined;
+    if (snellNode || process.env.GUNGUN_CORE_DEBUG) config.log.level = "debug";
+    let snellTcpReachable = false;
+    if (!source && snellNode) {
+      try {
+        await probeTcpEndpoint(snellNode.address, snellNode.port);
+        snellTcpReachable = true;
+      } catch (error) {
+        throw new Error(
+          `${snellNode.name}：Snell v6 TCP ${snellNode.address}:${snellNode.port} 无法连接。请检查 VPS 上该端口是否监听 TCP、NAT 映射和防火墙。底层错误：${String(error)}`,
         );
-      }        config,
+      }
+    }
+    if (source)
+      return this.ssh.fq<Measurement>(source, "bench", {
+        config,
         latencyUrl: settings.latencyUrl,
         downloadUrl: downloadURL.toString(),
         downloadBytes: settings.downloadBytes,
@@ -260,52 +254,12 @@ async function freePort() {
       if (!latencySamples.length)
         throw new Error(`延迟测试未获得有效 HTTP 响应：${latencyOutput.trim() || "无响应"}`);
       const latencyMs = Math.min(...latencySamples);
-      const common = [
-        "--silent",
-        "--show-error",
-        "--fail",
-        "--location",
-        "--proxy",
-        `socks5h://127.0.0.1:${port}`,
-        "--noproxy",
-        "",
-        "--max-time",
-        String(settings.timeoutMs / 1000),
-        "--output",
-        "/dev/null",
-        "--write-out",
-        "%{http_code} %{time_total} %{size_download}",
-      ];
       let speedMBps: number | null = null;
       if (speed) {
-        const { stdout: out } = await exec(
-          "/usr/bin/curl",
-          [
-            ...common,
-            "--max-filesize",
-            String(settings.downloadBytes),
-            "--range",
-            `0-${settings.downloadBytes - 1}`,
-            "--",
-            downloadURL.toString(),
-          ],
-          {
-            timeout: settings.timeoutMs + 2000,
-            env: {
-              ...process.env,
-              HTTP_PROXY: "",
-              HTTPS_PROXY: "",
-              ALL_PROXY: "",
-              http_proxy: "",
-              https_proxy: "",
-              all_proxy: "",
-            },
-          },
+        speedMBps = await measureCurlDownload(
+          downloadURL.toString(), settings.downloadBytes, port,
+          Math.max(15000, settings.timeoutMs * 2), signal,
         );
-        const [status, duration, size] = out.trim().split(" ").map(Number);
-        if (status < 200 || status >= 300 || size < 100000)
-          throw new Error("下载数据量不足或响应异常");
-        speedMBps = size / duration / 1000000;
       }
       return { latencyMs, speedMBps, error: null };
     } catch (e) {
