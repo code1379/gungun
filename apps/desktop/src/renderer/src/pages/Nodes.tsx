@@ -1,24 +1,15 @@
+import { PageTasks, usePageTasks } from "../components/PageTasks";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
+import { SubscriptionExport, type SubscriptionExportRequest } from "../components/SubscriptionExport";
 import { useEffect, useState } from "react";
 import { randomUUID } from "../utils";
 import { Plus, MoreHorizontal, ArrowUp, ArrowDown, Download, Upload, RefreshCw, Gauge, Activity, Workflow, Search, Pencil, Trash2, Layers, Tag as TagIcon, Rss, Server } from "lucide-react";
-import { nodeSchema, resolveTag, type Chain, type ProxyNode, type Tag, type TestResult, type CloudflareIPStatus } from "@gungun/domain";
+import { nodeSchema, preferredIPTag, resolveTag, type Chain, type ProxyNode, type Tag, type TestResult } from "@gungun/domain";
 import { useApp } from "../api";
 import { Badge, Button, Confirm, Empty, Field, Modal, PageHeader, protocolLabels, Checkbox, Select, Input, Table, TableHeader, TableRow, TableHead, TableBody, TableCell, Textarea } from "../components/ui";
-type Candidate = {
-  address: string;
-  latencyMs: number | null;
-  tcpMs?: number | null;
-  tlsMs?: number | null;
-  httpStatus?: number | null;
-  speedMBps: number | null;
-  cfstLatencyMs?: number | null;
-  cfstLossRate?: number | null;
-  error: string | null;
-  status?: "success" | "partial" | "failed";
-};
 export default function Nodes() {
   const { data, call, run } = useApp();
+  const pageTasks = usePageTasks();
   const [tagId, setTagId] = useState("all");
   const [sourceIds, setSourceIds] = useState(["local"]);
   const [displaySource, setDisplaySource] = useState("local");
@@ -34,15 +25,8 @@ export default function Nodes() {
     null,
   );
   const [details, setDetails] = useState<string | null>(null);
-  const [optimizing, setOptimizing] = useState<ProxyNode | null>(null);
-  const [addresses, setAddresses] = useState("");
-  const [ipStatus, setIpStatus] = useState<CloudflareIPStatus | null>(null);
-  const [cfstDownloadUrl, setCfstDownloadUrl] = useState("");
-  const [optTask, setOptTask] = useState("");
-  const [optHistoryTaskId, setOptHistoryTaskId] = useState("");
-  const [optSort, setOptSort] = useState<"speed" | "latency">("latency");
-  const [optFilter, setOptFilter] = useState<"all" | "success" | "partial" | "failed">("all");
   const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const [exportRequest, setExportRequest] = useState<SubscriptionExportRequest | null>(null);
   const runAction = (id: string, action: () => Promise<unknown>, success = "") => {
     if (pendingAction) return;
     void run(async () => {
@@ -72,8 +56,6 @@ export default function Nodes() {
     };
   }, [menu]);
 
-  useEffect(() => { void call<CloudflareIPStatus>("cloudflareIPStatus").then((status) => { setIpStatus(status); setCfstDownloadUrl(status.settings.downloadUrl || ""); }).catch(() => {}); }, [call]);
-  useEffect(() => { if (data?.tasks.some((task) => task.type.includes("扫描 Cloudflare IP") && ["success", "failed", "cancelled"].includes(task.state))) void call<CloudflareIPStatus>("cloudflareIPStatus").then((status) => { setIpStatus(status); setCfstDownloadUrl(status.settings.downloadUrl || ""); }).catch(() => {}); }, [data?.tasks, call]);
   if (!data) return null;
   const isChain = tagId === "chains";
   let nodes: ProxyNode[] = [];
@@ -101,6 +83,7 @@ export default function Nodes() {
           : (result(b.id)?.speedMBps ?? -1) - (result(a.id)?.speedMBps ?? -1),
     );
   const currentTag = data.tags.find((t) => t.id === tagId);
+  const isPreferredIPGroup = tagId === preferredIPTag.id;
   const selectedCount = subjects.filter((subject) =>
     selectedIds.includes(subject.id),
   ).length;
@@ -111,11 +94,26 @@ export default function Nodes() {
         .filter((subject) => selectedIds.includes(subject.id))
         .map((subject) => subject.id)
     : undefined;
+  const openExport = (format: SubscriptionExportRequest["format"]) => {
+    const groupName = currentTag?.name || (isChain ? "代理链路" : "所有节点");
+    setExportRequest({
+      tagId, format, subjectIds: batchSubjectIds,
+      groupName: batchSubjectIds ? `已选 ${batchSubjectIds.length} 项` : groupName,
+    });
+  };
+  const addFromPreferredIPPool = (
+    <Button disabled={pendingAction !== null} onClick={() => setExportRequest({
+      tagId: "all", format: "mihomo", poolOnly: true, groupName: preferredIPTag.name,
+    })}>
+      <Plus size={14} />
+      从优选池添加
+    </Button>
+  );
   const test = (speed: boolean, subjectIds?: string[]) =>
-    runAction(speed ? "test-speed" : "test-latency", () => call("test", { tagId, sourceIds, speed, subjectIds }), "测速任务已加入队列");
+    runAction(speed ? "test-speed" : "test-latency", () => pageTasks.submit("test", { tagId, sourceIds, speed, subjectIds }), "测速任务已加入队列");
   const addNode = () => {
     let target = currentTag;
-    if (!target || target.kind === "aggregate")
+    if (!target || target.kind === "aggregate" || target.kind === "preferred-ip")
       target = data.tags.find((t) => t.kind === "manual");
     runAction("add-node", async () => {
       if (!target) {
@@ -144,38 +142,6 @@ export default function Nodes() {
   const menuSubject = subjects.find((n) => n.id === menu?.id);
   const activeTest = data.tasks.some((task) => ["真连接延迟测试", "多主机延迟和速度测试"].includes(task.type) && ["queued", "running", "cancelling"].includes(task.state));
   const activeSubscriptionUpdate = data.tasks.some((task) => task.type === "更新外部订阅" && ["queued", "running", "cancelling"].includes(task.state));
-  type OptimizationReport = {
-    kind: "proxy-ip-optimization";
-    nodeId: string;
-    nodeName: string;
-    originalAddress: string;
-    sourceId: string;
-    sourceName: string;
-    testedAt: string;
-    completedAt?: string;
-    testMode?: "cloudflare-edge-http";
-    resultStatus?: "success" | "partial" | "failed";
-    targetHost?: string;
-    results: Candidate[];
-  };
-  const optHistory = data.tasks.filter((task) => {
-    const output = task.output as Partial<OptimizationReport> | undefined;
-    return output?.kind === "proxy-ip-optimization" && output.nodeId === optimizing?.id;
-  }).reverse();
-  const activeOptTask = data.tasks.find((task) => task.id === optTask);
-  const selectedOptTask = data.tasks.find((task) => task.id === (optHistoryTaskId || optTask));
-  const optReport = selectedOptTask?.output as OptimizationReport | undefined;
-  const optResults = optReport?.results || [];
-  const candidateStatus = (result: Candidate) =>
-    result.status || (result.latencyMs === null ? "failed" : result.error ? "partial" : "success");
-  const successfulOptResults = optResults.filter((result) => candidateStatus(result) === "success");
-  const partialOptResults = optResults.filter((result) => candidateStatus(result) === "partial");
-  const bestOptResult = [...successfulOptResults].sort((a, b) => (a.latencyMs ?? Infinity) - (b.latencyMs ?? Infinity))[0];
-  const sortedOptResults = [...optResults]
-    .filter((result) => optFilter === "all" || candidateStatus(result) === optFilter)
-    .sort((a, b) => optSort === "speed"
-      ? (b.speedMBps ?? -1) - (a.speedMBps ?? -1)
-      : (a.latencyMs ?? Infinity) - (b.latencyMs ?? Infinity));
   return (
     <>
       <PageHeader
@@ -217,32 +183,7 @@ export default function Nodes() {
           </>
         }
       />
-      <section className="section settings-section">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2>Cloudflare IP 候选池</h2>
-            <p className="muted">{ipStatus?.latest ? `最近扫描 ${new Date(ipStatus.latest.scannedAt).toLocaleString()} · ${ipStatus.latest.scannedCount} 个 IP 完成延迟扫描 · 保存 ${ipStatus.latest.candidateCount} 个候选` : "尚无扫描结果。首次扫描会下载 CloudflareSpeedTest 并扫描数千个候选 IP。"}</p>
-            {ipStatus?.lastError && <p className="error-text">上次扫描失败：{ipStatus.lastError}</p>}
-            {ipStatus?.nextScanAt && <p className="muted">下次自动扫描：{new Date(ipStatus.nextScanAt).toLocaleString()}</p>}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="checkbox compact">
-              <Checkbox checked={ipStatus?.settings.autoScanEnabled ?? true} onCheckedChange={(checked) => { void run(async () => setIpStatus(await call<CloudflareIPStatus>("saveCloudflareIPSettings", { autoScanEnabled: checked, intervalDays: 3, downloadUrl: cfstDownloadUrl })), "自动扫描设置已保存"); }} />
-              每 3 天自动扫描
-            </label>
-            <Button disabled={pendingAction !== null || data.tasks.some((task) => task.type.includes("扫描 Cloudflare IP") && ["queued", "running", "cancelling"].includes(task.state))} loading={data.tasks.some((task) => task.type.includes("扫描 Cloudflare IP") && ["queued", "running", "cancelling"].includes(task.state))} onClick={() => runAction("cloudflare-ip-scan", async () => { await call("scanCloudflareIPs"); setIpStatus(await call<CloudflareIPStatus>("cloudflareIPStatus")); }, "Cloudflare IP 扫描任务已加入任务中心")}>立即扫描</Button>
-          </div>
-        </div>
-        <div className="mt-3 grid gap-2">
-          <Field label="高级：自定义下载测速地址（可选）" hint="默认使用 Cloudflare 官方 Speed Test（约 95 MB，测速 5 秒）。自定义地址必须是 Cloudflare CDN 直链，文件建议 200–512 MiB；扫描前会检查文件大小和 CF-Ray。">
-            <Input value={cfstDownloadUrl} onChange={(event) => setCfstDownloadUrl(event.target.value)} placeholder="https://speed.example.com/100mb.bin" />
-          </Field>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="outline" disabled={pendingAction !== null || cfstDownloadUrl === (ipStatus?.settings.downloadUrl || "")} loading={pendingAction === "save-cfst-url"} onClick={() => runAction("save-cfst-url", async () => { const status = await call<CloudflareIPStatus>("saveCloudflareIPSettings", { autoScanEnabled: ipStatus?.settings.autoScanEnabled ?? true, intervalDays: 3, downloadUrl: cfstDownloadUrl }); setIpStatus(status); setCfstDownloadUrl(status.settings.downloadUrl || ""); }, "测速地址设置已保存")}>保存测速地址</Button>
-            <span className="text-xs text-muted-foreground">{cfstDownloadUrl.trim() ? "扫描前会检查 HTTPS、HTTP 200、Content-Length、文件大小和 CF-Ray" : "当前使用 Cloudflare 官方 Speed Test 直连接口（约 95 MB，5 秒测速）"}</span>
-          </div>
-        </div>
-      </section>
+      <PageTasks revealTaskId={pageTasks.lastSubmittedId} tasks={pageTasks.tasks} onRetry={(id) => pageTasks.submit("retryTask", { id })} />
       <Tabs
         value={tagId}
         onValueChange={(value) => {
@@ -377,7 +318,7 @@ export default function Nodes() {
             disabled={activeSubscriptionUpdate}
             onClick={() => {
               void run(
-                () => call("updateSubscription", currentTag.id),
+                () => pageTasks.submit("updateSubscription", currentTag.id),
                 "订阅更新任务已加入队列",
               );
             }}
@@ -386,7 +327,7 @@ export default function Nodes() {
             更新订阅
           </Button>
         )}
-        {currentTag && currentTag.kind !== "vps" && (
+        {currentTag && currentTag.kind !== "vps" && currentTag.kind !== "preferred-ip" && (
           <Button variant="ghost" onClick={() => setTag(currentTag)}>
             <Pencil size={14} />
             分组设置
@@ -398,32 +339,24 @@ export default function Nodes() {
             导入
           </Button>
         )}
-        <Button
-          loading={pendingAction === "export-mihomo"}
-          disabled={pendingAction !== null}
-          onClick={() => {
-            runAction("export-mihomo", () => call("export", { tagId, format: "mihomo", subjectIds: batchSubjectIds }),
-              "已导出 Mihomo YAML",
-            );
-          }}
-        >
+        {isPreferredIPGroup && addFromPreferredIPPool}
+        <Button disabled={pendingAction !== null} onClick={() => openExport("mihomo")}>
           <Download size={14} />
           Mihomo
         </Button>
         {!isChain && (
-          <Button
-            loading={pendingAction === "export-base64"}
-            disabled={pendingAction !== null}
-            onClick={() => {
-              runAction("export-base64", () => call("export", { tagId, format: "base64", subjectIds: batchSubjectIds }),
-                "已复制 V2Ray Base64 订阅到剪贴板",
-              );
-            }}
-          >
+          <Button disabled={pendingAction !== null} onClick={() => openExport("base64")}>
             复制 Base64
           </Button>
         )}
       </div>
+      {exportRequest && <SubscriptionExport request={exportRequest} close={() => setExportRequest(null)} onImported={() => {
+        setExportRequest(null);
+        setSelected("");
+        setSelectedIds([]);
+        setSearch("");
+        setTagId(preferredIPTag.id);
+      }} />}
       {visible.length ? (
         <div className="table-wrap">
           <Table className="node-table">
@@ -562,9 +495,12 @@ export default function Nodes() {
           </Table>
         </div>
       ) : (
-        <Empty title={isChain ? "创建第一条代理链" : "这个分组还没有节点"}>
+        <Empty title={isChain ? "创建第一条代理链" : isPreferredIPGroup && subjects.length ? "没有匹配的节点" : "这个分组还没有节点"}
+          action={isPreferredIPGroup && subjects.length === 0 ? addFromPreferredIPPool : undefined}>
           {isChain
             ? "选择已有节点作为第一跳和最终出口，可以调整连接顺序。"
+            : isPreferredIPGroup
+            ? subjects.length ? "试试修改搜索关键词。" : "预览已验证的优选入口，再选择导入或导出。"
             : "从 VPS 手动同步、更新外部订阅，或导入节点分享链接。"}
         </Empty>
       )}
@@ -613,27 +549,6 @@ export default function Nodes() {
             >
               测试下载速度
             </button>
-            {menuSubject &&
-              !("nodeIds" in menuSubject) &&
-              menuSubject.access !== "direct" && (
-                <button
-                  onClick={() => {
-                    setOptimizing(menuSubject);
-                    setOptTask("");
-                    setOptSort("latency");
-                    setOptFilter("all");
-                    setMenu(null);
-                    const previous = data.tasks.filter((task) => {
-                      const output = task.output as { kind?: string; nodeId?: string } | undefined;
-                      return output?.kind === "proxy-ip-optimization" && output.nodeId === menuSubject.id;
-                    }).at(-1);
-                    setOptHistoryTaskId(previous?.id || "");
-                    void call<CloudflareIPStatus>("cloudflareIPStatus").then((status) => { setIpStatus(status); setAddresses(status.latest?.candidates.map((item) => item.address).join("\n") || ""); }).catch(() => setAddresses(""));
-                  }}
-                >
-                  优选 IP
-                </button>
-              )}
             <button
               className="error-text"
               onClick={() => {
@@ -950,7 +865,7 @@ export default function Nodes() {
                     setEditing({ ...editing, tagId: value })}
                 >
                   {data.tags
-                    .filter((t) => t.kind !== "aggregate")
+                    .filter((t) => t.kind !== "aggregate" && (t.id !== preferredIPTag.id || editing.tagId === t.id))
                     .map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.name}
@@ -1096,7 +1011,7 @@ export default function Nodes() {
               e.preventDefault();
               runAction("import", async () => {
                 let target = currentTag;
-                if (!target || target.kind === "aggregate") {
+                if (!target || target.kind === "aggregate" || target.kind === "preferred-ip") {
                   target = data.tags.find((t) => t.kind === "manual");
                   if (!target) {
                     target = {
@@ -1201,94 +1116,6 @@ export default function Nodes() {
             )}
 
           </>
-        )}
-      </Modal>
-      <Modal
-        open={!!optimizing}
-        onClose={() => setOptimizing(null)}
-        title="优选 IP"
-        description="直接探测当前 CDN / Argo 域名：固定候选 IP，保留 SNI 和 Host，不经过 VLESS 或 WARP。下载速度沿用第一阶段 CFST 结果。"
-        wide
-        footer={
-          <>
-            <Button loading={pendingAction === "candidate-ips"} disabled={pendingAction !== null || !ipStatus?.latest} onClick={() => runAction("candidate-ips", async () => { const status = await call<CloudflareIPStatus>("cloudflareIPStatus"); setIpStatus(status); setAddresses(status.latest?.candidates.map((item) => item.address).join("\n") || ""); })}>载入已保存候选 IP</Button>
-            <Button variant="default" loading={!!activeOptTask && ["queued", "running", "cancelling"].includes(activeOptTask.state)} disabled={!addresses.trim() || pendingAction !== null || (!!activeOptTask && ["queued", "running", "cancelling"].includes(activeOptTask.state))} onClick={() => { runAction("optimize", async () => { const id = await call<string>("optimize", { nodeId: optimizing!.id, addresses: addresses.trim().split(/\s+/), sourceId: displaySource }); setOptTask(id); setOptHistoryTaskId(id); }, "Cloudflare Edge 接入测试已加入任务中心"); }}>测试当前节点</Button>
-          </>
-        }
-      >
-        {optimizing && (
-          <div className="grid gap-4">
-            <Field label="候选地址，每行一个">
-              <Textarea rows={4} value={addresses} onChange={(event) => setAddresses(event.target.value)} />
-            </Field>
-            {optHistory.length > 0 && (
-              <Field label="历史测试记录">
-                <Select value={optHistoryTaskId || optHistory[optHistory.length - 1].id} onValueChange={setOptHistoryTaskId}>
-                  {optHistory.map((task) => {
-                    const report = task.output as OptimizationReport;
-                    return <option key={task.id} value={task.id}>{new Date(report.testedAt).toLocaleString()} · {report.sourceName} · {report.results?.length || 0} 个结果 · {task.state === "success" ? "完成" : task.state === "failed" ? "失败" : "执行中"}</option>;
-                  })}
-                </Select>
-              </Field>
-            )}
-            {selectedOptTask && optReport && (
-              <div className="grid gap-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-sm text-muted-foreground">{optReport.nodeName} · {optReport.targetHost || optReport.sourceName} · {new Date(optReport.testedAt).toLocaleString()}</span>
-                  <Badge tone={optReport.resultStatus === "partial" ? "blue" : selectedOptTask.state === "success" ? "good" : selectedOptTask.state === "failed" ? "bad" : "blue"}>{optReport.resultStatus === "partial" ? "部分可达" : selectedOptTask.state === "success" ? "已完成" : selectedOptTask.state === "failed" ? "失败" : "执行中"}</Badge>
-                </div>
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="rounded-md border p-3"><div className="text-xl font-semibold tabular-nums">{optResults.length}</div><div className="text-xs text-muted-foreground">已测试 IP</div></div>
-                  <div className="rounded-md border p-3"><div className="text-xl font-semibold tabular-nums">{successfulOptResults.length}</div><div className="text-xs text-muted-foreground">HTTP 200</div></div>
-                  <div className="rounded-md border p-3"><div className="text-xl font-semibold tabular-nums">{bestOptResult?.latencyMs?.toFixed(0) || "—"} <span className="text-xs font-normal">ms</span></div><div className="text-xs text-muted-foreground">最佳首字节响应</div></div>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Select className="inline-select" value={optSort} onValueChange={(value) => setOptSort(value as "speed" | "latency")}>
-                      <option value="latency">按响应时间排序</option>
-                      <option value="speed">按 CFST 下载速度排序</option>
-                    </Select>
-                    <Select className="inline-select" value={optFilter} onValueChange={(value) => setOptFilter(value as "all" | "success" | "partial" | "failed")}>
-                      <option value="all">全部结果</option>
-                      <option value="success">HTTP 200</option>
-                      <option value="partial">HTTP 非 200 / 部分成功</option>
-                      <option value="failed">连接失败</option>
-                    </Select>
-                  </div>
-                  <span className="text-xs text-muted-foreground">共 {optResults.length} 条 · 部分结果 {partialOptResults.length} 条</span>
-                </div>
-                <div className="overflow-hidden rounded-lg border">
-                  <div className="grid grid-cols-[36px_minmax(110px,1fr)_55px_55px_65px_55px_72px] gap-2 border-b bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-                    <span>排名</span><span>IP / CFST</span><span className="text-right">TCP</span><span className="text-right">TLS</span><span className="text-right">响应</span><span className="text-right">HTTP</span><span className="text-right">操作</span>
-                  </div>
-                  <div className="max-h-[320px] overflow-y-auto">
-                    {sortedOptResults.map((result, index) => {
-                      const status = candidateStatus(result);
-                      const isBest = status === "success" && result.address === bestOptResult?.address;
-                      const canApply = status !== "failed" && result.latencyMs !== null && (result.httpStatus == null || result.httpStatus === 200);
-                      return <div key={result.address} className="grid grid-cols-[36px_minmax(110px,1fr)_55px_55px_65px_55px_72px] items-center gap-2 border-b px-3 py-2.5 text-sm last:border-b-0">
-                        <span className="font-medium tabular-nums text-muted-foreground">{optSort === "latency" && index < 3 && status === "success" ? ["🥇", "🥈", "🥉"][index] : "#" + (index + 1)}</span>
-                        <div className="min-w-0">
-                          <div className="truncate font-mono text-xs">{result.address}</div>
-                          <div className="truncate text-[10px] text-muted-foreground">{result.speedMBps == null ? "CFST 速度 —" : "CFST " + result.speedMBps.toFixed(2) + " MB/s"}{result.cfstLatencyMs == null ? "" : " · " + result.cfstLatencyMs.toFixed(0) + " ms"}{result.cfstLossRate == null ? "" : " · 丢包 " + (result.cfstLossRate * 100).toFixed(0) + "%"}</div>
-                          {isBest && <Badge tone="good">最佳响应</Badge>}
-                          {result.error && <div className="truncate text-xs text-destructive" title={result.error}>{result.error}</div>}
-                        </div>
-                        <span className="text-right tabular-nums">{result.tcpMs == null ? "—" : result.tcpMs.toFixed(0) + " ms"}</span>
-                        <span className="text-right tabular-nums">{result.tlsMs == null ? "—" : result.tlsMs.toFixed(0) + " ms"}</span>
-                        <span className="text-right tabular-nums font-medium">{result.latencyMs == null ? "—" : result.latencyMs.toFixed(0) + " ms"}</span>
-                        <span className="text-right tabular-nums">{result.httpStatus ?? "—"}</span>
-                        <div className="text-right">{canApply ? <Button size="sm" loading={pendingAction === "apply-ip-" + result.address} disabled={pendingAction !== null} onClick={() => runAction("apply-ip-" + result.address, () => call("applyIP", { nodeId: optimizing.id, address: result.address }), "Address 已更新")}>应用</Button> : <Badge tone="bad">失败</Badge>}</div>
-                      </div>;
-                    })}
-                    {sortedOptResults.length === 0 && <div className="p-6 text-center text-sm text-muted-foreground">暂无符合条件的测试结果</div>}
-                  </div>
-                </div>
-                <p className="text-xs text-muted-foreground">TCP / TLS 为连接阶段耗时；响应为 HTTP 首字节时间（TTFB）。CFST 下载速度来自第一阶段扫描，不是本阶段重复下载测得。</p>
-              </div>
-            )}
-            {optTask && activeOptTask && ["queued", "running", "cancelling"].includes(activeOptTask.state) && <p className="text-xs text-muted-foreground">测试任务正在执行，结果会持续保存；关闭此窗口不会中断测试。</p>}
-          </div>
         )}
       </Modal>
         </TabsContent>

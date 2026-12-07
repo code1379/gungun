@@ -1,3 +1,4 @@
+import { PageTasks, usePageTasks } from "../components/PageTasks";
 import { useEffect, useRef, useState } from "react";
 import { Rocket, Server, Shield, Network, LoaderCircle, CheckCircle2, AlertCircle, RefreshCw } from "lucide-react";
 import { RemoteState, Service, VPS } from "@gungun/domain";
@@ -84,6 +85,7 @@ function readServiceSelections(state: RemoteState) {
 }
 export default function Deploy() {
   const { data, call, run } = useApp();
+  const pageTasks = usePageTasks();
   const [vpsId, setVpsId] = useState("");
   const [serviceConfigs, setServiceConfigs] = useState<Record<Service["protocol"], Service>>(() => createServiceConfigMap());
   const [portAssignments, setPortAssignments] = useState<Record<string, ServicePortConfig>>({});
@@ -107,7 +109,7 @@ export default function Deploy() {
   useEffect(() => {
     if (!data || !installTaskId) return;
     const task = data.tasks.find((item) => item.id === installTaskId);
-    if (!task || ["queued", "running"].includes(task.state)) return;
+    if (!task || ["queued", "running", "cancelling"].includes(task.state)) return;
     setInstallingFq(false);
     setInstallTaskId(null);
     if (task.state !== "success" || task.vpsId !== vpsId) return;
@@ -248,6 +250,13 @@ export default function Deploy() {
         title="部署中心"
         description="选择多个协议并分别配置，一次提交批量部署；已有协议与远程配置保持完整。"
       />
+      <PageTasks revealTaskId={pageTasks.lastSubmittedId} tasks={pageTasks.tasks} onRetry={async (id, task) => {
+        const retryId = await pageTasks.submit("retryTask", { id });
+        if (task.type === "安装 fq 与核心") {
+          setInstallingFq(true);
+          setInstallTaskId(retryId);
+        }
+      }} />
       {data.vps.length ? (
         <div className="deploy-layout">
           <aside className="deploy-hosts">
@@ -287,10 +296,10 @@ export default function Deploy() {
                   <Button disabled={remoteStatus === "loading" || installingFq} onClick={() => readRemote(vps.id)}>检测 fq</Button>
                   <Button variant="outline" loading={installingFq} disabled={installingFq} onClick={() => {
                     void run(async () => {
-                      const taskId = await call<string>("installFq", vps.id);
+                      const taskId = await pageTasks.submit("installFq", vps.id);
                       setInstallTaskId(taskId);
                       setInstallingFq(true);
-                    }, "fq 安装 / 修复任务已加入任务中心");
+                    }, "已提交安装 / 修复");
                   }}>
                     <RefreshCw size={14} />
                     {remoteStatus === "ready" ? "重装 / 修复 fq" : "安装 fq"}
@@ -298,7 +307,7 @@ export default function Deploy() {
                 </div>
                 {remoteStatus === "error" && <p className="deploy-inline-error"><AlertCircle size={14} />{remoteError}</p>}
                 {remoteStatus === "missing-fq" && <p className="deploy-inline-warning">未检测到 fq，请先安装后再进行域名与协议配置。</p>}
-                {installTaskId && <p className="deploy-inline-info">安装任务正在任务中心执行，完成后会自动重新检测。</p>}
+                {installTaskId && <p className="deploy-inline-info">安装完成后会自动重新检测。</p>}
               </section>
             )}
             {vps && (
@@ -357,10 +366,10 @@ export default function Deploy() {
                       disabled={installingFq}
                       onClick={() => {
                         void run(async () => {
-                          const taskId = await call<string>("installFq", vps.id);
+                          const taskId = await pageTasks.submit("installFq", vps.id);
                           setInstallTaskId(taskId);
                           setInstallingFq(true);
-                        }, "fq 安装任务已加入任务中心");
+                        }, "已提交安装");
                       }}
                     >
                       {installingFq ? "正在加入任务…" : "安装 fq"}
@@ -442,7 +451,7 @@ export default function Deploy() {
                       return { ...(existing || {}), ...config, id: protocol + "-" + access, protocol, access, port, publicPort, domain: customDomain.trim() || generatedDomain };
                     });
                     // Listener conflicts are transport-aware: TCP and UDP may share a numeric port.
-                    const taskId = await call<string>("deploy", { vpsId: vps.id, services });
+                    const taskId = await pageTasks.submit("deploy", { vpsId: vps.id, services });
                     setDeployTaskId(taskId);
                     submitted = true;
                     } finally {
@@ -450,7 +459,7 @@ export default function Deploy() {
                       setDeploying(false);
                       if (!submitted) setDeployingVpsId(null);
                     }
-                  }, "部署任务已加入队列，请在任务中心查看执行与回滚结果");
+                  }, "已提交部署");
                 }}
               >
                 <div className="section-heading"><h2>部署协议服务</h2><Badge tone="blue">sing-box</Badge></div>

@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { PageTasks, usePageTasks } from "../components/PageTasks";
+import { useEffect, useState } from "react";
 import { Plus, Globe, Shield, RefreshCw, DatabaseBackup } from "lucide-react";
 import { RemoteState, Website } from "@gungun/domain";
 import { useApp } from "../api";
@@ -10,6 +11,7 @@ interface Zone {
 }
 export default function Network() {
   const { data, call, run } = useApp();
+  const pageTasks = usePageTasks();
   const [vpsId, setVpsId] = useState("");
   const [remote, setRemote] = useState<RemoteState | null>(null);
   const [website, setWebsite] = useState<Website | null>(null);
@@ -21,6 +23,18 @@ export default function Network() {
   const [zoneId, setZoneId] = useState("");
   const [pendingRead, setPendingRead] = useState<string | null>(null);
   const [pendingSave, setPendingSave] = useState<string | null>(null);
+  const pageRuns = data?.tasks.filter((task) =>
+    pageTasks.tasks.includes(task) || (task.type === "自动续期证书" && vpsId && task.vpsId === vpsId)
+  ) ?? [];
+  const latestSuccessId = pageRuns.findLast((task) => task.vpsId === vpsId && task.state === "success")?.id;
+  useEffect(() => {
+    if (!latestSuccessId || !vpsId) return;
+    let current = true;
+    void call<RemoteState>("remoteRead", { vpsId, action: "config" }).then((state) => {
+      if (current) setRemote(state);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [call, latestSuccessId, vpsId]);
   if (!data) return null;
   const vps = data.vps.find((v) => v.id === vpsId);
   const isActionRunning = (name: string) => data.tasks.some((task) => task.vpsId === vpsId && task.type === name && ["queued", "running", "cancelling"].includes(task.state));
@@ -46,7 +60,7 @@ export default function Network() {
   };
   const action = (name: string) => {
     void run(
-      () => call("remoteAction", { vpsId, action: name }),
+      () => pageTasks.submit("remoteAction", { vpsId, action: name }),
       "任务已加入队列",
     );
   };
@@ -90,6 +104,7 @@ export default function Network() {
           </>
         }
       />
+      <PageTasks revealTaskId={pageTasks.lastSubmittedId} tasks={pageRuns} onRetry={(id) => pageTasks.submit("retryTask", { id })} />
       {vps ? (
         <>
           <div className="tag-bar">
@@ -139,7 +154,7 @@ export default function Network() {
                         title="删除远程协议服务？"
                         description="fq 将备份配置、预检查、应用并验证；失败会回滚。本机同步时会移除对应节点和受影响链路。"
                         onConfirm={() =>
-                          call("removeRemote", {
+                          pageTasks.submit("removeRemote", {
                             vpsId,
                             kind: "service",
                             id: s.id,
@@ -260,8 +275,8 @@ export default function Network() {
                   loading={data.tasks.some((task) => task.vpsId === vpsId && task.type === "部署共享伪装站" && ["queued", "running", "cancelling"].includes(task.state))}
                   disabled={!vps.zoneId || !vps.zoneName || !vps.accountId || data.tasks.some((task) => task.vpsId === vpsId && task.type === "部署共享伪装站" && ["queued", "running", "cancelling"].includes(task.state))}
                   onClick={() => void run(
-                    () => call("deployCamouflage", { vpsId }),
-                    "共享伪装站部署任务已加入任务中心",
+                    () => pageTasks.submit("deployCamouflage", { vpsId }),
+                    "已提交共享伪装站部署",
                   )}
                 >
                   {remote?.camouflage ? "检查 / 修复共享伪装站" : "部署共享伪装站"}
@@ -313,7 +328,7 @@ export default function Network() {
                         title="删除网站？"
                         description="删除远程 Caddy 路由，配置失败时回滚。DNS 记录保留，避免影响外部使用。"
                         onConfirm={() =>
-                          call("removeRemote", {
+                          pageTasks.submit("removeRemote", {
                             vpsId,
                             kind: "website",
                             id: w.id,
@@ -408,7 +423,7 @@ export default function Network() {
                     onClick={() => {
                       void run(
                         () =>
-                          call("remoteAction", {
+                          pageTasks.submit("remoteAction", {
                             vpsId,
                             action: "restore",
                             backupId,
@@ -464,7 +479,7 @@ export default function Network() {
             onSubmit={(e) => {
               e.preventDefault();
               void run(async () => {
-                await call("deploy", { vpsId, website });
+                await pageTasks.submit("deploy", { vpsId, website });
                 setWebsite(null);
               }, "网站部署任务已加入队列");
             }}

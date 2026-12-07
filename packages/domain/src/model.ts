@@ -75,9 +75,19 @@ export const nodeSchema = z.object({
   vpsId: z.string().nullable().default(null),
   serviceId: z.string().default(""),
   source: z.enum(["vps", "subscription", "manual"]).default("manual"),
+  preferredIPSourceId: z.string().min(1).optional(),
   access: z.enum(["direct", "cdn", "argo"]).default("direct"),
 });
 export type ProxyNode = z.infer<typeof nodeSchema>;
+export function preferredIPConnection(node: ProxyNode) {
+  if (node.protocol !== "vless-ws" || node.access === "direct" || node.tagId === preferredIPTag.id)
+    return null;
+  const sni = node.sni || node.host || node.address;
+  return {
+    sni, host: node.host || sni, port: node.port, path: node.path || "/",
+    tls: node.tls, insecure: node.insecure,
+  };
+}
 export const chainSchema = z
   .object({
     id: z.string().uuid(),
@@ -92,11 +102,14 @@ export type Chain = z.infer<typeof chainSchema>;
 export const tagSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1).max(80),
-  kind: z.enum(["vps", "manual", "subscription", "aggregate"]),
+  kind: z.enum(["vps", "manual", "subscription", "aggregate", "preferred-ip"]),
   tagIds: z.array(z.string()).default([]),
   url: z.string().default(""),
 });
 export type Tag = z.infer<typeof tagSchema>;
+export const preferredIPTag: Tag = {
+  id: "preferred-ips", name: "优选 IP", kind: "preferred-ip", tagIds: [], url: "",
+};
 export const serviceSchema = z
   .object({
     id: z.string().regex(/^[a-z0-9-]{1,50}$/),
@@ -297,22 +310,45 @@ export interface CloudflareIPCandidate {
   latencyMs: number;
   speedMBps: number;
   colo: string;
+  /** Current node IDs with a matching scan result, populated for the renderer. */
+  verifiedNodeIds?: string[];
+}
+export interface PreferredIPPoolEntry extends CloudflareIPCandidate {
+  verifiedProfiles: Record<string, string>;
+}
+export interface SubscriptionExportOptions {
+  source: "preferred" | "pool-only" | "original";
+  entriesPerNode: number;
+}
+export interface SubscriptionExportPreview {
+  revision: string;
+  entries: { name: string; address: string; port: number; speedMBps?: number }[];
+  chainNames: string[];
 }
 export interface CloudflareIPScanParameters {
   latencyThreads: number;
   latencyTimes: number;
   downloadCandidates: number;
   downloadDurationSeconds: number;
+  coarseDownload?: {
+    candidates: number;
+    measured: number;
+    secondsPerIP: number;
+    durationMs: number;
+  };
   testPort: number;
   maxLossRate: number;
   scanAllIPs: boolean;
   downloadUrl: string;
-  downloadSource: "custom-cloudflare-cdn" | "cloudflare-official-speed" | "cfst-default-public-redirect";
+  downloadSource: "custom-https" | "custom-cloudflare-cdn" | "cloudflare-official-speed" | "cfst-default-public-redirect";
   downloadPreflight: CloudflareIPDownloadPreflight | null;
+  addressFamily?: CloudflareIPSettings["addressFamily"];
+  customSource?: boolean;
+  retainCount?: number | null;
 }
 export interface CloudflareIPScanProgress {
   kind: "cloudflare-ip-scan-progress";
-  stage: "sources" | "prepare" | "latency" | "download" | "report";
+  stage: "sources" | "prepare" | "latency" | "probe" | "coarse" | "download" | "report";
   progress: number;
   message: string;
   officialCIDRCount?: number;
@@ -322,6 +358,12 @@ export interface CloudflareIPScanProgress {
   scanned?: number;
   total?: number;
   available?: number;
+  probeCompleted?: number;
+  probeTotal?: number;
+  probePassedIPs?: number;
+  probeProfiles?: number;
+  downloadPhase?: "recheck" | "transfer";
+  downloadDurationSeconds?: number;
   downloadCompleted?: number;
   downloadTotal?: number;
 }
@@ -338,7 +380,15 @@ export interface CloudflareIPScan {
   scannedCount: number;
   availableCount: number;
   candidateCount: number;
+  passedDownloadCount?: number;
   candidates: CloudflareIPCandidate[];
+  nodeVerification?: {
+    checkedIPs: number;
+    eligibleIPs: number;
+    /** Connection fingerprints at scan time, keyed by node ID. */
+    profiles: Record<string, string>;
+    passedByIP: Record<string, string[]>;
+  };
   parameters: CloudflareIPScanParameters;
   durationMs: number;
 }
@@ -354,5 +404,11 @@ export interface CloudflareIPSettings {
   intervalDays: number;
   /** Empty uses Cloudflare official Speed Test endpoint directly. */
   downloadUrl: string;
+  addressFamily: "ipv4" | "ipv6" | "both";
+  customIPList: string;
+  customIPUrl: string;
+  retainCount: number | null;
+  downloadDurationSeconds: number | null;
 }
-export interface CloudflareIPStatus { settings: CloudflareIPSettings; latest: CloudflareIPScan | null; history: CloudflareIPScan[]; nextScanAt: string | null; lastAttemptAt: string | null; lastError: string | null; }
+export const cloudflareIPDefaultDownloadUrl = "https://speed.cloudflare.com/__down?bytes=99999999";
+export interface CloudflareIPStatus { settings: CloudflareIPSettings; latest: CloudflareIPScan | null; history: CloudflareIPScan[]; nextScanAt: string | null; lastAttemptAt: string | null; lastError: string | null; supportsLiveScanStages?: boolean; pool?: CloudflareIPCandidate[]; }

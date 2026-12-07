@@ -6,6 +6,7 @@ import {
   Rocket,
   Network as NetworkIcon,
   Layers,
+  Radar,
   ListTodo,
   Settings as SettingsIcon,
   CircleHelp,
@@ -21,6 +22,7 @@ import Vps from "./pages/Vps";
 import Deploy from "./pages/Deploy";
 import Network from "./pages/Network";
 import Nodes from "./pages/Nodes";
+import PreferredIP from "./pages/PreferredIP";
 import Tasks from "./pages/Tasks";
 import Settings from "./pages/Settings";
 import Help from "./pages/Help";
@@ -34,7 +36,8 @@ const navigation = [
   { id: "cloudflare", label: "Cloudflare", icon: Cloud },
   { id: "network", label: "网络服务", icon: NetworkIcon },
   { id: "nodes", label: "节点与订阅", icon: Layers },
-  { id: "tasks", label: "任务中心", icon: ListTodo },
+  { id: "preferred-ip", label: "优选 IP", icon: Radar },
+  { id: "tasks", label: "任务历史", icon: ListTodo },
   { id: "settings", label: "设置", icon: SettingsIcon },
   { id: "help", label: "帮助与文档", icon: CircleHelp },
 ];
@@ -57,7 +60,7 @@ export default function App() {
       </>
     );
   const running =
-    data?.tasks.filter((t) => ["queued", "running"].includes(t.state)).length ||
+    data?.tasks.filter((t) => ["queued", "running", "cancelling"].includes(t.state)).length ||
     0;
   return (
     <div
@@ -87,9 +90,6 @@ export default function App() {
             >
               <item.icon size={18} />
               {!collapsed && <span>{item.label}</span>}
-              {item.id === "tasks" && running > 0 && (
-                <small className="nav-count">{running}</small>
-              )}
             </Button>
           ))}
         </nav>
@@ -131,6 +131,7 @@ export default function App() {
               : item.id === "cloudflare" ? <Cloudflare />
               : item.id === "network" ? <Network />
               : item.id === "nodes" ? <Nodes />
+              : item.id === "preferred-ip" ? <PreferredIP />
               : item.id === "tasks" ? <Tasks />
               : item.id === "settings" ? <Settings />
               : <Help />;

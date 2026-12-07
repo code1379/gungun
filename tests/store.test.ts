@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { Store } from "../apps/desktop/src/main/store";
-import { nodeSchema, vpsSchema, type Task } from "../packages/domain/src/index";
+import { nodeSchema, preferredIPTag, vpsSchema, type Task } from "../packages/domain/src/index";
 const stores: Store[] = [];
 const paths: string[] = [];
 function store() {
@@ -65,14 +65,14 @@ describe("SQLite 数据一致性", () => {
         tagIds: [],
       }),
     ).toThrow("原始节点");
-    expect(s.all<{ kind: string }>("tags")[0].kind).toBe("manual");
+    expect(s.get<{ kind: string }>("tags", "manual").kind).toBe("manual");
     expect(s.all("nodes")).toHaveLength(1);
   });
   it("持久化 VPS 与独立 Tag，并限制文件权限", () => {
     const s = store();
     const v = vps();
     s.saveVps(v);
-    expect(s.all("tags")).toHaveLength(1);
+    expect(s.all("tags")).toHaveLength(2);
     expect(s.snapshot().vps[0]).toEqual(v);
     expect(statSync(join(paths[0], "db.sqlite")).mode & 0o777).toBe(0o600);
     s.saveSettings({ ...s.settings(), cloudflareKey: "private-key" });
@@ -194,7 +194,18 @@ describe("SQLite 数据一致性", () => {
         });
       }),
     ).toThrow("failure");
-    expect(s.all("tags")).toHaveLength(0);
+    expect(s.all("tags")).toEqual([preferredIPTag]);
+  });
+  it("单独应用 IPv6 保留原节点的连接参数", () => {
+    const s = store();
+    s.saveTag({ id: "manual", name: "手动", kind: "manual" });
+    s.saveNode({
+      id: "edge", name: "Edge", tagId: "manual", address: "edge.example.com",
+      protocol: "vless-ws", access: "cdn", port: 443, path: "/ws", uuid: "uuid",
+    });
+    expect(s.applyPreferredIP("edge", "2606:4700::1")).toMatchObject({
+      address: "2606:4700::1", sni: "edge.example.com", host: "edge.example.com", path: "/ws", uuid: "uuid",
+    });
   });
   it("短操作统一写入任务中心并保存结果、耗时和目标 VPS", () => {
     const s = store();

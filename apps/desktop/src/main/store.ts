@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import {
   chainSchema,
   nodeSchema,
+  preferredIPTag,
   resolveTag,
   settingsSchema,
   tagSchema,
@@ -20,7 +21,9 @@ import {
   type TestResult,
   type VPS,
 } from "@gungun/domain";
+import { withPreferredAddress } from "./preferred-ip-probe";
 type Kind = "vps" | "nodes" | "tags" | "chains" | "tasks";
+
 export class Store {
   readonly db: DatabaseSync;
   private depth = 0;
@@ -39,6 +42,8 @@ export class Store {
  CREATE TABLE IF NOT EXISTS local_state(key TEXT PRIMARY KEY,data TEXT NOT NULL CHECK(json_valid(data)));
  CREATE TABLE IF NOT EXISTS resource_audit(id INTEGER PRIMARY KEY,at TEXT NOT NULL,operation TEXT NOT NULL,resource TEXT NOT NULL,ok INTEGER NOT NULL,error TEXT);
  `);
+    if (!this.all<Tag>("tags").some((tag) => tag.id === preferredIPTag.id))
+      this.putRaw("tags", preferredIPTag);
     if (!this.local<boolean>("cloudflareAuditMigrated")) {
       const legacy = this.db.prepare("SELECT at,operation,resource,ok,error FROM resource_audit ORDER BY id").all() as {
         at: string; operation: string; resource: string; ok: number; error: string | null;
@@ -180,11 +185,18 @@ export class Store {
     const n = nodeSchema.parse(input);
     const t = this.get<Tag>("tags", n.tagId);
     if (t.kind === "aggregate") throw new Error("聚合组不能直接保存节点");
+    if (t.kind === "preferred-ip" && !n.preferredIPSourceId)
+      throw new Error("请使用「从优选池添加」向此分组导入节点");
     return this.putRaw("nodes", n);
   }
   saveTag(input: unknown) {
     const t = tagSchema.parse(input);
     if (t.id === "all" || t.id === "chains") throw new Error("保留 Tag");
+    if (t.id === preferredIPTag.id || t.kind === preferredIPTag.kind) {
+      if (t.id !== preferredIPTag.id || t.kind !== preferredIPTag.kind)
+        throw new Error("优选 IP 为系统预设分组");
+      return this.putRaw("tags", preferredIPTag);
+    }
     if (t.kind === "aggregate" && this.all<ProxyNode>("nodes").some((node) => node.tagId === t.id))
       throw new Error("该分组仍有原始节点，请先移动节点，再改为动态聚合");
     const list = [...this.all<Tag>("tags").filter((x) => x.id !== t.id), t];
@@ -204,6 +216,7 @@ export class Store {
     id: string,
     confirmAffected = false,
   ) {
+    if (kind === "tags" && id === preferredIPTag.id) throw new Error("优选 IP 分组为系统预设");
     return this.transaction(() => {
       if (kind === "nodes") {
         const chains = this.affectedChains(id);
@@ -324,6 +337,31 @@ export class Store {
       return next.length;
     });
   }
+  applyPreferredIP(nodeId: string, address: string) {
+    const node = this.get<ProxyNode>("nodes", nodeId);
+    return this.saveNode(withPreferredAddress(node, address));
+  }
+
+  importPreferredIPNodes(nodes: ProxyNode[]) {
+    return this.transaction(() => {
+      const entryKey = (node: ProxyNode) => JSON.stringify([node.preferredIPSourceId, node.address]);
+      const existing = new Map(this.all<ProxyNode>("nodes").filter((node) => node.tagId === preferredIPTag.id)
+        .map((node) => [entryKey(node), node.id]));
+      let added = 0;
+      for (const node of nodes) {
+        const key = entryKey(node);
+        const previousId = existing.get(key);
+        const saved = this.saveNode({
+          ...node, id: previousId ?? randomUUID(), tagId: preferredIPTag.id,
+          vpsId: null, serviceId: "", source: "manual",
+        });
+        existing.set(key, saved.id);
+        if (!previousId) added++;
+      }
+      return { added, updated: nodes.length - added };
+    });
+  }
+
   fingerprint(address: string) {
     return this.db
       .prepare("SELECT fingerprint FROM host_keys WHERE address=?")

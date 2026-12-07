@@ -70,6 +70,7 @@ export async function desktopSSHFixture(directory) {
   let shells = 0;
   let passwordLogins = 0;
   let publicKeyLogins = 0;
+  let exportGate;
   const password = "desktop-test-password";
   const server = new Server({ hostKeys: [readFileSync(key)] }, (client) => {
     clients.add(client);
@@ -109,9 +110,14 @@ export async function desktopSSHFixture(directory) {
         const session = accept();
         session.on("pty", (accept) => accept());
         session.on("window-change", (accept) => accept?.());
-        session.on("exec", (accept, _reject, info) => {
+        session.on("exec", async (accept, _reject, info) => {
           const stream = accept();
           try {
+            if (exportGate && info.command === "/usr/local/bin/fq export --json") {
+              const gate = exportGate;
+              exportGate = undefined;
+              await gate;
+            }
             const output = executeFixtureCommand(info.command, authorizedKeysPath);
             if (output) stream.write(output);
             stream.exit(0);
@@ -140,6 +146,11 @@ export async function desktopSSHFixture(directory) {
     port: server.address().port,
     password,
     fingerprint,
+    holdNextExport() {
+      let release;
+      exportGate = new Promise((resolve) => { release = resolve; });
+      return release;
+    },
     get shells() {
       return shells;
     },

@@ -202,12 +202,12 @@ export class Orchestrator {
     }
   }
   async sync(vps: VPS, step: Step) {
-    const data = await step("SSH 读取 fq export", () =>
+    const data = await step("SSH 读取 fq export", (_report, signal) =>
       this.ssh.fq<{
         schemaVersion: number;
         hostId: string;
         nodes: ProxyNode[];
-      }>(vps, "export"),
+      }>(vps, "export", undefined, undefined, signal),
     );
     if (data.schemaVersion !== 1 || data.hostId !== vps.id)
       throw new Error(

@@ -1,3 +1,4 @@
+import { isTaskActive, PageTasks, usePageTasks } from "../components/PageTasks";
 import { ArrowUpRight, Server, Layers, Workflow, Activity } from "lucide-react";
 import { useApp } from "../api";
 import { Badge, Button, Empty, PageHeader } from "../components/ui";
@@ -7,10 +8,10 @@ export default function Dashboard({
   navigate: (page: string) => void;
 }) {
   const { data, call, run } = useApp();
+  const pageTasks = usePageTasks();
   if (!data) return null;
-  const running = data.tasks.filter(
-    (t) => t.state === "running" || t.state === "queued",
-  );
+  const running = data.tasks.filter(isTaskActive);
+  const history = data.tasks.filter((task) => !isTaskActive(task));
   return (
     <>
       <PageHeader
@@ -22,6 +23,7 @@ export default function Dashboard({
           </Button>
         }
       />
+      <PageTasks revealTaskId={pageTasks.lastSubmittedId} tasks={pageTasks.tasks} onRetry={(id) => pageTasks.submit("retryTask", { id })} />
       <div className="metrics">
         {[
           { label: "VPS", value: data.vps.length, icon: Server },
@@ -74,7 +76,7 @@ export default function Dashboard({
                   loading={data.tasks.some((task) => task.vpsId === v.id && task.type === "手动同步 VPS 节点" && ["queued", "running", "cancelling"].includes(task.state))}
                   disabled={data.tasks.some((task) => task.vpsId === v.id && task.type === "手动同步 VPS 节点" && ["queued", "running", "cancelling"].includes(task.state))}
                   onClick={() => {
-                    void run(() => call("syncVps", v.id), "同步任务已加入队列");
+                    void run(() => pageTasks.submit("syncVps", v.id), "同步任务已加入队列");
                   }}
                 >
                   {data.tasks.some((task) => task.vpsId === v.id && task.type === "手动同步 VPS 节点" && ["queued", "running", "cancelling"].includes(task.state)) ? "同步中…" : "同步节点"}
@@ -86,14 +88,14 @@ export default function Dashboard({
       )}
       <section className="section">
         <div className="section-heading">
-          <h2>最近任务</h2>
+          <h2>最近完成的操作</h2>
           <Button variant="ghost" onClick={() => navigate("tasks")}>
             查看全部 <ArrowUpRight size={15} />
           </Button>
         </div>
-        {data.tasks.length ? (
+        {history.length ? (
           <div>
-            {data.tasks
+            {history
               .slice(-5)
               .reverse()
               .map((t) => (

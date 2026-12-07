@@ -1,3 +1,4 @@
+import { PageTasks, usePageTasks } from "../components/PageTasks";
 import { useState } from "react";
 import { Plus, ChevronLeft, Terminal, ScrollText, RefreshCw, Pencil, Server, CheckCircle2, AlertCircle } from "lucide-react";
 import { VPS } from "@gungun/domain";
@@ -49,6 +50,7 @@ function parseHostKeyChallenge(error: unknown): HostKeyChallenge | null {
 }
 export default function Vps() {
   const { data, call, run } = useApp();
+  const pageTasks = usePageTasks();
   const [editing, setEditing] = useState<VPS | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [overridePublicAddress, setOverridePublicAddress] = useState(false);
@@ -173,6 +175,7 @@ export default function Vps() {
           </Button>
         }
       />
+      <PageTasks revealTaskId={pageTasks.lastSubmittedId} tasks={pageTasks.tasks} onRetry={(id) => pageTasks.submit("retryTask", { id })} />
       {current ? (
         <>
           <div className="detail-banner">
@@ -249,14 +252,14 @@ export default function Vps() {
             <Button
               loading={pendingAction === "install-fq"}
               disabled={pendingAction !== null}
-              onClick={() => runAction("install-fq", () => call("installFq", current.id), "安装任务已加入队列")}
+              onClick={() => runAction("install-fq", () => pageTasks.submit("installFq", current.id), "安装任务已加入队列")}
             >
               安装 / 更新 fq
             </Button>
             <Button
               loading={pendingAction === "sync"}
               disabled={pendingAction !== null}
-              onClick={() => runAction("sync", () => call("syncVps", current.id), "同步任务已加入队列")}
+              onClick={() => runAction("sync", () => pageTasks.submit("syncVps", current.id), "同步任务已加入队列")}
             >
               <RefreshCw size={15} />
               手动同步节点
@@ -359,10 +362,8 @@ export default function Vps() {
                   loading={pendingAction === "retire-vps"}
                   disabled={!!retirementPreview?.local.blockers.length || (removeCloudflare && !retirementPreview?.cloudflare.verified) || (uninstallRemote && !retirementPreview?.remote.canUninstall) || pendingAction !== null}
                   onClick={() => runAction("retire-vps", async () => {
-                    const taskId = await call<string>("retireVps", { vpsId: current.id, removeCloudflare, uninstallRemote });
+                    await pageTasks.submit("retireVps", { vpsId: current.id, removeCloudflare, uninstallRemote });
                     setRetirementPreview(null);
-                    setDetail({ taskId, vps: current.name });
-                    setDetailLabel("VPS 退役任务已提交，可在任务中心查看进度");
                   }, "VPS 退役任务已加入队列")}
                 >
                   {pendingAction === "retire-vps" ? "正在提交退役…" : "确认退役并删除"}

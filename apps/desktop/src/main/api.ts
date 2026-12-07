@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { randomUUID, randomBytes } from "node:crypto";
+import { randomUUID, randomBytes, createHash } from "node:crypto";
 import { readFile, writeFile, chmod } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isIP } from "node:net";
@@ -11,6 +11,7 @@ import {
   hostSchema,
   nodeSchema,
   parseSubscription,
+  preferredIPTag,
   resolveTag,
   serviceSchema,
   settingsSchema,
@@ -19,7 +20,9 @@ import {
   websiteSchema,
   type Chain,
   type ProxyNode,
+  type PreferredIPPoolEntry,
   type Service,
+  type SubscriptionExportPreview,
   type Tag,
   type Task,
   type VPS,
@@ -35,8 +38,19 @@ import { VpsRetirement } from "./vps-retirement";
 import { LocalRuntime, type ActiveProxy } from "./local-runtime";
 import { ProxyController, MacProxyAdapter } from "./system-proxy";
 import { ensureLocalCore } from "./core-download";
-import { CloudflareIPOptimizer, normalizeCFSTDownloadUrl } from "./cloudflare-ip-optimizer";
+import { CloudflareIPOptimizer, comparePreferredIPs, MAX_IP_SOURCE_BYTES, verifiedCandidatesForNode } from "./cloudflare-ip-optimizer";
+import { preferredIPProbeProfile, withPreferredAddress } from "./preferred-ip-probe";
+import { preferredIPName } from "./preferred-ip-name";
 const id = z.string().min(1).max(200);
+const exportSelection = z.object({
+  tagId: id,
+  subjectIds: z.array(id).min(1).max(10000)
+    .refine((ids) => new Set(ids).size === ids.length, "所选项目不能重复").optional(),
+  options: z.object({
+    source: z.enum(["preferred", "pool-only", "original"]),
+    entriesPerNode: z.number().int().min(1).max(30).default(1),
+  }).optional(),
+});
 const DEFAULT_SSH_KEY_PATH = "~/.ssh/id_ed25519_gungun";
 const NAMESPACE_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 function createNamespace(existing: Set<string>) {
@@ -108,8 +122,9 @@ export class API {
     const recorded = new Set([
       "saveVps", "saveNode", "saveTag", "saveChain", "delete", "saveSettings",
       "generateKey", "rotateKey", "activateSSHKey", "installSSHKey", "trustHost",
-      "sshTest", "activateProxy", "localProxyAction", "importData", "applyIP",
+      "sshTest", "activateProxy", "localProxyAction", "importData", "applyIP", "backfillPreferredIPs",
       "importSubscription", "export", "candidateIPs",
+      "importPreferredIPNodes",
     ]);
     const manualRead = operation === "remoteRead" && !!(input && typeof input === "object" && (input as Record<string, unknown>).manual === true);
     if (!recorded.has(operation) && !manualRead) return job;
@@ -159,6 +174,70 @@ export class API {
   startCloudflareIPScheduler() {
     this.cloudflareIPOptimizer.startScheduler(() => { void this.startCloudflareIPScan("自动扫描 Cloudflare IP 候选池"); });
   }
+  private subscriptionExport(selection: z.infer<typeof exportSelection>) {
+    const allNodes = this.store.all<ProxyNode>("nodes");
+    const isChain = selection.tagId === "chains";
+    let chains = isChain ? this.store.all<Chain>("chains") : [];
+    let nodes = isChain ? allNodes : resolveTag(selection.tagId, allNodes, this.store.all<Tag>("tags"));
+    if (selection.subjectIds) {
+      const ids = new Set(selection.subjectIds);
+      if (isChain) {
+        chains = chains.filter((chain) => ids.has(chain.id));
+        if (chains.length !== ids.size) throw new Error("所选代理链已发生变化，请重新选择");
+      } else {
+        nodes = nodes.filter((node) => ids.has(node.id));
+        if (nodes.length !== ids.size) throw new Error("所选节点已发生变化，请重新选择");
+      }
+    }
+    const preferred = new Map<string, { ip: PreferredIPPoolEntry; sourceName: string }>();
+    const options = selection.options;
+    if (options && !isChain) {
+      if (!selection.subjectIds && selection.tagId !== preferredIPTag.id)
+        nodes = nodes.filter((node) => !node.preferredIPSourceId);
+      if (options.source !== "original") {
+        const pool = this.cloudflareIPOptimizer.getPool().sort(comparePreferredIPs);
+        nodes = nodes.flatMap((node) => {
+          const key = preferredIPProbeProfile(node)?.key;
+          const matches = key ? pool.filter((ip) => ip.verifiedProfiles[node.id] === key).slice(0, options.entriesPerNode) : [];
+          if (!matches.length) return options.source === "preferred" ? [node] : [];
+          return matches.map((ip) => {
+            const nodeId = node.id + ":preferred:" + ip.address;
+            preferred.set(nodeId, { ip, sourceName: node.name });
+            return { ...withPreferredAddress(node, ip.address), id: nodeId, preferredIPSourceId: node.id };
+          });
+        });
+      }
+    }
+    const preferredNames = new Map<string, string>();
+    const hasPreferredName = (node: ProxyNode) => preferred.has(node.id) ||
+      (options && node.tagId === preferredIPTag.id && !!node.preferredIPSourceId);
+    if (!isChain && nodes.some(hasPreferredName)) {
+      const usedNames = new Set(nodes.filter((node) => !hasPreferredName(node))
+        .flatMap(({ name, id }) => [name, `${name} [${id}]`]));
+      nodes = nodes.map((node) => {
+        if (!hasPreferredName(node)) return node;
+        const entry = preferred.get(node.id);
+        let name = entry ? preferredIPName(entry.sourceName, entry.ip) : node.name;
+        for (let suffix = 2; usedNames.has(name); suffix++) {
+          name = entry ? preferredIPName(entry.sourceName, entry.ip, suffix) : `${node.name} (${suffix})`;
+        }
+        usedNames.add(name);
+        preferredNames.set(node.id, name);
+        return { ...node, name };
+      });
+    }
+    const preview: SubscriptionExportPreview = {
+      revision: createHash("sha256").update(JSON.stringify({
+        nodes, chains, speeds: [...preferred.values()].map(({ ip }) => ip.speedMBps),
+      })).digest("hex"),
+      entries: isChain ? [] : nodes.map(({ id, name, address, port }) => ({
+        name, address, port, speedMBps: preferred.get(id)?.ip.speedMBps,
+      })),
+      chainNames: chains.map((chain) => chain.name),
+    };
+    return { nodes, chains, preview, preferredNames };
+  }
+
   private async execute(operation: string, input: unknown): Promise<unknown> {
     const s = this.store;
     let value: unknown;
@@ -397,7 +476,10 @@ export class API {
       }
       case "cancelTask": {
         const q = z.object({ id }).parse(input);
-        return this.tasks.cancel(q.id);
+        const cancelled = this.tasks.cancel(q.id);
+        if (cancelled && q.id === this.cloudflareIPScanId)
+          this.cloudflareIPOptimizer.markCancelled();
+        return cancelled;
       }
       case "retryTask": {
         const q = z.object({ id }).parse(input);
@@ -581,8 +663,8 @@ export class API {
         const url = z.url().parse(tag.url);
         if (!/^https?:/.test(url)) throw new Error("订阅地址仅支持 HTTP/HTTPS");
         return this.tasks.submit("更新外部订阅", null, (step) =>
-          step("下载并原子更新订阅", async () => {
-            const r = await fetch(url, { signal: AbortSignal.timeout(30000) });
+          step("下载并原子更新订阅", async (_report, signal) => {
+            const r = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]) });
             if (!r.ok) throw new Error(`订阅 HTTP ${r.status}`);
             if (Number(r.headers.get("content-length")) > 8 * 1024 * 1024)
               throw new Error("订阅超过 8 MB");
@@ -601,7 +683,8 @@ export class API {
             } finally {
               await reader.cancel();
             }
-            s.importNodes(
+            signal.throwIfAborted();
+            const imported = s.importNodes(
               tag.id,
               parseSubscription(
                 Buffer.concat(chunks).toString(),
@@ -611,42 +694,38 @@ export class API {
               true,
             );
             this.notify();
+            return { imported };
           }),
         );
       }
+      case "previewSubscriptionExport":
+        return this.subscriptionExport(exportSelection.parse(input)).preview;
+      case "importPreferredIPNodes": {
+        const q = exportSelection.pick({ tagId: true, subjectIds: true }).extend({
+          entriesPerNode: z.number().int().min(1).max(30).default(1),
+          previewRevision: z.string().length(64),
+        }).parse(input);
+        const { nodes, preview } = this.subscriptionExport({
+          ...q, options: { source: "pool-only", entriesPerNode: q.entriesPerNode },
+        });
+        if (q.previewRevision !== preview.revision) throw new Error("节点或优选 IP 池已更新，请重新预览后导入");
+        if (!preview.entries.length) throw new Error("没有可导入的已验证优选入口");
+        value = s.importPreferredIPNodes(nodes);
+        break;
+      }
       case "export": {
-        const q = z
-          .object({
-            tagId: id,
-            format: z.enum(["mihomo", "base64"]),
-            subjectIds: z
-              .array(id)
-              .min(1)
-              .max(10000)
-              .refine((ids) => new Set(ids).size === ids.length, "所选项目不能重复")
-              .optional(),
-          })
-          .parse(input);
-        let chains = q.tagId === "chains" ? s.all<Chain>("chains") : [];
-        let nodes =
-          q.tagId === "chains"
-            ? s.all<ProxyNode>("nodes")
-            : resolveTag(q.tagId, s.all("nodes"), s.all("tags"));
-        if (q.subjectIds) {
-          const selectedIds = new Set(q.subjectIds);
-          if (q.tagId === "chains") {
-            chains = chains.filter((chain) => selectedIds.has(chain.id));
-            if (chains.length !== selectedIds.size)
-              throw new Error("所选代理链已发生变化，请重新选择");
-          } else {
-            nodes = nodes.filter((node) => selectedIds.has(node.id));
-            if (nodes.length !== selectedIds.size)
-              throw new Error("所选节点已发生变化，请重新选择");
-          }
-        }
+        const q = exportSelection.extend({
+          format: z.enum(["mihomo", "base64"]),
+          previewRevision: z.string().length(64).optional(),
+        }).parse(input);
+        const { nodes, chains, preview, preferredNames } = this.subscriptionExport(q);
+        if (q.options && q.previewRevision !== preview.revision)
+          throw new Error("节点或优选 IP 池已更新，请重新预览后导出");
+        if (q.options && !preview.entries.length && !preview.chainNames.length)
+          throw new Error("没有可导出的节点");
         const content =
           q.format === "mihomo"
-            ? exportMihomo(nodes, chains)
+            ? exportMihomo(nodes, chains, preferredNames)
             : exportBase64(nodes, chains.length > 0);
         if (q.format === "base64") {
           clipboard.writeText(content);
@@ -707,11 +786,13 @@ export class API {
           null,
           (step) => step(
             `测试 ${jobs.length} 项，最大并发 ${s.settings().concurrency}`,
-            async () => {
+            async (_report, signal) => {
               await pooled(jobs, s.settings().concurrency, async ({ subject, source }) => {
-                const result = await this.testGate.run(() =>
-                  this.benchmark.test(subject, nodes, source, s.settings(), q.speed),
-                );
+                if (signal.aborted) return;
+                const result = await this.testGate.run(() => signal.aborted
+                  ? Promise.resolve(null)
+                  : this.benchmark.test(subject, nodes, source, s.settings(), q.speed));
+                if (!result || signal.aborted) return;
                 s.result(result);
                 if (result.error) failed++;
                 completed++;
@@ -724,10 +805,19 @@ export class API {
         return taskId;
       }
       case "cloudflareIPStatus":
-        return this.cloudflareIPOptimizer.getStatus();
+        return this.cloudflareIPOptimizer.getStatusForUI();
       case "saveCloudflareIPSettings": {
-        const q = z.object({ autoScanEnabled: z.boolean(), intervalDays: z.literal(3), downloadUrl: z.string().max(2048).default("") }).parse(input);
-        return this.cloudflareIPOptimizer.saveSettings({ ...q, downloadUrl: normalizeCFSTDownloadUrl(q.downloadUrl) });
+        const q = z.object({
+          autoScanEnabled: z.boolean(),
+          intervalDays: z.literal(3),
+          downloadUrl: z.string().max(2048).default(""),
+          addressFamily: z.enum(["ipv4", "ipv6", "both"]).default("ipv4"),
+          customIPList: z.string().refine((value) => Buffer.byteLength(value) <= MAX_IP_SOURCE_BYTES, "IP 清单超过 512 KiB").default(""),
+          customIPUrl: z.string().max(2048).default(""),
+          retainCount: z.number().int().min(1).max(30).nullable().default(null),
+          downloadDurationSeconds: z.number().int().min(1).max(60).nullable().default(null),
+        }).parse(input);
+        return this.cloudflareIPOptimizer.getStatusForUI(this.cloudflareIPOptimizer.saveSettings(q));
       }
       case "scanCloudflareIPs":
         return this.startCloudflareIPScan();
@@ -891,11 +981,21 @@ export class API {
         return taskId;
       }
       case "applyIP": {
-        const q = z.object({ nodeId: id, address: hostSchema }).parse(input);
-        value = s.saveNode({
-          ...s.get<ProxyNode>("nodes", q.nodeId),
-          address: q.address,
-        });
+        const q = z.object({ nodeId: id, scanId: id, address: hostSchema }).parse(input);
+        const { scan, candidates } = this.cloudflareIPOptimizer.candidatesFor(q.scanId, [q.address]);
+        const node = s.get<ProxyNode>("nodes", q.nodeId);
+        const [candidate] = verifiedCandidatesForNode(scan, candidates, node);
+        if (!candidate) throw new Error("该 IP 未通过当前节点配置的验证，请重新扫描");
+        value = s.applyPreferredIP(q.nodeId, candidate.address);
+        break;
+      }
+      case "backfillPreferredIPs": {
+        const q = z.object({
+          scanId: id,
+          addresses: z.array(hostSchema).min(1).max(30),
+          mode: z.enum(["append", "replace"]),
+        }).parse(input);
+        value = this.cloudflareIPOptimizer.backfillPool(q.scanId, q.addresses, q.mode);
         break;
       }
       case "chooseKey": {
