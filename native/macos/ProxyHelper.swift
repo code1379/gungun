@@ -253,7 +253,7 @@ final class Listener: NSObject, NSXPCListenerDelegate {
         let connection = NSXPCConnection(machServiceName: serviceName, options: .privileged)
         connection.remoteObjectInterface = NSXPCInterface(with: ProxyProtocol.self)
         let semaphore = DispatchSemaphore(value: 0)
-        var result = encode(["ok": false, "error": "特权辅助程序不可用，请在设置中授权"])
+        var result = encode(["ok": false, "code": "helperUnavailable", "error": "无法连接 macOS 系统代理辅助程序"])
         connection.interruptionHandler = { semaphore.signal() }
         connection.invalidationHandler = { semaphore.signal() }
         connection.resume()

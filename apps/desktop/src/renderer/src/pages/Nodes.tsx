@@ -1,4 +1,4 @@
-import { PageTasks, usePageTasks } from "../components/PageTasks";
+import { isTaskActive, PageTasks, usePageTasks } from "../components/PageTasks";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
 import { SubscriptionExport, type SubscriptionExportRequest } from "../components/SubscriptionExport";
 import { useEffect, useState } from "react";
@@ -12,7 +12,7 @@ export default function Nodes() {
   const pageTasks = usePageTasks();
   const [tagId, setTagId] = useState("all");
   const [sourceIds, setSourceIds] = useState(["local"]);
-  const [displaySource, setDisplaySource] = useState("local");
+  const [displaySource, setDisplaySource] = useState(() => data?.nodeTests?.[0]?.items[0]?.sourceId ?? "local");
   const [selected, setSelected] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [search, setSearch] = useState("");
@@ -109,8 +109,29 @@ export default function Nodes() {
       从优选池添加
     </Button>
   );
-  const test = (speed: boolean, subjectIds?: string[]) =>
-    runAction(speed ? "test-speed" : "test-latency", () => pageTasks.submit("test", { tagId, sourceIds, speed, subjectIds }), "测速任务已加入队列");
+  const activeTests = (data.nodeTests ?? []).flatMap((progress) => {
+    const task = data.tasks.find((task) => task.id === progress.taskId);
+    return task && isTaskActive(task) ? [{ progress, task }] : [];
+  });
+  const rowTests = new Map<string, { label: string; speed: boolean }>();
+  for (const { progress, task } of activeTests) {
+    if (progress.kind !== (isChain ? "chain" : "node")) continue;
+    for (const item of progress.items) {
+      if (item.sourceId !== displaySource || item.state === "completed") continue;
+      rowTests.set(item.subjectId, {
+        label: task.state === "cancelling" ? "正在取消…" : item.state === "running" ? "测试中…" : "等待测试…",
+        speed: progress.speed,
+      });
+    }
+  }
+  const testDisabled = activeTests.length > 0 || pendingAction !== null || sourceIds.length === 0;
+  const test = (speed: boolean, subjectIds?: string[]) => {
+    if (testDisabled) return;
+    runAction(speed ? "test-speed" : "test-latency", async () => {
+      await call("test", { tagId, sourceIds, speed, subjectIds });
+      if (!sourceIds.includes(displaySource)) setDisplaySource(sourceIds[0]);
+    });
+  };
   const addNode = () => {
     let target = currentTag;
     if (!target || target.kind === "aggregate" || target.kind === "preferred-ip")
@@ -140,7 +161,6 @@ export default function Nodes() {
     });
   };
   const menuSubject = subjects.find((n) => n.id === menu?.id);
-  const activeTest = data.tasks.some((task) => ["真连接延迟测试", "多主机延迟和速度测试"].includes(task.type) && ["queued", "running", "cancelling"].includes(task.state));
   const activeSubscriptionUpdate = data.tasks.some((task) => task.type === "更新外部订阅" && ["queued", "running", "cancelling"].includes(task.state));
   return (
     <>
@@ -236,8 +256,8 @@ export default function Nodes() {
             onClick={() => {
               void test(false, batchSubjectIds);
             }}
-            loading={activeTest || pendingAction === "test-latency"}
-            disabled={!subjects.length || activeTest || pendingAction !== null}
+            loading={activeTests.some(({ progress }) => !progress.speed) || pendingAction === "test-latency"}
+            disabled={!subjects.length || testDisabled}
           >
             <Activity size={15} />
             一键测试真连接延迟
@@ -246,8 +266,8 @@ export default function Nodes() {
             onClick={() => {
               void test(true, batchSubjectIds);
             }}
-            loading={activeTest || pendingAction === "test-speed"}
-            disabled={!subjects.length || activeTest || pendingAction !== null}
+            loading={activeTests.some(({ progress }) => progress.speed) || pendingAction === "test-speed"}
+            disabled={!subjects.length || testDisabled}
           >
             <Gauge size={15} />
             一键多线程测试延迟和速度
@@ -259,6 +279,18 @@ export default function Nodes() {
             : `当前 Tag · ${subjects.length} 项`} · 并发 {data.settings.concurrency}
         </span>
       </div>
+      {activeTests.map(({ task, progress }) => (
+        <div key={task.id} className="flex items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
+          <span role="status">
+            {task.state === "cancelling" ? "正在取消测试" : "节点测试"}
+            {" · 已完成 "}{progress.items.filter((item) => item.state === "completed").length} / {progress.items.length}
+          </span>
+          <Button size="sm" variant="ghost" disabled={task.state === "cancelling" || pendingAction !== null}
+            onClick={() => runAction("cancel-test", () => call("cancelTask", { id: task.id }))}>
+            取消测试
+          </Button>
+        </div>
+      ))}
       <div className="source-toolbar">
         <span className="muted">测试主机</span>
         {[{ id: "local", name: "Mac 本机" }, ...data.vps].map((v) => (
@@ -280,6 +312,7 @@ export default function Nodes() {
         <span className="muted">显示来源</span>
         <Select
           className="inline-select"
+          aria-label="显示来源"
           value={displaySource}
           onValueChange={(value) => setDisplaySource(value)}
         >
@@ -382,6 +415,7 @@ export default function Nodes() {
             <TableBody>
               {visible.map((n) => {
                 const r = result(n.id);
+                const testing = rowTests.get(n.id);
                 const checked = selectedIds.includes(n.id);
                 return (
                   <TableRow
@@ -450,7 +484,9 @@ export default function Nodes() {
                       )}
                     </TableCell>
                     <TableCell>
-                      {r?.error ? (
+                      {testing ? (
+                        <span className="text-primary">{testing.label}</span>
+                      ) : r?.error ? (
                         <span className="error-text" title={r.error}>
                           失败
                         </span>
@@ -463,7 +499,9 @@ export default function Nodes() {
                       )}
                     </TableCell>
                     <TableCell>
-                      {r?.speedMBps != null ? (
+                      {testing?.speed ? (
+                        <span className="text-primary">{testing.label}</span>
+                      ) : r?.speedMBps != null ? (
                         `${r.speedMBps.toFixed(2)} MB/s`
                       ) : (
                         <span className="muted">—</span>
@@ -534,6 +572,7 @@ export default function Nodes() {
               编辑{isChain ? "链路" : "节点"}
             </button>
             <button
+              disabled={testDisabled}
               onClick={() => {
                 void test(false, [menu.id]);
                 setMenu(null);
@@ -542,6 +581,7 @@ export default function Nodes() {
               测试真连接延迟
             </button>
             <button
+              disabled={testDisabled}
               onClick={() => {
                 void test(true, [menu.id]);
                 setMenu(null);

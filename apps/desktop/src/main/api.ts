@@ -14,11 +14,13 @@ import {
   preferredIPTag,
   resolveTag,
   serviceSchema,
+  settingsDefaults,
   settingsSchema,
   tagSchema,
   vpsSchema,
   websiteSchema,
   type Chain,
+  type NodeTestProgress,
   type ProxyNode,
   type PreferredIPPoolEntry,
   type Service,
@@ -37,6 +39,7 @@ import { CloudflareResources } from "./cloudflare-resources";
 import { VpsRetirement } from "./vps-retirement";
 import { LocalRuntime, type ActiveProxy } from "./local-runtime";
 import { ProxyController, MacProxyAdapter } from "./system-proxy";
+import { readMacProxyServiceStatus } from "./macos-registration";
 import { ensureLocalCore } from "./core-download";
 import { CloudflareIPOptimizer, comparePreferredIPs, MAX_IP_SOURCE_BYTES, verifiedCandidatesForNode } from "./cloudflare-ip-optimizer";
 import { preferredIPProbeProfile, withPreferredAddress } from "./preferred-ip-probe";
@@ -51,7 +54,7 @@ const exportSelection = z.object({
     entriesPerNode: z.number().int().min(1).max(30).default(1),
   }).optional(),
 });
-const DEFAULT_SSH_KEY_PATH = "~/.ssh/id_ed25519_gungun";
+const DEFAULT_SSH_KEY_PATH = settingsDefaults.sshKeyPath;
 const NAMESPACE_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 function createNamespace(existing: Set<string>) {
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -79,7 +82,7 @@ export class API {
     resources: string,
     dataDir: string,
     private openWindow: (type: string, id: string) => void,
-    helperBinary?: string,
+    private readonly helperBinary?: string,
   ) {
     this.cloudflare = new CloudflareResources(store);
     this.cloudflareIPOptimizer = new CloudflareIPOptimizer(dataDir, store);
@@ -153,6 +156,7 @@ export class API {
     );
   }
   private cloudflareIPScanId: string | null = null;
+  private readonly nodeTests = new Map<string, NodeTestProgress>();
   startCloudflareIPScan(label = "手动扫描 Cloudflare IP") {
     if (this.cloudflareIPScanId) {
       const existing = this.store.all<Task>("tasks").find((task) => task.id === this.cloudflareIPScanId);
@@ -243,7 +247,20 @@ export class API {
     let value: unknown;
     switch (operation) {
       case "cloudflare": return this.cloudflare.invoke(input);
-      case "proxyStatus": return { runtime: this.proxy.runtime.snapshot(), system: this.proxy.snapshot() };
+      case "proxyStatus": {
+        const options = z.object({ includeRegistration: z.boolean().optional() }).optional().parse(input);
+        const status = {
+          runtime: this.proxy.runtime.snapshot(),
+          system: this.proxy.snapshot(),
+          supportsSystemProxy: !!this.helperBinary,
+        };
+        if (!options?.includeRegistration || !this.helperBinary) return status;
+        try {
+          return { ...status, registration: { state: readMacProxyServiceStatus(this.helperBinary) } };
+        } catch (error) {
+          return { ...status, registration: { state: "unknown", error: String(error instanceof Error ? error.message : error) } };
+        }
+      }
       case "networkServices": return this.proxy.services();
       case "authorizeProxy": return this.proxy.authorize();
       case "downloadLocalCore": await this.localCore(); return this.proxy.runtime.check();
@@ -261,14 +278,15 @@ export class API {
         const active = s.local<ActiveProxy>("activeProxy");
         if (!active) throw new Error("请先在节点或链路右键菜单中设为活动节点");
         const target = this.proxyTarget(active);
-        if (q.action === "enableSystem") await this.proxy.enable(active, target.nodes, target.chain, s.settings().localProxyPort, q.serviceId || s.settings().networkServiceId);
-        else await this.proxy.start(active, target.nodes, target.chain, s.settings().localProxyPort);
+        if (q.action === "enableSystem") return this.proxy.enable(active, target.nodes, target.chain, s.settings().localProxyPort, q.serviceId);
+        await this.proxy.start(active, target.nodes, target.chain, s.settings().localProxyPort);
         return true;
       }
       case "snapshot": {
         const snapshot = s.snapshot();
         return {
           ...snapshot,
+          nodeTests: [...this.nodeTests.values()],
           tasks: snapshot.tasks.map((task) => ({
             ...task,
             canRetry: this.tasks.canRetry(task.id),
@@ -378,7 +396,6 @@ export class API {
         return s.affectedChains(id.parse(input));
       case "saveSettings": {
         const q = settingsSchema.parse(input);
-        if (!q.sshKeyPath) q.sshKeyPath = DEFAULT_SSH_KEY_PATH;
         if (q.cloudflareKey === "********")
           q.cloudflareKey = s.settings().cloudflareKey;
         if (q.localProxyPort !== s.settings().localProxyPort && this.proxy.runtime.snapshot().state === "running") throw new Error("请先停止本机核心，再修改监听端口");
@@ -477,6 +494,8 @@ export class API {
       case "cancelTask": {
         const q = z.object({ id }).parse(input);
         const cancelled = this.tasks.cancel(q.id);
+        if (cancelled && this.nodeTests.has(q.id) && s.get<Task>("tasks", q.id).state === "cancelled")
+          this.nodeTests.delete(q.id);
         if (cancelled && q.id === this.cloudflareIPScanId)
           this.cloudflareIPOptimizer.markCancelled();
         return cancelled;
@@ -762,7 +781,7 @@ export class API {
         const selected = q.subjectIds
           ? subjects.filter((n) => q.subjectIds!.includes(n.id))
           : subjects;
-        const sources = q.sourceIds.map((source) =>
+        const sources = [...new Set(q.sourceIds)].map((source) =>
           source === "local" ? null : s.get<VPS>("vps", source),
         );
         const jobs = selected.flatMap((subject) =>
@@ -776,32 +795,50 @@ export class API {
                     )
                   : subject.vpsId !== source.id),
             )
-            .map((source) => ({ subject, source })),
+            .map((source) => {
+              const item: NodeTestProgress["items"][number] = {
+                subjectId: subject.id, sourceId: source?.id ?? "local", state: "queued",
+              };
+              return { subject, source, item };
+            }),
         );
         if (!jobs.length)
           throw new Error("没有可测试项，VPS 不能测试自己部署的节点");
-        let taskId = "", completed = 0, failed = 0;
-        taskId = this.tasks.submit(
+        let completed = 0, failed = 0;
+        const taskId = this.tasks.submit(
           q.speed ? "多主机延迟和速度测试" : "真连接延迟测试",
           null,
-          (step) => step(
-            `测试 ${jobs.length} 项，最大并发 ${s.settings().concurrency}`,
-            async (_report, signal) => {
-              await pooled(jobs, s.settings().concurrency, async ({ subject, source }) => {
-                if (signal.aborted) return;
-                const result = await this.testGate.run(() => signal.aborted
-                  ? Promise.resolve(null)
-                  : this.benchmark.test(subject, nodes, source, s.settings(), q.speed));
-                if (!result || signal.aborted) return;
-                s.result(result);
-                if (result.error) failed++;
-                completed++;
-                this.tasks.report(taskId, completed, jobs.length);
-              });
-              return { tested: completed, passed: completed - failed, failed };
-            },
-          ),
+          async (step) => {
+            try {
+              return await step(
+                `测试 ${jobs.length} 项，最大并发 ${s.settings().concurrency}`,
+                async (_report, signal) => {
+                  await pooled(jobs, s.settings().concurrency, async ({ subject, source, item }) => {
+                    if (signal.aborted) return;
+                    const result = await this.testGate.run(async () => {
+                      if (signal.aborted) return null;
+                      item.state = "running";
+                      this.notify();
+                      return this.benchmark.test(subject, nodes, source, s.settings(), q.speed);
+                    });
+                    if (!result || signal.aborted) return;
+                    s.result(result);
+                    item.state = "completed";
+                    if (result.error) failed++;
+                    completed++;
+                    this.tasks.report(taskId, completed, jobs.length);
+                  });
+                  return { tested: completed, passed: completed - failed, failed };
+                },
+              );
+            } finally {
+              this.nodeTests.delete(taskId);
+            }
+          },
         );
+        this.nodeTests.set(taskId, {
+          taskId, kind: q.tagId === "chains" ? "chain" : "node", speed: q.speed, items: jobs.map(({ item }) => item),
+        });
         return taskId;
       }
       case "cloudflareIPStatus":

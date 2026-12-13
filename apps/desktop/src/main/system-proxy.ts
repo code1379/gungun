@@ -1,7 +1,8 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { z } from "zod";
 import { readMacNetworkServices } from "./network-services";
-import { registerMacProxyService } from "./macos-registration";
+import { registerMacProxyService, type MacProxyRegistration } from "./macos-registration";
 import type { Chain, ProxyNode } from "@gungun/domain";
 import type { ActiveProxy, LocalRuntime } from "./local-runtime";
 export interface NetworkService {
@@ -32,8 +33,10 @@ const networkServiceSchema = z.object({
 });
 export interface ProxyAdapter {
   request<T>(action: string, input?: Record<string, unknown>): Promise<T>;
-  authorize(): Promise<unknown>;
+  authorize(repairIfUnloaded?: boolean): Promise<MacProxyRegistration>;
 }
+export class ProxyHelperUnavailable extends Error {}
+
 export class MacProxyAdapter implements ProxyAdapter {
   constructor(
     private binary: string | undefined,
@@ -76,7 +79,9 @@ export class MacProxyAdapter implements ProxyAdapter {
             ok: boolean;
             value: T;
             error: string;
+            code?: string;
           };
+          if (!reply.ok && reply.code === "helperUnavailable") throw new ProxyHelperUnavailable(reply.error);
           if (!reply.ok) throw new Error(reply.error);
           resolve(reply.value);
         } catch (error) {
@@ -91,8 +96,18 @@ export class MacProxyAdapter implements ProxyAdapter {
     if (action === "services") return this.readServices() as Promise<T>;
     return this.call<T>("request", { ...input, action });
   }
-  async authorize() {
-    return registerMacProxyService(this.binary);
+  async authorize(repairIfUnloaded = false) {
+    let repair = false;
+    if (repairIfUnloaded && process.platform === "darwin" && this.binary) {
+      try {
+        await promisify(execFile)("/bin/launchctl", ["print", "system/io.gungun.proxy-helper"], { timeout: 2000 });
+      } catch (error) {
+        // A loaded job might belong to another copy of Gungun. Only repair
+        // when launchd explicitly reports that no job exists with this label.
+        repair = error instanceof Error && "code" in error && error.code === 113;
+      }
+    }
+    return registerMacProxyService(this.binary, process.platform, undefined, repair);
   }
 }
 export class ProxyController {
@@ -152,12 +167,7 @@ export class ProxyController {
   }
   async authorize() {
     const result = await this.adapter.authorize();
-    if (
-      result &&
-      typeof result === "object" &&
-      "status" in result &&
-      result.status === "enabled"
-    ) {
+    if (result.status === "enabled") {
       this.status = await this.readStatus();
       this.notify();
     }
@@ -233,22 +243,33 @@ export class ProxyController {
     nodes: ProxyNode[],
     chain: Chain | undefined,
     port: number,
-    serviceId: string,
+    requestedServiceId?: string,
   ) {
-    return this.exclusive(async () => {
-      const current = await this.readStatus();
+    return this.exclusive(async (): Promise<"enabled" | "requiresApproval"> => {
+      const current = await this.readStatus().catch(async (error: unknown) => {
+        if (!(error instanceof ProxyHelperUnavailable)) throw error;
+        const registration = await this.adapter.authorize(true);
+        if (registration.status === "requiresApproval") return null;
+        try {
+          return await this.readStatus();
+        } catch (error) {
+          if (!(error instanceof ProxyHelperUnavailable)) throw error;
+          throw new Error("macOS 已允许辅助程序，但仍无法连接。请完全退出其他 Gungun 窗口，再重试系统代理。", { cause: error });
+        }
+      });
+      if (!current) return "requiresApproval";
       this.status = current;
       if (current.conflict)
         throw new Error("系统代理存在外部修改冲突，请先在设置中核验");
       if (current.enabled) {
-        if (current.serviceId === serviceId && current.port === port) return;
+        if ((!requestedServiceId || current.serviceId === requestedServiceId) && current.port === port) return "enabled";
         throw new Error("请先关闭当前系统代理，再切换服务或端口");
       }
-      const services = await this.services();
-      if (
-        !services.some((service) => service.id === serviceId && service.active)
-      )
-        throw new Error("请选择当前活动的网络服务");
+      const service = (await this.services()).find((service) =>
+        service.active && (!requestedServiceId || service.id === requestedServiceId),
+      );
+      if (!service) throw new Error("无法确定当前活动网络服务，请检查 macOS 网络连接");
+      const serviceId = service.id;
       const alreadyRunning = this.runtime.snapshot().state === "running";
       if (
         !alreadyRunning ||
@@ -285,6 +306,7 @@ export class ProxyController {
           await this.runtime.stop();
         throw new Error(`${String(error)}${rollback}`);
       }
+      return "enabled";
     });
   }
   disable() {

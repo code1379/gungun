@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
@@ -59,6 +60,10 @@ export async function desktopSSHFixture(directory) {
   const key = join(directory, "ssh-fixture-key");
   execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-f", key, "-N", ""]);
   const publicKey = readFileSync(key + ".pub", "utf8").split(" ")[1];
+  const instancePrivateKeyPath = join(directory, "oracle-instance.key");
+  execFileSync("ssh-keygen", ["-q", "-t", "rsa", "-b", "2048", "-f", instancePrivateKeyPath, "-N", ""]);
+  const instancePublicKey = Buffer.from(readFileSync(instancePrivateKeyPath + ".pub", "utf8").split(" ")[1], "base64");
+  unlinkSync(instancePrivateKeyPath + ".pub");
   const fingerprint =
     "SHA256:" +
     createHash("sha256")
@@ -71,12 +76,18 @@ export async function desktopSSHFixture(directory) {
   let passwordLogins = 0;
   let publicKeyLogins = 0;
   let exportGate;
+  let benchmarkGate;
   const password = "desktop-test-password";
   const server = new Server({ hostKeys: [readFileSync(key)] }, (client) => {
     clients.add(client);
     client.on("error", () => {});
     client.on("close", () => clients.delete(client));
     client.on("authentication", (auth) => {
+      if (auth.username === "opc") {
+        if (auth.method === "publickey" && auth.key?.data.equals(instancePublicKey)) auth.accept();
+        else auth.reject();
+        return;
+      }
       if (auth.method === "password" && auth.password === password) {
         passwordLogins++;
         auth.accept();
@@ -118,7 +129,15 @@ export async function desktopSSHFixture(directory) {
               exportGate = undefined;
               await gate;
             }
-            const output = executeFixtureCommand(info.command, authorizedKeysPath);
+            const benchmark = info.command === "/usr/local/bin/fq bench --json";
+            if (benchmark && benchmarkGate) {
+              const gate = benchmarkGate;
+              benchmarkGate = undefined;
+              await gate;
+            }
+            const output = benchmark
+              ? JSON.stringify({ latencyMs: 42, speedMBps: 3.25 })
+              : executeFixtureCommand(info.command, authorizedKeysPath);
             if (output) stream.write(output);
             stream.exit(0);
           } catch (error) {
@@ -146,9 +165,15 @@ export async function desktopSSHFixture(directory) {
     port: server.address().port,
     password,
     fingerprint,
+    instancePrivateKeyPath,
     holdNextExport() {
       let release;
       exportGate = new Promise((resolve) => { release = resolve; });
+      return release;
+    },
+    holdNextBenchmark() {
+      let release;
+      benchmarkGate = new Promise((resolve) => { release = resolve; });
       return release;
     },
     get shells() {

@@ -163,6 +163,33 @@ try {
   await expect(
     page.getByRole("cell", { name: "Smoke A", exact: true }),
   ).toBeVisible();
+  await page.getByRole("checkbox", { name: "Mac 本机", exact: true }).uncheck();
+  await page.getByRole("checkbox", { name: "Smoke NAT", exact: true }).check();
+  const smokeA = page.getByRole("row", { name: /Smoke A/ });
+  const smokeB = page.getByRole("row", { name: /Smoke B/ });
+  const releaseSingleTest = ssh.holdNextBenchmark();
+  try {
+    await smokeA.click({ button: "right" });
+    await page.getByRole("button", { name: "测试真连接延迟", exact: true }).click();
+    await expect(smokeA.getByText("测试中…", { exact: true })).toHaveCount(1);
+    await expect(smokeB.getByText("测试中…", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("测速任务已加入队列", { exact: true })).toHaveCount(0);
+  } finally {
+    releaseSingleTest();
+  }
+  await expect(smokeA.getByText("42 ms", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "取消测试" })).toHaveCount(0);
+  const releaseBatchTest = ssh.holdNextBenchmark();
+  try {
+    await page.getByRole("button", { name: "一键多线程测试延迟和速度" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "已完成 1 / 2" })).toBeVisible();
+    await expect(page.getByRole("table").getByText("测试中…", { exact: true })).toHaveCount(2);
+    await expect(page.getByRole("table").getByText("3.25 MB/s", { exact: true })).toHaveCount(1);
+  } finally {
+    releaseBatchTest();
+  }
+  await expect(page.getByRole("table").getByText("3.25 MB/s", { exact: true })).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "取消测试" })).toHaveCount(0);
   await page.getByRole("tab", { name: /链式代理/ }).click();
   await page.getByRole("button", { name: "创建链路" }).click();
   await page.getByLabel("链路名称").fill("Smoke HK → US");
@@ -173,10 +200,79 @@ try {
     page.getByRole("cell", { name: "Smoke HK → US 2 跳", exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "设置", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "首选网络服务" })).toHaveCount(0);
+  const proxyDiagnostics = page.locator("details").filter({ has: page.getByText("代理诊断", { exact: true }) });
+  await expect(proxyDiagnostics).toHaveCount(1);
+  await expect(proxyDiagnostics).toHaveJSProperty("open", false);
+  const proxyBar = page.locator('footer[aria-label="本机代理控制栏"]');
+  const systemProxySwitch = proxyBar.getByRole("switch", { name: "系统代理" });
+  await expect(systemProxySwitch).toHaveAttribute("aria-checked", "false");
+  await expect(proxyBar.getByRole("button", { name: "核心运行日志" })).toHaveCount(0);
+  if (!process.env.PACKAGED_APP) {
+    await page.getByRole("button", { name: "节点与订阅", exact: true }).click();
+    await page.getByRole("tab", { name: /链式代理/ }).click();
+    await page.getByRole("row", { name: /Smoke HK → US/ }).click({ button: "right" });
+    await page.getByRole("button", { name: "设为活动链路" }).click();
+    await expect(proxyBar.getByText("Smoke HK → US", { exact: true })).toBeVisible();
+    await page.getByRole("status").filter({ hasText: "活动节点已更新" }).getByRole("button", { name: "关闭提示" }).click();
+    await systemProxySwitch.click();
+    await expect(proxyBar.getByRole("status")).toContainText("开启系统代理需要已签名的 Gungun.app");
+    await expect(systemProxySwitch).toHaveAttribute("aria-checked", "false");
+    await expect(page.getByText("不能注册特权辅助程序", { exact: false })).toHaveCount(0);
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+  }
+  await proxyDiagnostics.getByText("代理诊断", { exact: true }).click();
+  if (!process.env.PACKAGED_APP) {
+    await expect(proxyDiagnostics.getByRole("button", { name: "启动本机 HTTP / SOCKS 代理", exact: true })).toBeEnabled();
+  }
+  await proxyDiagnostics.getByRole("button", { name: "核心运行日志", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "本机核心日志" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "本机核心日志" })).toBeHidden();
+  await proxyDiagnostics.getByText("代理诊断", { exact: true }).click();
+  const concurrency = page.getByLabel("全局最大并发");
+  const latencyUrl = page.getByLabel("真连接延迟 URL");
+  const localProxyPort = page.getByLabel("本机 mixed 监听端口");
+  await expect(localProxyPort).toHaveValue("16666");
+  const settingsTab = (name) => page.getByRole("tablist", { name: "设置分类" }).getByRole("tab", { name, exact: true });
+  await expect(settingsTab("本机代理")).toHaveAttribute("aria-selected", "true");
+  const settingsTabs = page.getByRole("tablist", { name: "设置分类" });
+  const proxyPanel = page.getByRole("tabpanel", { name: "本机代理" });
+  const tabBounds = await settingsTabs.boundingBox();
+  const panelBounds = await proxyPanel.boundingBox();
+  expect(panelBounds.y).toBeGreaterThanOrEqual(tabBounds.y + tabBounds.height);
+  expect(Math.abs(panelBounds.x - tabBounds.x)).toBeLessThan(2);
+  await localProxyPort.fill("16667");
+  await settingsTab("测速").click();
+  await expect(localProxyPort).toBeHidden();
+  await expect(concurrency).toHaveValue("10");
+  await expect(latencyUrl).toHaveValue("https://www.google.com/generate_204");
+  await concurrency.fill("8");
+  await latencyUrl.fill("https://example.test/generate_204");
+  await settingsTab("本机代理").click();
+  await expect(localProxyPort).toHaveValue("16667");
+  await page.getByRole("button", { name: "保存设置" }).click();
+  await expect.poll(async () => {
+    const { settings } = (await page.evaluate(() => window.gungun.invoke("snapshot"))).value;
+    return [settings.concurrency, settings.localProxyPort];
+  }).toEqual([8, 16667]);
+  await localProxyPort.fill("");
+  await settingsTab("测速").click();
+  await concurrency.fill("");
+  await latencyUrl.fill("");
+  await expect(concurrency).toHaveAttribute("placeholder", "10");
+  await expect(latencyUrl).toHaveAttribute("placeholder", "https://www.google.com/generate_204");
+  await page.getByRole("button", { name: "保存设置" }).click();
+  await expect(concurrency).toHaveValue("10");
+  await expect(latencyUrl).toHaveValue("https://www.google.com/generate_204");
+  await settingsTab("本机代理").click();
+  await expect(localProxyPort).toHaveValue("16666");
+  await settingsTab("测速").click();
   await page.getByLabel("全局最大并发").fill("7");
   await page.getByRole("button", { name: "保存设置" }).click();
   await mkdir("test-results", { recursive: true });
   await page.emulateMedia({ colorScheme: "light" });
+  await settingsTab("外观").click();
   await choose("应用主题", "深色");
   await page.getByRole("button", { name: "保存设置" }).click();
   await expect(page.locator("html")).toHaveClass(/dark/);
@@ -405,6 +501,7 @@ try {
   await exportDialog.getByRole("button", { name: "导出 Mihomo", exact: true }).click();
   await expect(exportDialog).toBeHidden();
   const yaml = parseYaml(await readFile(exportFile, "utf8"));
+  expect(yaml["mixed-port"]).toBe(16666);
   expect(yaml.proxies.map((node) => node.name).sort()).toEqual(expectedNames);
   expect(yaml["proxy-groups"][0].proxies.sort()).toEqual(expectedNames);
   await page.getByRole("button", { name: "优选 IP", exact: true }).click();
@@ -466,6 +563,39 @@ try {
   await expect(page.locator(".context-menu").getByText("优选 IP", { exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
   console.log("Preferred IP smoke passed: pool-only backfill, top-per-node preview, matching export and direct apply.");
+  await page.getByRole("button", { name: "VPS 管理", exact: true }).click();
+  await page.getByRole("button", { name: "添加 VPS", exact: true }).click();
+  await page.getByLabel("名称", { exact: true }).fill("Smoke Oracle");
+  await page.getByLabel("服务器地址", { exact: true }).fill("127.0.0.1");
+  await page.getByLabel("SSH 端口", { exact: true }).fill(String(ssh.port));
+  await page.getByLabel("SSH 用户", { exact: true }).fill("opc");
+  await choose("SSH 认证方式", "指定私钥文件");
+  await expect(page.getByLabel("SSH 登录密码", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "测试连接", exact: true })).toBeDisabled();
+  await app.evaluate(({ dialog }, path) => {
+    const original = dialog.showOpenDialog;
+    dialog.showOpenDialog = async () => {
+      dialog.showOpenDialog = original;
+      return { canceled: false, filePaths: [path] };
+    };
+  }, ssh.instancePrivateKeyPath);
+  await page.getByRole("button", { name: "选择文件", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "SSH 私钥文件", exact: true })).toHaveValue(ssh.instancePrivateKeyPath);
+  await page.getByRole("button", { name: "测试连接", exact: true }).click();
+  await expect(page.getByText("SSH 连接成功", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "保存 VPS", exact: true }).click();
+  await page.getByRole("button", { name: "所有主机", exact: true }).click();
+  await page.getByRole("button", { name: /Smoke Oracle/ }).click();
+  await page.getByRole("button", { name: "编辑", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "SSH 认证方式" })).toContainText("指定私钥文件");
+  await expect(page.getByRole("textbox", { name: "SSH 私钥文件", exact: true })).toHaveValue(ssh.instancePrivateKeyPath);
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  const savedAuth = await page.evaluate(() => window.gungun.invoke("snapshot"));
+  expect(savedAuth.value.vps.find((host) => host.name === "Smoke Oracle")).toMatchObject({
+    auth: "key", keyPath: ssh.instancePrivateKeyPath, password: "",
+  });
+  expect(savedAuth.value.settings.sshKeyPath).toBe(generatedKey.value.path);
+  console.log("SSH identity smoke passed: connect and save with the instance's RSA private key only.");
   // Verify a saved explicit choice survives a real application restart.
   const saved = await page.evaluate(async () => {
     const current = await window.gungun.invoke("snapshot");

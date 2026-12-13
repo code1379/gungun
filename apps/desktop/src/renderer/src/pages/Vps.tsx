@@ -1,7 +1,7 @@
 import { PageTasks, usePageTasks } from "../components/PageTasks";
 import { useState } from "react";
 import { Plus, ChevronLeft, Terminal, ScrollText, RefreshCw, Pencil, Server, CheckCircle2, AlertCircle } from "lucide-react";
-import { VPS } from "@gungun/domain";
+import { settingsDefaults, type VPS } from "@gungun/domain";
 import type { VpsRemovalPreview } from "../../../main/vps-retirement";
 import { errorText, useApp } from "../api";
 import { Badge, Button, Empty, Field, HelpTip, Modal, PageHeader, pretty, Input, Select, Checkbox } from "../components/ui";
@@ -12,6 +12,8 @@ type HostKeyChallenge = {
   fingerprint: string;
   message: string;
 };
+
+type SSHAuthMethod = "password" | "mainKey" | "privateKey";
 
 type TestResult =
   | {
@@ -52,6 +54,7 @@ export default function Vps() {
   const { data, call, run } = useApp();
   const pageTasks = usePageTasks();
   const [editing, setEditing] = useState<VPS | null>(null);
+  const [authMethod, setAuthMethod] = useState<SSHAuthMethod>("password");
   const [selected, setSelected] = useState<string | null>(null);
   const [overridePublicAddress, setOverridePublicAddress] = useState(false);
   const [testResult, setTestResult] = useState<TestResult | null>(null);
@@ -65,6 +68,22 @@ export default function Vps() {
   const [connectionStatus, setConnectionStatus] = useState<Record<string, "connected" | "failed">>({});
   if (!data) return null;
   const current = data.vps.find((v) => v.id === selected);
+  const canTestOrSave = editing && (authMethod === "password" ? !!editing.password
+    : authMethod === "privateKey" ? !!editing.keyPath.trim()
+    : true);
+  const openEditor = (vps: VPS) => {
+    setAuthMethod(vps.auth === "password" ? "password" : vps.keyPath ? "privateKey" : "mainKey");
+    setTestResult(null);
+    setOverridePublicAddress(vps.publicAddress !== vps.address);
+    setEditing(vps);
+  };
+  const connectionDraft = (vps: VPS): VPS => ({
+    ...vps,
+    publicAddress: overridePublicAddress ? vps.publicAddress : vps.address,
+    auth: authMethod === "password" ? "password" : "key",
+    keyPath: authMethod === "privateKey" ? vps.keyPath : "",
+    password: authMethod === "password" ? vps.password : "",
+  });
   const set = <K extends keyof VPS>(k: K, v: VPS[K]) =>
     setEditing((old) => (old ? { ...old, [k]: v } : old));
   const runAction = (id: string, action: () => Promise<unknown>, success = "") => {
@@ -78,8 +97,8 @@ export default function Vps() {
     }, success);
   };
   const performConnectionTest = async () => {
-    if (!editing) return;
-    const target = editing;
+    if (!editing || !canTestOrSave) return;
+    const target = connectionDraft(editing);
     try {
       let jumpSummary = "";
       if (target.jumpId) {
@@ -89,10 +108,7 @@ export default function Vps() {
         setConnectionStatus((old) => ({ ...old, [jump.id]: "connected" }));
         jumpSummary = `跳板机 ${jump.name} ${jumpResult.latencyMs} ms`;
       }
-      const result = await call<{ latencyMs: number; output: string }>("sshTest", {
-        ...target,
-        publicAddress: overridePublicAddress ? target.publicAddress : target.address,
-      });
+      const result = await call<{ latencyMs: number; output: string }>("sshTest", target);
       setConnectionStatus((old) => ({ ...old, [target.id]: "connected" }));
       setTestResult({
         status: "success",
@@ -165,9 +181,7 @@ export default function Vps() {
             loading={pendingAction === "new-vps"}
             disabled={pendingAction !== null}
             onClick={() => {
-              setTestResult(null);
-              setOverridePublicAddress(false);
-              runAction("new-vps", async () => setEditing(await call<VPS>("newVps")));
+              runAction("new-vps", async () => openEditor(await call<VPS>("newVps")));
             }}
           >
             <Plus size={16} />
@@ -220,11 +234,7 @@ export default function Vps() {
               <Badge tone="good">SSH 密钥认证已启用</Badge>
             )}
             <Button
-              onClick={() => {
-                setOverridePublicAddress(current.publicAddress !== current.address);
-                setTestResult(null);
-                setEditing(current);
-              }}
+              onClick={() => openEditor(current)}
             >
               <Pencil size={15} />
               编辑
@@ -488,14 +498,14 @@ export default function Vps() {
             <Button
               type="button"
               loading={testing}
-              disabled={testing || pendingAction !== null}
+              disabled={testing || pendingAction !== null || !canTestOrSave}
               onClick={() => { void runConnectionTest(); }}
             >
               {testing ? "测试中…" : "测试连接"}
             </Button>
             <span className="grow" />
             <Button type="button" disabled={testing || pendingAction !== null} onClick={() => setEditing(null)}>取消</Button>
-            <Button form="vps-edit-form" type="submit" variant="default" loading={pendingAction === "save-vps"} disabled={pendingAction !== null || testing}>
+            <Button form="vps-edit-form" type="submit" variant="default" loading={pendingAction === "save-vps"} disabled={pendingAction !== null || testing || !canTestOrSave}>
               {pendingAction === "save-vps" ? "保存中…" : "保存 VPS"}
             </Button>
           </>
@@ -506,13 +516,11 @@ export default function Vps() {
             id="vps-edit-form"
             onSubmit={(e) => {
               e.preventDefault();
+              if (!canTestOrSave) return;
               void run(async () => {
                 setPendingAction("save-vps");
                 try {
-                  await call("saveVps", {
-                    ...editing,
-                    publicAddress: overridePublicAddress ? editing.publicAddress : editing.address,
-                  });
+                  await call("saveVps", connectionDraft(editing));
                   setEditing(null);
                 } finally {
                   setPendingAction(null);
@@ -614,16 +622,55 @@ export default function Vps() {
                   onChange={(e) => set("username", e.target.value)}
                 />
               </Field>
-              {data.vps.some((v) => v.id === editing.id) && editing.auth === "key" ? (
-                <Field label="SSH 认证">
-                  <p className="hint">此主机已安装 Gungun 主密钥。密钥路径由「设置 → SSH 与 Tailscale」统一管理。</p>
+              <Field label="SSH 认证方式" hint={authMethod === "mainKey"
+                ? `使用远程管理中的主密钥 ${data.settings.sshKeyPath || settingsDefaults.sshKeyPath}，该公钥需已授权给这个 SSH 用户。`
+                : undefined}>
+                <Select
+                  value={authMethod}
+                  disabled={testing || pendingAction !== null}
+                  onValueChange={(value) => {
+                    setAuthMethod(value as SSHAuthMethod);
+                    setTestResult(null);
+                  }}
+                >
+                  <option value="password">密码</option>
+                  <option value="mainKey">Gungun 主密钥</option>
+                  <option value="privateKey">指定私钥文件</option>
+                </Select>
+              </Field>
+              {authMethod === "privateKey" && (
+                <Field label="SSH 私钥文件" hint="选择服务商下载的私钥，或输入它在本机的路径。Gungun 只保存路径。">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Input
+                      required
+                      aria-label="SSH 私钥文件"
+                      disabled={testing || pendingAction !== null}
+                      value={editing.keyPath}
+                      placeholder="例如 ~/.ssh/oci-instance.key"
+                      onChange={(e) => {
+                        set("keyPath", e.target.value);
+                        setTestResult(null);
+                      }}
+                    />
+                    <Button type="button" loading={pendingAction === "choose-key"}
+                      disabled={testing || pendingAction !== null}
+                      onClick={() => runAction("choose-key", async () => {
+                        const path = await call<string | null>("chooseKey");
+                        if (!path) return;
+                        setEditing((old) => old?.id === editing.id ? { ...old, keyPath: path } : old);
+                        setTestResult(null);
+                      })}>
+                      选择文件
+                    </Button>
+                  </div>
                 </Field>
-              ) : (
+              )}
+              {authMethod === "password" && (
                 <Field
                   label="SSH 登录密码"
                   help={{
                     title: "首次 SSH 登录",
-                    description: "首次添加 VPS 使用服务商提供的 SSH 密码登录。连接成功并核验主机指纹后，可以在 VPS 详情中安装本机主密钥。",
+                    description: "使用服务商提供的密码连接并核验主机指纹后，可以在 VPS 详情中安装本机主密钥。",
                     steps: [
                       "在服务商控制台或初始化邮件中找到 SSH 登录密码。",
                       "先使用密码测试并保存 VPS。",
@@ -635,11 +682,14 @@ export default function Vps() {
                   <Input
                     type="password"
                     autoComplete="off"
-                    required={editing.auth === "password"}
+                    required
                     value={editing.password}
-                    disabled={editing.auth === "key"}
-                    placeholder={editing.auth === "key" ? "已启用密钥认证" : "输入 VPS SSH 密码"}
-                    onChange={(e) => set("password", e.target.value)}
+                    disabled={testing || pendingAction !== null}
+                    placeholder="输入 VPS SSH 密码"
+                    onChange={(e) => {
+                      set("password", e.target.value);
+                      setTestResult(null);
+                    }}
                   />
                 </Field>
               )}

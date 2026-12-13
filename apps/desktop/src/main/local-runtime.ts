@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { createServer, createConnection, type AddressInfo } from "node:net";
-import { singboxConfig, type Chain, type ProxyNode } from "@gungun/domain";
+import { settingsDefaults, singboxConfig, type Chain, type ProxyNode } from "@gungun/domain";
 import { createCoreReadiness } from "./core-readiness";
 const exec = promisify(execFile);
 export interface ActiveProxy {
@@ -65,7 +65,7 @@ export class LocalRuntime {
   private queue: Promise<unknown> = Promise.resolve();
   private status: RuntimeStatus = {
     state: "stopped",
-    port: 10808,
+    port: settingsDefaults.localProxyPort,
     active: null,
     error: "",
     logs: [],

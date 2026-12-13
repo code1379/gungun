@@ -1,4 +1,4 @@
-import type { Chain, ProxyNode } from "./model";
+import { settingsDefaults, type Chain, type ProxyNode } from "./model";
 import { validateChain } from "./chains";
 
 export function toSingBox(
@@ -84,7 +84,7 @@ export function toSingBox(
 
 // Internal runtime configuration only. The subscription export UI remains
 // V2Ray Base64 / Mihomo YAML and does not expose sing-box JSON exports.
-export function singboxConfig(nodes: ProxyNode[], chain?: Chain, port = 10808) {
+export function singboxConfig(nodes: ProxyNode[], chain?: Chain, port = settingsDefaults.localProxyPort) {
   const ordered = chain ? validateChain(chain, nodes) : nodes;
   if (!ordered.length || (!chain && ordered.length !== 1))
     throw new Error("每个测速进程需要一个节点或一条代理链");

@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <ServiceManagement/ServiceManagement.h>
+#import <ServiceManagement/SMErrors.h>
 #import <Security/Security.h>
 #include <node_api.h>
 
@@ -20,6 +21,22 @@ static NSString *statusName(SMAppServiceStatus status) {
     }
 }
 
+static napi_value readServiceStatus(napi_env env, napi_callback_info) {
+    @autoreleasepool {
+        @try {
+            if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"io.gungun.desktop"])
+                return fail(env, @"辅助程序状态必须由 Gungun.app 主进程读取");
+            SMAppService *service = [SMAppService daemonServiceWithPlistName:@"io.gungun.proxy-helper.plist"];
+            napi_value result;
+            if (napi_create_string_utf8(env, statusName(service.status).UTF8String, NAPI_AUTO_LENGTH, &result) != napi_ok)
+                return fail(env, @"无法读取系统代理辅助程序状态");
+            return result;
+        } @catch (NSException *exception) {
+            return fail(env, [NSString stringWithFormat:@"读取辅助程序状态异常：%@", exception.reason]);
+        }
+    }
+}
+
 static NSString *signatureError(NSBundle *bundle) {
     SecStaticCodeRef code = nullptr;
     OSStatus status = SecStaticCodeCreateWithPath((__bridge CFURLRef)bundle.bundleURL, kSecCSDefaultFlags, &code);
@@ -33,9 +50,15 @@ static NSString *signatureError(NSBundle *bundle) {
     return [NSString stringWithFormat:@"应用代码签名或资源封装无效（Security:%d）：%@；请完全退出 Gungun，运行 pnpm package:mac:dir 重新构建带本地签名的应用，再运行 pnpm test:macos-bundle 检查。Bundle：%@", (int)status, message ?: @"未知签名错误", bundle.bundlePath];
 }
 
-static napi_value registerService(napi_env env, napi_callback_info) {
+static napi_value registerService(napi_env env, napi_callback_info callbackInfo) {
     @autoreleasepool {
         @try {
+            size_t argc = 1;
+            napi_value args[1];
+            bool repair = false;
+            if (napi_get_cb_info(env, callbackInfo, &argc, args, nullptr, nullptr) != napi_ok ||
+                (argc == 1 && napi_get_value_bool(env, args[0], &repair) != napi_ok))
+                return fail(env, @"辅助程序注册参数无效");
             NSBundle *bundle = NSBundle.mainBundle;
             if (![bundle.bundleIdentifier isEqualToString:@"io.gungun.desktop"])
                 return fail(env, [NSString stringWithFormat:@"辅助程序注册必须由 Gungun.app 主进程执行；当前 Bundle：%@（%@）", bundle.bundleIdentifier ?: @"unknown", bundle.bundlePath]);
@@ -59,7 +82,11 @@ static napi_value registerService(napi_env env, napi_callback_info) {
             SMAppService *service = [SMAppService daemonServiceWithPlistName:@"io.gungun.proxy-helper.plist"];
             // notFound describes service lookup, not necessarily a missing plist.
             // After verifying bundle files, attempt registration and keep NSError.
-            if (service.status != SMAppServiceStatusEnabled && service.status != SMAppServiceStatusRequiresApproval) {
+            BOOL reregister = repair && service.status == SMAppServiceStatusEnabled;
+            if (reregister && ![service unregisterAndReturnError:&error] &&
+                (![error.domain isEqualToString:@"SMAppServiceErrorDomain"] || error.code != kSMErrorJobNotFound))
+                return fail(env, [NSString stringWithFormat:@"无法清理旧的系统代理辅助程序登记：%@ (%@:%ld)；Bundle：%@", error.localizedDescription, error.domain, (long)error.code, bundle.bundlePath]);
+            if (reregister || (service.status != SMAppServiceStatusEnabled && service.status != SMAppServiceStatusRequiresApproval)) {
                 error = nil;
                 BOOL registered = [service registerAndReturnError:&error];
                 if (!registered && service.status != SMAppServiceStatusRequiresApproval && service.status != SMAppServiceStatusEnabled)
@@ -87,7 +114,9 @@ static napi_value registerService(napi_env env, napi_callback_info) {
 static napi_value init(napi_env env, napi_value exports) {
     napi_value method;
     if (napi_create_function(env, "registerService", NAPI_AUTO_LENGTH, registerService, nullptr, &method) != napi_ok ||
-        napi_set_named_property(env, exports, "registerService", method) != napi_ok)
+        napi_set_named_property(env, exports, "registerService", method) != napi_ok ||
+        napi_create_function(env, "readServiceStatus", NAPI_AUTO_LENGTH, readServiceStatus, nullptr, &method) != napi_ok ||
+        napi_set_named_property(env, exports, "readServiceStatus", method) != napi_ok)
         return fail(env, @"无法初始化系统代理注册模块");
     return exports;
 }

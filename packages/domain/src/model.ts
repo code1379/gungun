@@ -229,26 +229,42 @@ export interface Task {
   createdAt: string;
   updatedAt: string;
 }
+function defaultIfBlank<T extends z.ZodType>(schema: T) {
+  return z.preprocess(
+    (value) => typeof value === "string" && !value.trim() ? undefined : value,
+    schema,
+  );
+}
+
 export const settingsSchema = z.object({
-  localProxyPort: z.number().int().min(1024).max(65535).default(10808),
+  localProxyPort: defaultIfBlank(z.number().int().min(1024).max(65535).default(16666)),
   networkServiceId: z.string().default(""),
-  theme: z.enum(["system", "light", "dark"]).default("system"),
-  concurrency: z.number().int().min(1).max(50).default(10),
-  latencyUrl: z.url().default("https://www.google.com/generate_204"),
-  downloadUrl: z
-    .url()
-    .default("https://speed.cloudflare.com/__down?bytes=10000000"),
-  downloadBytes: z.number().int().min(100000).max(100000000).default(10000000),
-  timeoutMs: z.number().int().min(3000).max(120000).default(20000),
+  theme: defaultIfBlank(z.enum(["system", "light", "dark"]).default("system")),
+  concurrency: defaultIfBlank(z.number().int().min(1).max(50).default(10)),
+  latencyUrl: defaultIfBlank(z.url().default("https://www.google.com/generate_204")),
+  downloadUrl: defaultIfBlank(z.url().default("https://speed.cloudflare.com/__down?bytes=10000000")),
+  downloadBytes: defaultIfBlank(z.number().int().min(100000).max(100000000).default(10000000)),
+  timeoutMs: defaultIfBlank(z.number().int().min(3000).max(120000).default(20000)),
   cloudflareEmail: z.string().default(""),
   cloudflareKey: z.string().default(""),
-  sshKeyPath: z.string().default("~/.ssh/id_ed25519_gungun"),
+  sshKeyPath: defaultIfBlank(z.string().default("~/.ssh/id_ed25519_gungun")),
   acmeEmail: z.string().default(""),
-  fqDownloadMode: z.enum(["auto", "release", "sftp"]).default("auto"),
-  fqDownloadMinSpeedKBps: z.number().int().min(16).max(10240).default(128),
-  fqDownloadSlowSeconds: z.number().int().min(5).max(60).default(15),
+  fqDownloadMode: defaultIfBlank(z.enum(["auto", "release", "sftp"]).default("auto")),
+  fqDownloadMinSpeedKBps: defaultIfBlank(z.number().int().min(16).max(10240).default(128)),
+  fqDownloadSlowSeconds: defaultIfBlank(z.number().int().min(5).max(60).default(15)),
 });
 export type Settings = z.infer<typeof settingsSchema>;
+export const settingsDefaults = settingsSchema.parse({});
+export interface NodeTestProgress {
+  taskId: string;
+  kind: TestResult["kind"];
+  speed: boolean;
+  items: {
+    subjectId: string;
+    sourceId: string;
+    state: "queued" | "running" | "completed";
+  }[];
+}
 export interface Snapshot {
   activeProxy?: { kind: "node" | "chain"; id: string } | null;
   vps: VPS[];
@@ -256,6 +272,7 @@ export interface Snapshot {
   chains: Chain[];
   tags: Tag[];
   tasks: Task[];
+  nodeTests?: NodeTestProgress[];
   results: TestResult[];
   settings: Settings;
 }

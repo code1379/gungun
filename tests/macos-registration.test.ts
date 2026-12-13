@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { registerMacProxyService } from "../apps/desktop/src/main/macos-registration";
+import { readMacProxyServiceStatus, registerMacProxyService } from "../apps/desktop/src/main/macos-registration";
 
 const helper =
   "/Applications/Gungun 测试.app/Contents/MacOS/gungun-proxy-helper";
@@ -10,6 +10,15 @@ const result = {
     "/Applications/Gungun 测试.app/Contents/Library/LaunchDaemons/io.gungun.proxy-helper.plist",
 };
 describe("主进程系统代理注册边界（原生接口为模拟，非 macOS 授权验收）", () => {
+  it.each(["notRegistered", "requiresApproval", "enabled", "notFound", "unknown"])(
+    "只读返回当前辅助程序状态 %s",
+    (status) => {
+      const registerService = vi.fn();
+      const readServiceStatus = vi.fn(() => status);
+      expect(readMacProxyServiceStatus(helper, "darwin", () => ({ readServiceStatus, registerService }))).toBe(status);
+      expect(registerService).not.toHaveBeenCalled();
+    },
+  );
   it("直接加载 app 外置的 Node-API 模块并调用，支持空格与中文路径", () => {
     const registerService = vi.fn(() => JSON.stringify(result));
     const load = vi.fn(() => ({ registerService }));
@@ -26,6 +35,11 @@ describe("主进程系统代理注册边界（原生接口为模拟，非 macOS 
           JSON.stringify({ ...result, status: "requiresApproval" }),
       })),
     ).toEqual({ ...result, status: "requiresApproval" });
+  });
+  it("仅在明确请求修复时向原生模块传递修复标记", () => {
+    const registerService = vi.fn(() => JSON.stringify(result));
+    expect(registerMacProxyService(helper, "darwin", () => ({ registerService }), true)).toEqual(result);
+    expect(registerService).toHaveBeenCalledExactlyOnceWith(true);
   });
   it("非 macOS 或开发模式不会加载注册模块", () => {
     const load = vi.fn();

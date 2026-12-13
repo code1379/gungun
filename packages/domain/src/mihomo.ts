@@ -1,5 +1,5 @@
 import { stringify } from "yaml";
-import type { Chain, ProxyNode } from "./model";
+import { settingsDefaults, type Chain, type ProxyNode } from "./model";
 import { validateChain } from "./chains";
 export function toMihomo(n: ProxyNode, name = n.name): Record<string, unknown> {
   const base: Record<string, unknown> = {
@@ -71,7 +71,7 @@ export function exportMihomo(nodes: ProxyNode[], chains: Chain[] = [], namesById
     names.push(parts.at(-1)!.name);
   }
   return stringify({
-    "mixed-port": 10808,
+    "mixed-port": settingsDefaults.localProxyPort,
     "allow-lan": false,
     mode: "rule",
     proxies,

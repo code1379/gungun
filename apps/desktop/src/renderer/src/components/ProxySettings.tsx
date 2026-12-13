@@ -1,26 +1,38 @@
-import { useEffect, useState } from "react";
-import type { Settings } from "@gungun/domain";
+import { useState } from "react";
+import { settingsDefaults } from "@gungun/domain";
 import { useApp } from "../api";
-import { Button, Field, Input } from "./ui";
-import NetworkServicePicker, {
-  useNetworkServices,
-} from "./NetworkServicePicker";
+import { Badge, Button, Field, Input, Modal } from "./ui";
+import { useNetworkServices } from "./useNetworkServices";
+import { useProxyStatus } from "./useProxyStatus";
+
+const registrationLabels = {
+  enabled: { text: "已安装并授权", tone: "good" },
+  requiresApproval: { text: "已安装，待系统批准", tone: "blue" },
+  notRegistered: { text: "未安装", tone: "neutral" },
+  notFound: { text: "未安装", tone: "neutral" },
+  unknown: { text: "状态不可用", tone: "neutral" },
+} as const;
+
 export default function ProxySettings({
-  values,
-  update,
+  port,
+  onPortChange,
 }: {
-  values: Settings;
-  update: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
+  port: number | "";
+  onPortChange: (port: number | "") => void;
 }) {
-  const { call, run } = useApp();
+  const { data, call, run } = useApp();
   const network = useNetworkServices();
   const services = network.services;
   const [busy, setBusy] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [result, setResult] = useState("");
-  useEffect(() => {
-    void network.reload();
-  }, [network.reload]);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const { status, refresh } = useProxyStatus(diagnosticsOpen || logsOpen, true);
+  const registration = status?.registration;
+  const registrationLabel = registration ? registrationLabels[registration.state] : null;
+  const running = status?.runtime.state === "running";
+  const coreBusy = busy || status?.runtime.state === "starting" || status?.runtime.state === "switching";
   const execute = (id: string, fn: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(true);
@@ -37,95 +49,125 @@ export default function ProxySettings({
       <div className="form-grid">
         <Field
           label="本机 mixed 监听端口"
-          hint="HTTP 和 SOCKS 共用 127.0.0.1；修改前请先停止本机核心。"
+          hint={`默认 ${settingsDefaults.localProxyPort}。HTTP 和 SOCKS 共用 127.0.0.1，修改前请先停止本机核心。`}
         >
           <Input
             type="number"
             min={1024}
             max={65535}
-            value={values.localProxyPort}
-            onChange={(e) => update("localProxyPort", Number(e.target.value))}
-          />
-        </Field>
-        <Field label="首选网络服务">
-          <NetworkServicePicker
-            {...network}
-            allowAuto
-            value={values.networkServiceId}
-            onValueChange={(id) => update("networkServiceId", id)}
+            value={port}
+            placeholder={String(settingsDefaults.localProxyPort)}
+            onChange={(e) => onPortChange(e.target.value === "" ? "" : e.target.valueAsNumber)}
           />
         </Field>
       </div>
-      <div className="toolbar wrap">
+      <p className="hint">开启系统代理时会自动启动本机核心，并使用 macOS 当前的主网络服务。</p>
+      <details onToggle={(event) => {
+        if (event.target !== event.currentTarget) return;
+        const open = event.currentTarget.open;
+        setDiagnosticsOpen(open);
+        if (open) void network.reload();
+      }}>
+        <summary>代理诊断</summary>
+        <div className="toolbar wrap">
+          {status?.supportsSystemProxy === false && <Button type="button" disabled={coreBusy || (!running && !data?.activeProxy)}
+            loading={busyAction === "start" || busyAction === "stop"}
+            onClick={() => {
+              const action = running ? "stop" : "start";
+              execute(action, async () => {
+                await call("localProxyAction", { action });
+                await refresh();
+              });
+            }}>
+            {running ? "停止本机 HTTP / SOCKS 代理" : "启动本机 HTTP / SOCKS 代理"}
+          </Button>}
+          <Button type="button" onClick={() => setLogsOpen(true)}>核心运行日志</Button>
+        </div>
+        <div className="toolbar wrap">
+          <Button
+            type="button"
+            loading={busyAction === "download-core"}
+            disabled={busy}
+            onClick={() =>
+              execute("download-core", async () => {
+                await call("downloadLocalCore");
+                setResult("本机 sing-box 1.14.4 已通过版本检查");
+              })
+            }
+          >
+            下载 / 检查本机核心
+          </Button>
+          {status?.supportsSystemProxy && <><Button
+            type="button"
+            loading={busyAction === "authorize"}
+            disabled={busy}
+            onClick={() =>
+              execute("authorize", async () => {
+                try { await call("authorizeProxy"); }
+                finally { await refresh(); }
+              })
+            }
+          >
+            安装 / 授权系统代理辅助程序
+          </Button>
+          <span role="status" aria-label="辅助程序安装状态" title={registration?.error}>
+            <Badge tone={registrationLabel?.tone}>{registrationLabel?.text ?? "正在读取状态"}</Badge>
+          </span></>}
+        </div>
+        {registration?.state === "requiresApproval" &&
+          <p className="hint">请在 macOS「系统设置 → 通用 → 登录项与扩展」中允许 Gungun 的后台辅助程序。</p>}
+        {result && (
+          <p role="status" className="hint py-2">
+            {result}
+          </p>
+        )}
+        {status?.runtime.error && <p role="alert" className="error-text">{status.runtime.error}</p>}
+        {status?.supportsSystemProxy === false
+          ? <p className="hint">
+              {running && <>本机代理正在监听 <code>127.0.0.1:{status.runtime.port}</code>。请在需要使用代理的应用中手动填写这个地址。{" "}</>}
+              开启 macOS 系统代理需要已签名的 Gungun.app。
+            </p>
+          : status?.system.error && <p role="alert" className="error-text">{status.system.error}</p>}
+        {network.loading && <p role="status" className="hint">正在读取网络服务…</p>}
+        {network.error && <p role="alert" className="error-text">读取网络服务失败：{network.error}</p>}
+        {!network.loading && !network.error && !services.length &&
+          <p className="hint">未发现已启用的网络服务。</p>}
         <Button
-          loading={busyAction === "download-core"}
-          disabled={busy}
-          onClick={() =>
-            execute("download-core", async () => {
-              await call("downloadLocalCore");
-              setResult("本机 sing-box 1.14.4 已通过版本检查");
-            })
-          }
-        >
-          下载 / 检查本机核心
-        </Button>
-        <Button
-          loading={busyAction === "authorize"}
-          disabled={busy}
-          onClick={() =>
-            execute("authorize", async () => {
-              const result = await call<{
-                status: "enabled" | "requiresApproval";
-              }>("authorizeProxy");
-              setResult(
-                result.status === "enabled"
-                  ? "系统代理辅助程序已授权"
-                  : "请在 macOS 系统设置 → 通用 → 登录项与扩展中允许 Gungun 后台辅助程序，然后重试",
-              );
-            })
-          }
-        >
-          安装 / 授权系统代理辅助程序
-        </Button>
-        <Button
+          type="button"
           disabled={busy || network.loading}
           loading={network.loading}
           onClick={() => void network.reload()}
         >
           刷新网络服务
         </Button>
-      </div>
-      {result && (
-        <p role="status" className="hint py-2">
-          {result}
-        </p>
-      )}
-      <p className="hint">
-        系统代理需要已签名安装的
-        Gungun.app；网络服务查询在开发模式下也可使用。首次授权由系统处理，后续开关通过辅助程序复用授权，不保存管理员密码。
-      </p>
-      {services.map((s) => (
-        <details key={s.id}>
-          <summary>{s.name} 当前代理设置</summary>
-          <p className="hint">服务 ID：{s.id}</p>
-          <pre className="output">{JSON.stringify(s.proxies, null, 2)}</pre>
-        </details>
-      ))}
-      <Button
-        variant="ghost"
-        loading={busyAction === "proxy-conflict"}
-        disabled={busy}
-        onClick={() => {
-          if (
-            window.confirm(
-              "仅在你已核验并手动处理 macOS 网络代理设置后继续。此操作会放弃发生冲突的旧恢复记录，保留当前系统配置。确认？",
+        {services.map((s) => (
+          <details key={s.id}>
+            <summary>{s.name} 当前代理设置</summary>
+            <p className="hint">服务 ID：{s.id}</p>
+            <pre className="output">{JSON.stringify(s.proxies, null, 2)}</pre>
+          </details>
+        ))}
+        <Button
+          type="button"
+          variant="ghost"
+          loading={busyAction === "proxy-conflict"}
+          disabled={busy}
+          onClick={() => {
+            if (
+              window.confirm(
+                "仅在你已核验并手动处理 macOS 网络代理设置后继续。此操作会放弃发生冲突的旧恢复记录，保留当前系统配置。确认？",
+              )
             )
-          )
-            execute("proxy-conflict", () => call("acknowledgeProxyConflict", true));
-        }}
-      >
-        {busyAction === "proxy-conflict" ? "正在解除恢复记录…" : "已手动处理冲突，解除旧恢复记录"}
-      </Button>
+              execute("proxy-conflict", () => call("acknowledgeProxyConflict", true));
+          }}
+        >
+          {busyAction === "proxy-conflict" ? "正在解除恢复记录…" : "已手动处理冲突，解除旧恢复记录"}
+        </Button>
+      </details>
+      <Modal open={logsOpen} onClose={() => setLogsOpen(false)} wide title="本机核心日志">
+        <pre className="output max-h-96 overflow-auto">{status?.runtime.logs.join("") || "暂无运行日志"}</pre>
+        <p className="hint">日志保留本次应用会话的最近内容，节点凭据会被脱敏。</p>
+      </Modal>
     </section>
   );
 }

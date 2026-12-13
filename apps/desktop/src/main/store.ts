@@ -7,6 +7,7 @@ import {
   nodeSchema,
   preferredIPTag,
   resolveTag,
+  settingsDefaults,
   settingsSchema,
   tagSchema,
   validateChain,
@@ -265,14 +266,12 @@ export class Store {
       // the same Google 204 endpoint as v2rayN.
       latencyUrl:
         parsed.latencyUrl === "https://www.gstatic.com/generate_204"
-          ? "https://www.google.com/generate_204"
+          ? settingsDefaults.latencyUrl
           : parsed.latencyUrl,
-      sshKeyPath: parsed.sshKeyPath || "~/.ssh/id_ed25519_gungun",
     };
   }
   saveSettings(input: unknown) {
     const s = settingsSchema.parse(input);
-    if (!s.sshKeyPath) s.sshKeyPath = "~/.ssh/id_ed25519_gungun";
     this.db
       .prepare(
         "INSERT INTO settings(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",

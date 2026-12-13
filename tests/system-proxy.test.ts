@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ProxyController,
+  ProxyHelperUnavailable,
   type ProxyAdapter,
   type SystemProxyStatus,
 } from "../apps/desktop/src/main/system-proxy";
@@ -36,12 +37,13 @@ function fixture() {
     error: "",
   };
   const adapter: ProxyAdapter = {
-    authorize: async () => {},
+    authorize: async () => ({ status: "enabled", bundlePath: "/test/Gungun.app", plistPath: "/test/daemon.plist" }),
     request: async <T>(action: string) => {
       calls.push(action);
       if (action === "status") return status as T;
       if (action === "services")
         return [
+          { id: "usb", name: "USB LAN", active: false, proxies: {} },
           {
             id: "wifi",
             name: "Wi-Fi",
@@ -87,9 +89,50 @@ function fixture() {
 }
 const active = { kind: "node" as const, id: "node" };
 describe("系统代理事务编排（模拟辅助程序，不能替代 macOS 实机验收）", () => {
-  it("先启动核心再设置网络；关闭先恢复网络再停止核心", async () => {
+  it("首次打开会请求辅助程序授权，等待批准时保持关闭，批准后可再次开启", async () => {
     const f = fixture();
-    await f.controller.enable(active, [], undefined, 10808, "wifi");
+    const request = f.adapter.request.bind(f.adapter);
+    let approved = false;
+    f.adapter.request = async <T>(action: string, input?: Record<string, unknown>) => {
+      if (action === "status" && !approved) throw new ProxyHelperUnavailable("无法连接");
+      return request<T>(action, input);
+    };
+    const registration = await f.adapter.authorize();
+    const authorize = vi.spyOn(f.adapter, "authorize").mockResolvedValue({ ...registration, status: "requiresApproval" });
+    await expect(f.controller.enable(active, [], undefined, 10808)).resolves.toBe("requiresApproval");
+    expect(f.controller.snapshot().enabled).toBe(false);
+    expect(f.runtime.start).not.toHaveBeenCalled();
+    expect(f.calls).not.toContain("enable");
+
+    approved = true;
+    await expect(f.controller.enable(active, [], undefined, 10808)).resolves.toBe("enabled");
+    expect(authorize).toHaveBeenCalledExactlyOnceWith(true);
+    expect(f.controller.snapshot().enabled).toBe(true);
+    await f.controller.shutdown();
+  });
+  it("注册立即生效时一次点击即可开启", async () => {
+    const f = fixture();
+    vi.spyOn(f.adapter, "request").mockRejectedValueOnce(new ProxyHelperUnavailable("无法连接"));
+    const authorize = vi.spyOn(f.adapter, "authorize");
+    await expect(f.controller.enable(active, [], undefined, 10808)).resolves.toBe("enabled");
+    expect(authorize).toHaveBeenCalledExactlyOnceWith(true);
+    expect(f.controller.snapshot().enabled).toBe(true);
+    await f.controller.shutdown();
+  });
+  it("授权后助手仍未加载时不启动核心或写网络设置", async () => {
+    const f = fixture();
+    vi.spyOn(f.adapter, "request").mockRejectedValue(new ProxyHelperUnavailable("无法连接"));
+    const authorize = vi.spyOn(f.adapter, "authorize");
+    await expect(f.controller.enable(active, [], undefined, 10808)).rejects.toThrow("macOS 已允许辅助程序，但仍无法连接");
+    expect(authorize).toHaveBeenCalledExactlyOnceWith(true);
+    expect(f.runtime.start).not.toHaveBeenCalled();
+    expect(f.calls).not.toContain("enable");
+  });
+  it("自动选中主网络服务；先启动核心再设置网络，关闭时先恢复网络", async () => {
+    const f = fixture();
+    const request = vi.spyOn(f.adapter, "request");
+    await f.controller.enable(active, [], undefined, 10808);
+    expect(request).toHaveBeenCalledWith("enable", { serviceId: "wifi", port: 10808 });
     expect(f.calls.indexOf("core-start")).toBeLessThan(
       f.calls.indexOf("enable"),
     );
@@ -98,6 +141,15 @@ describe("系统代理事务编排（模拟辅助程序，不能替代 macOS 实
       f.calls.indexOf("core-stop"),
     );
     expect(f.controller.snapshot().enabled).toBe(false);
+  });
+  it("未找到主网络服务时不启动核心或写入系统代理", async () => {
+    const f = fixture();
+    const request = f.adapter.request.bind(f.adapter);
+    f.adapter.request = async <T>(action: string, input?: Record<string, unknown>) =>
+      action === "services" ? [] as T : request<T>(action, input);
+    await expect(f.controller.enable(active, [], undefined, 10808)).rejects.toThrow("活动网络服务");
+    expect(f.runtime.start).not.toHaveBeenCalled();
+    expect(f.calls).not.toContain("enable");
   });
   it("独立运行核心被系统代理复用，关闭系统代理不停止独立核心", async () => {
     const f = fixture();

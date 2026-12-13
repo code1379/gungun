@@ -43,6 +43,7 @@ const navigation = [
 ];
 export default function App() {
   const [page, setPage] = useState("dashboard");
+  const [settingsTab, setSettingsTab] = useState("proxy");
   const [visitedPages, setVisitedPages] = useState<Set<string>>(() => new Set(["dashboard"]));
   const navigate = (id: string) => {
     setVisitedPages((current) => new Set(current).add(id));
@@ -133,12 +134,15 @@ export default function App() {
               : item.id === "nodes" ? <Nodes />
               : item.id === "preferred-ip" ? <PreferredIP />
               : item.id === "tasks" ? <Tasks />
-              : item.id === "settings" ? <Settings />
+              : item.id === "settings" ? <Settings tab={settingsTab} onTabChange={setSettingsTab} />
               : <Help />;
             return <section key={item.id} className="page-panel absolute inset-0 overflow-auto px-7 py-7" hidden={page !== item.id}>{content}</section>;
           })}
         </div>
-        <ProxyBar openSettings={() => setPage("settings")} />
+        <ProxyBar openSettings={() => {
+          setSettingsTab("proxy");
+          navigate("settings");
+        }} />
       </main>
       <Feedback />
     </div>
