@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { settingsDefaults } from "@gungun/domain";
+import { localCoreSchema, settingsDefaults, type LocalCore } from "@gungun/domain";
 import { useApp } from "../api";
-import { Badge, Button, Field, Input, Modal } from "./ui";
+import { Badge, Button, Field, Input, Modal, Select } from "./ui";
 import { useNetworkServices } from "./useNetworkServices";
 import { useProxyStatus } from "./useProxyStatus";
 
@@ -14,9 +14,13 @@ const registrationLabels = {
 } as const;
 
 export default function ProxySettings({
+  core,
+  onCoreChange,
   port,
   onPortChange,
 }: {
+  core: LocalCore;
+  onCoreChange: (core: LocalCore) => void;
   port: number | "";
   onPortChange: (port: number | "") => void;
 }) {
@@ -43,10 +47,16 @@ export default function ProxySettings({
   return (
     <section className="section settings-section">
       <h2>本机代理</h2>
-      <p>
-        使用 sing-box 1.14.4。系统代理复用同一个本机核心，支持 macOS 13 及以上。
-      </p>
       <div className="form-grid">
+        <Field label="本机代理内核" hint="用于本机连接节点和本机测速。更换前请先停止本机代理。">
+          <Select aria-label="本机代理内核" value={core} disabled={busy} onValueChange={(value) => {
+            onCoreChange(localCoreSchema.parse(value));
+            setResult("");
+          }}>
+            <option value="sing-box">sing-box</option>
+            <option value="mihomo">mihomo</option>
+          </Select>
+        </Field>
         <Field
           label="本机 mixed 监听端口"
           hint={`默认 ${settingsDefaults.localProxyPort}。HTTP 和 SOCKS 共用 127.0.0.1，修改前请先停止本机核心。`}
@@ -70,7 +80,7 @@ export default function ProxySettings({
       }}>
         <summary>代理诊断</summary>
         <div className="toolbar wrap">
-          {status?.supportsSystemProxy === false && <Button type="button" disabled={coreBusy || (!running && !data?.activeProxy)}
+          {(running || status?.supportsSystemProxy === false) && <Button type="button" disabled={coreBusy || (!running && !data?.activeProxy)}
             loading={busyAction === "start" || busyAction === "stop"}
             onClick={() => {
               const action = running ? "stop" : "start";
@@ -90,12 +100,12 @@ export default function ProxySettings({
             disabled={busy}
             onClick={() =>
               execute("download-core", async () => {
-                await call("downloadLocalCore");
-                setResult("本机 sing-box 1.14.4 已通过版本检查");
+                const checked = await call<{ core: LocalCore; version: string }>("downloadLocalCore", core);
+                setResult(`${checked.core} ${checked.version} 已通过版本检查`);
               })
             }
           >
-            下载 / 检查本机核心
+            下载 / 检查 {core}
           </Button>
           {status?.supportsSystemProxy && <><Button
             type="button"
@@ -165,6 +175,7 @@ export default function ProxySettings({
         </Button>
       </details>
       <Modal open={logsOpen} onClose={() => setLogsOpen(false)} wide title="本机核心日志">
+        {running && <p className="hint">正在运行 {status.runtime.core} {status.runtime.version}</p>}
         <pre className="output max-h-96 overflow-auto">{status?.runtime.logs.join("") || "暂无运行日志"}</pre>
         <p className="hint">日志保留本次应用会话的最近内容，节点凭据会被脱敏。</p>
       </Modal>

@@ -9,6 +9,7 @@ import {
   exportBase64,
   exportMihomo,
   hostSchema,
+  localCoreSchema,
   nodeSchema,
   parseSubscription,
   preferredIPTag,
@@ -20,6 +21,7 @@ import {
   vpsSchema,
   websiteSchema,
   type Chain,
+  type LocalCore,
   type NodeTestProgress,
   type ProxyNode,
   type PreferredIPPoolEntry,
@@ -41,6 +43,7 @@ import { LocalRuntime, type ActiveProxy } from "./local-runtime";
 import { ProxyController, MacProxyAdapter } from "./system-proxy";
 import { readMacProxyServiceStatus } from "./macos-registration";
 import { ensureLocalCore } from "./core-download";
+import { coreReleases } from "./local-core";
 import { CloudflareIPOptimizer, comparePreferredIPs, MAX_IP_SOURCE_BYTES, verifiedCandidatesForNode } from "./cloudflare-ip-optimizer";
 import { preferredIPProbeProfile, withPreferredAddress } from "./preferred-ip-probe";
 import { preferredIPName } from "./preferred-ip-name";
@@ -75,7 +78,7 @@ export class API {
   readonly retirement: VpsRetirement;
   readonly cloudflareIPOptimizer: CloudflareIPOptimizer;
   readonly proxy: ProxyController;
-  private localCore: () => Promise<string>;
+  private localCore: (core: LocalCore, download?: boolean) => Promise<string>;
   constructor(
     readonly store: Store,
     private notify: () => void,
@@ -86,10 +89,11 @@ export class API {
   ) {
     this.cloudflare = new CloudflareResources(store);
     this.cloudflareIPOptimizer = new CloudflareIPOptimizer(dataDir, store);
-    this.localCore = () => ensureLocalCore(resources, dataDir, true);
+    this.localCore = (core, download) => ensureLocalCore(resources, dataDir, download, core);
     this.proxy = new ProxyController(new LocalRuntime(
-      () => ensureLocalCore(resources, dataDir), join(dataDir, "local-runtime"), notify,
+      this.localCore, join(dataDir, "local-runtime"), notify,
       join(dirname(resources), "helpers", "core-supervisor.cjs"), () => store.settings().latencyUrl,
+      () => store.settings().localCore,
     ), new MacProxyAdapter(helperBinary), notify);
     this.testGate = new ConcurrencyGate(() => store.settings().concurrency);
     this.ssh = new SSH(store);
@@ -110,10 +114,7 @@ export class API {
       join(dataDir, "acme"),
     );
     this.benchmark = new Benchmark(
-      join(
-        resources,
-        `sing-box-${process.platform}-${process.arch === "x64" ? "amd64" : process.arch}`,
-      ),
+      this.localCore,
       this.ssh,
     );
   }
@@ -263,7 +264,11 @@ export class API {
       }
       case "networkServices": return this.proxy.services();
       case "authorizeProxy": return this.proxy.authorize();
-      case "downloadLocalCore": await this.localCore(); return this.proxy.runtime.check();
+      case "downloadLocalCore": {
+        const core = localCoreSchema.optional().parse(input) ?? s.settings().localCore;
+        await this.localCore(core, true);
+        return { core, version: coreReleases[core].version };
+      }
       case "acknowledgeProxyConflict": await this.proxy.acknowledge(z.literal(true).parse(input)); return true;
       case "activateProxy": {
         const active = z.object({ kind: z.enum(["node", "chain"]), id }).parse(input);
@@ -396,9 +401,13 @@ export class API {
         return s.affectedChains(id.parse(input));
       case "saveSettings": {
         const q = settingsSchema.parse(input);
+        const previous = s.settings();
         if (q.cloudflareKey === "********")
-          q.cloudflareKey = s.settings().cloudflareKey;
-        if (q.localProxyPort !== s.settings().localProxyPort && this.proxy.runtime.snapshot().state === "running") throw new Error("请先停止本机核心，再修改监听端口");
+          q.cloudflareKey = previous.cloudflareKey;
+        if (this.proxy.runtime.snapshot().state === "running") {
+          if (q.localProxyPort !== previous.localProxyPort) throw new Error("请先停止本机核心，再修改监听端口");
+          if (q.localCore !== previous.localCore) throw new Error("请先停止本机代理，再更改内核");
+        }
         value = s.saveSettings(q);
         value = { ...q, cloudflareKey: q.cloudflareKey ? "********" : "" };
         break;

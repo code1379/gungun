@@ -236,7 +236,10 @@ function defaultIfBlank<T extends z.ZodType>(schema: T) {
   );
 }
 
+export const localCoreSchema = z.enum(["sing-box", "mihomo"]);
+export type LocalCore = z.infer<typeof localCoreSchema>;
 export const settingsSchema = z.object({
+  localCore: localCoreSchema.default("sing-box"),
   localProxyPort: defaultIfBlank(z.number().int().min(1024).max(65535).default(16666)),
   networkServiceId: z.string().default(""),
   theme: defaultIfBlank(z.enum(["system", "light", "dark"]).default("system")),

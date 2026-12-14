@@ -17,8 +17,10 @@ import {
   LocalRuntime,
   redactLog,
 } from "../apps/desktop/src/main/local-runtime";
-import { nodeSchema, type Chain } from "../packages/domain/src/index";
+import { nodeSchema, settingsDefaults, type Chain, type LocalCore } from "../packages/domain/src/index";
 import { createCoreReadiness } from "../apps/desktop/src/main/core-readiness";
+import { Benchmark } from "../apps/desktop/src/main/benchmark";
+import type { SSH } from "../apps/desktop/src/main/ssh";
 const exec = promisify(execFile);
 const core =
   process.env.SING_BOX_BINARY ||
@@ -29,6 +31,7 @@ const supervisor = resolve("resources/helpers/core-supervisor.cjs");
 const target = createServer((_req, res) => {
   res.end("actual-local-proxy");
 });
+
 let dir: string;
 let originPort: number;
 let serverPort: number;
@@ -221,4 +224,37 @@ describe("本机 sing-box 1.14.4 真实进程", () => {
       "private-snell-secret",
     );
   });
+});
+
+it.skipIf(!process.env.MIHOMO_BINARY)("真实 mihomo 连接现有 sing-box 节点、双跳和本机测速，失败保留当前代理", async () => {
+  const mihomo = resolve(process.env.MIHOMO_BINARY!);
+  const resolveCore = async (engine: LocalCore) => engine === "mihomo" ? mihomo : core;
+  const origin = `http://127.0.0.1:${originPort}/`;
+  let engine: LocalCore = "sing-box";
+  const runtime = new LocalRuntime(resolveCore, join(dir, "mihomo-runtime"), undefined, supervisor, () => origin, () => engine);
+  const chain: Chain = { id: "mihomo-chain", name: "Two hops", nodeIds: ["one", "two"] };
+  try {
+    await runtime.start(active, [node()], undefined, listenPort);
+    engine = "mihomo";
+    await expect(runtime.start(active, [{ ...node(), password: "wrong-password" }], undefined, listenPort))
+      .rejects.toThrow("验证失败");
+    expect(runtime.snapshot().core).toBe("sing-box");
+    expect(await proxyRequest(listenPort, "http")).toBe("actual-local-proxy");
+
+    await runtime.start(active, [node()], undefined, listenPort);
+    expect(runtime.snapshot()).toMatchObject({ core: "mihomo", version: "1.19.35" });
+    expect(await proxyRequest(listenPort, "http")).toBe("actual-local-proxy");
+    expect(await proxyRequest(listenPort, "socks5h")).toBe("actual-local-proxy");
+    await runtime.start({ kind: "chain", id: chain.id }, [node(), node("two")], chain, listenPort);
+    expect(await proxyRequest(listenPort, "socks5h")).toBe("actual-local-proxy");
+
+    const benchmark = new Benchmark(resolveCore, {} as SSH);
+    const measured = await benchmark.measure([node()], undefined, null, {
+      ...settingsDefaults, localCore: "mihomo", latencyUrl: origin,
+    }, false);
+    expect(measured.error).toBeNull();
+    expect(measured.latencyMs).toBeGreaterThan(0);
+  } finally {
+    await runtime.stop();
+  }
 });

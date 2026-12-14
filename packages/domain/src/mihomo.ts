@@ -59,6 +59,20 @@ export function chainProxies(chain: Chain, nodes: ProxyNode[]) {
     return p;
   });
 }
+export function mihomoConfig(nodes: ProxyNode[], chain?: Chain, port = settingsDefaults.localProxyPort) {
+  if (!chain && nodes.length !== 1)
+    throw new Error("本机代理需要一个节点或一条代理链");
+  const proxies = chain ? chainProxies(chain, nodes) : [toMihomo(nodes[0], "gungun-outbound")];
+  return {
+    "mixed-port": port,
+    "allow-lan": false,
+    "bind-address": "127.0.0.1",
+    "log-level": "warning",
+    mode: "rule",
+    proxies,
+    rules: [`MATCH,${proxies.at(-1)!.name}`, "MATCH,REJECT"],
+  };
+}
 export function exportMihomo(nodes: ProxyNode[], chains: Chain[] = [], namesById?: ReadonlyMap<string, string>) {
   if (!nodes.length && !chains.length) throw new Error("没有可导出的节点");
   const proxies: Record<string, unknown>[] = chains.length

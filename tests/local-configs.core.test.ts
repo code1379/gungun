@@ -7,9 +7,12 @@ import { tmpdir } from "node:os";
 import { randomUUID, randomBytes } from "node:crypto";
 import {
   nodeSchema,
+  mihomoConfig,
   singboxConfig,
+  type LocalCore,
   type Protocol,
 } from "../packages/domain/src/index";
+import { coreCommand } from "../apps/desktop/src/main/local-core";
 const exec = promisify(execFile);
 const core =
   process.env.SING_BOX_BINARY ||
@@ -38,17 +41,14 @@ const node = (protocol: Protocol) =>
     shortId: "aabb",
     alpn: protocol === "tuic" ? ["h3"] : [],
   });
-async function check(config: unknown) {
+async function check(config: unknown, engine: LocalCore = "sing-box", binary = core) {
   const directory = await mkdtemp(join(tmpdir(), "gungun-config-check-"));
   try {
-    await writeFile(join(directory, "config.json"), JSON.stringify(config), {
+    const command = coreCommand(engine, directory);
+    await writeFile(command.configPath, JSON.stringify(config), {
       mode: 0o600,
     });
-    await exec(
-      core,
-      ["check", "-D", directory, "-c", join(directory, "config.json")],
-      { timeout: 10000 },
-    );
+    await exec(binary, command.check, { env: command.env, timeout: 10000 });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -90,5 +90,11 @@ describe("sing-box 1.14.4 实际配置语法校验（不代表真实协议连接
         }),
       ).toThrow();
     }
+  });
+});
+
+describe.skipIf(!process.env.MIHOMO_BINARY)("mihomo 现有节点配置校验", () => {
+  it.each(protocols)("%s 转换后通过官方核心检查", async (protocol) => {
+    await check(mihomoConfig([node(protocol)]), "mihomo", process.env.MIHOMO_BINARY!);
   });
 });

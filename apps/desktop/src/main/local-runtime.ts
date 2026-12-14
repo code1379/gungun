@@ -10,8 +10,9 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { createServer, createConnection, type AddressInfo } from "node:net";
-import { settingsDefaults, singboxConfig, type Chain, type ProxyNode } from "@gungun/domain";
+import { settingsDefaults, type Chain, type LocalCore, type ProxyNode } from "@gungun/domain";
 import { createCoreReadiness } from "./core-readiness";
+import { checkCoreVersion, coreCommand, localCoreConfig } from "./local-core";
 const exec = promisify(execFile);
 export interface ActiveProxy {
   kind: "node" | "chain";
@@ -24,6 +25,7 @@ export interface RuntimeStatus {
   error: string;
   logs: string[];
   version: string;
+  core: LocalCore | null;
 }
 export async function availablePort(port = 0) {
   const server = createServer();
@@ -50,6 +52,7 @@ export function redactLog(line: string, secrets: string[] = []) {
     );
 }
 interface Running {
+  engine: LocalCore;
   child: ChildProcess;
   dir: string;
   config: Record<string, unknown>;
@@ -70,15 +73,17 @@ export class LocalRuntime {
     error: "",
     logs: [],
     version: "",
+    core: null,
   };
   private initialized = false;
   onUnexpected: () => Promise<void> = async () => {};
   constructor(
-    private core: () => Promise<string>,
+    private core: (engine: LocalCore) => Promise<string>,
     private directory: string,
     private notify = () => {},
     private supervisor?: string,
     private verifyURL?: () => string,
+    private selectedCore: () => LocalCore = () => "sing-box",
   ) {}
   snapshot(): RuntimeStatus {
     return { ...this.status, logs: [...this.status.logs] };
@@ -114,44 +119,40 @@ export class LocalRuntime {
     }
     this.initialized = true;
   }
-  async check() {
-    const path = await this.core();
-    const { stdout } = await exec(path, ["version"], {
-      timeout: 10000,
-      maxBuffer: 65536,
-    });
-    if (!/^sing-box version 1\.14\.4(?:\s|$)/m.test(stdout))
-      throw new Error("本机核心必须为 sing-box 1.14.4");
-    this.status.version = "1.14.4";
-    this.emit();
-    return path;
-  }
   private async prepare(
+    engine: LocalCore,
     config: Record<string, unknown>,
     active: ActiveProxy,
     port: number,
     secrets: string[],
   ) {
     await this.initialize();
-    const core = await this.check();
+    const core = await this.core(engine);
+    const version = await checkCoreVersion(core, engine);
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
     await chmod(this.directory, 0o700);
     const dir = await mkdtemp(join(this.directory, "run-"));
     let probe: Awaited<ReturnType<typeof createCoreReadiness>> | undefined;
     try {
       const runtimeConfig = structuredClone(config);
-      probe = await createCoreReadiness(runtimeConfig);
-      await writeFile(join(dir, "config.json"), JSON.stringify(runtimeConfig), {
+      probe = await createCoreReadiness(runtimeConfig, engine);
+      const command = coreCommand(engine, dir);
+      // JSON is a YAML subset and keeps configuration serialization identical across engines.
+      await writeFile(command.configPath, JSON.stringify(runtimeConfig), {
         mode: 0o600,
       });
-      await exec(core, ["check", "-D", dir, "-c", join(dir, "config.json")], {
+      await exec(core, command.check, {
+        env: command.env,
         timeout: 15000,
         maxBuffer: 65536,
       }).catch(() => {
-        throw new Error("sing-box 配置校验失败；当前正常代理保持运行");
+        throw new Error(`${engine} 配置校验失败；当前正常代理保持运行`);
       });
       return {
         core,
+        engine,
+        version,
+        command,
         dir,
         config,
         stopProbe: probe.close,
@@ -167,20 +168,13 @@ export class LocalRuntime {
     }
   }
   private async launch(prepared: Awaited<ReturnType<LocalRuntime["prepare"]>>) {
-    const args = [
-      "run",
-      "--disable-color",
-      "-D",
-      prepared.dir,
-      "-c",
-      join(prepared.dir, "config.json"),
-    ];
+    const { start: args, env } = prepared.command;
     const child = this.supervisor
       ? spawn(process.execPath, [this.supervisor, prepared.core, ...args], {
-          env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+          env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
           stdio: ["pipe", "pipe", "pipe"],
         })
-      : spawn(prepared.core, args, { stdio: ["pipe", "pipe", "pipe"] });
+      : spawn(prepared.core, args, { env, stdio: ["pipe", "pipe", "pipe"] });
     const run: Running = {
       ...prepared,
       child,
@@ -229,7 +223,7 @@ export class LocalRuntime {
       if (run.intentional || this.running !== run) return;
       this.running = undefined;
       this.status.state = "error";
-      this.status.error = "本机 sing-box 意外退出";
+      this.status.error = `本机 ${run.engine} 意外退出`;
       this.emit();
       try {
         await this.onUnexpected();
@@ -246,7 +240,7 @@ export class LocalRuntime {
       const deadline = Date.now() + 5000;
       while (true) {
         if (exited)
-          throw new Error("sing-box 启动失败，请查看已脱敏的运行日志");
+          throw new Error(`${run.engine} 启动失败，请查看已脱敏的运行日志`);
         try {
           await this.socksGreeting(prepared.port);
           break;
@@ -316,7 +310,9 @@ export class LocalRuntime {
     chain: Chain | undefined,
     port: number,
   ) {
-    const base = singboxConfig(nodes, chain, port) as Record<string, unknown>;
+    const engine = this.selectedCore();
+    const config = localCoreConfig[engine];
+    const base = config(nodes, chain, port);
     const secrets = nodes.flatMap((n) => [
       n.password,
       n.uuid,
@@ -334,7 +330,8 @@ export class LocalRuntime {
       const trialPort = await availablePort();
       trial = await this.launch(
         await this.prepare(
-          singboxConfig(nodes, chain, trialPort) as Record<string, unknown>,
+          engine,
+          config(nodes, chain, trialPort),
           active,
           trialPort,
           secrets,
@@ -342,7 +339,7 @@ export class LocalRuntime {
       );
       await this.dispose(trial);
       trial = undefined;
-      candidate = await this.prepare(base, active, port, secrets);
+      candidate = await this.prepare(engine, base, active, port, secrets);
       if (!old || old.port !== port) await availablePort(port);
       if (old) {
         old.intentional = true;
@@ -350,6 +347,7 @@ export class LocalRuntime {
         this.running = undefined;
       }
       const run = await this.launch(candidate);
+      const version = candidate.version;
       candidate = undefined;
       this.running = run;
       this.status = {
@@ -357,6 +355,8 @@ export class LocalRuntime {
         state: "running",
         active,
         port,
+        core: engine,
+        version,
         error: "",
       };
       this.emit();
@@ -375,6 +375,7 @@ export class LocalRuntime {
           // Old files were removed only after keeping the in-memory config and secrets.
           const restored = await this.launch(
             await this.prepare(
+              old.engine,
               structuredClone(old.config),
               old.active,
               old.port,
@@ -405,6 +406,8 @@ export class LocalRuntime {
       }
       this.status.state = "stopped";
       this.status.active = null;
+      this.status.core = null;
+      this.status.version = "";
       this.emit();
     });
   }

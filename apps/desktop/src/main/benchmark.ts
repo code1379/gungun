@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import {
   singboxConfig,
   type Chain,
+  type LocalCore,
   type ProxyNode,
   type Settings,
   type TestResult,
@@ -15,6 +16,7 @@ import {
 } from "@gungun/domain";
 import { shellQuote, type SSH } from "./ssh";
 import { createCoreReadiness } from "./core-readiness";
+import { coreCommand, localCoreConfig } from "./local-core";
 const exec = promisify(execFile);
 export interface Measurement {
   latencyMs: number;
@@ -157,7 +159,7 @@ function median(values: number[]): number {
 
 export class Benchmark {
   constructor(
-    private corePath: string,
+    private corePath: string | ((engine: LocalCore) => Promise<string>),
     private ssh: SSH,
   ) {}
 
@@ -279,12 +281,10 @@ export class Benchmark {
       downloadURL.pathname === "/__down"
     )
       downloadURL.searchParams.set("bytes", String(settings.downloadBytes));
-    const config = singboxConfig(nodes, chain, await freePort());
     const snellNode =
       !chain && nodes.length === 1 && nodes[0].protocol === "snell"
         ? nodes[0]
         : undefined;
-    if (snellNode || process.env.GUNGUN_CORE_DEBUG) config.log.level = "debug";
     let snellTcpReachable = false;
     if (!source && snellNode) {
       try {
@@ -296,7 +296,10 @@ export class Benchmark {
         );
       }
     }
-    if (source)
+    const port = await freePort();
+    if (source) {
+      const config = singboxConfig(nodes, chain, port);
+      if (snellNode || process.env.GUNGUN_CORE_DEBUG) config.log.level = "debug";
       return this.ssh.fq<Measurement>(source, "bench", {
         config,
         latencyUrl: settings.latencyUrl,
@@ -305,15 +308,24 @@ export class Benchmark {
         timeoutMs: settings.timeoutMs,
         speed,
       });
+    }
+    const engine = settings.localCore;
+    const path = typeof this.corePath === "string" ? this.corePath : await this.corePath(engine);
+    const config: Record<string, unknown> = localCoreConfig[engine](nodes, chain, port);
+    if (snellNode || process.env.GUNGUN_CORE_DEBUG) {
+      if (engine === "mihomo") config["log-level"] = "debug";
+      else config.log = { level: "debug", timestamp: true };
+    }
     const dir = await mkdtemp(join(tmpdir(), "gungun-bench-"));
     let child: ReturnType<typeof spawn> | undefined;
     let runtimeLog = "";
     let readiness: Awaited<ReturnType<typeof createCoreReadiness>> | undefined;
     try {
-      readiness = await createCoreReadiness(config);
-      const path = join(dir, "config.json");
-      await writeFile(path, JSON.stringify(config), { mode: 0o600 });
-      child = spawn(this.corePath, ["run", "--disable-color", "-D", dir, "-c", path], {
+      readiness = await createCoreReadiness(config, engine);
+      const command = coreCommand(engine, dir);
+      await writeFile(command.configPath, JSON.stringify(config), { mode: 0o600 });
+      child = spawn(path, command.start, {
+        env: command.env,
         stdio: ["ignore", "pipe", "pipe"],
       });
       for (const stream of [child.stdout, child.stderr])
@@ -331,7 +343,6 @@ export class Benchmark {
       });
       await readiness.wait(() => exited);
       if (processError) throw processError;
-      const port = config.inbounds[0].listen_port;
       // Match v2rayN's real-delay method: two requests over one reusable
       // proxy connection, 100 ms apart, and report the faster successful sample.
       const latencyCommon = [

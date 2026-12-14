@@ -122,7 +122,12 @@ export default function Settings({ tab, onTabChange }: {
             </TabsList>
           </div>
           <TabsContent value="proxy">
-            <ProxySettings port={values.localProxyPort} onPortChange={(port) => update("localProxyPort", port)} />
+            <ProxySettings
+              core={values.localCore}
+              onCoreChange={(core) => update("localCore", core)}
+              port={values.localProxyPort}
+              onPortChange={(port) => update("localProxyPort", port)}
+            />
           </TabsContent>
           <TabsContent value="appearance">
             <section className="section settings-section">

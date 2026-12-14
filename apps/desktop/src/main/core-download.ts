@@ -12,32 +12,32 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
-import release from "../../../../resources/core-release.json";
+import { gunzipSync } from "node:zlib";
+import type { LocalCore } from "@gungun/domain";
+import { checkCoreVersion, coreReleases } from "./local-core";
 const exec = promisify(execFile);
 export async function ensureLocalCore(
   resources: string,
   dataDir: string,
   download = false,
+  core: LocalCore = "sing-box",
 ) {
+  const release = coreReleases[core];
   const platform = process.platform;
   const arch = process.arch === "x64" ? "amd64" : process.arch;
-  const name = `sing-box-${platform}-${arch}`;
+  const name = `${core}-${platform}-${arch}`;
   for (const path of [join(resources, name), join(dataDir, "core", name)]) {
     try {
       await access(path);
-      const { stdout } = await exec(path, ["version"], {
-        timeout: 10000,
-        maxBuffer: 65536,
-      });
-      if (stdout.startsWith(`sing-box version ${release.version}\n`))
-        return path;
+      await checkCoreVersion(path, core);
+      return path;
     } catch {
       /* Try the downloaded copy. */
     }
   }
   if (!download)
-    throw new Error("本机 sing-box 尚未安装，请在设置中下载并检查核心");
-  if (!["darwin", "linux"].includes(platform))
+    throw new Error(`本机 ${core} 尚未安装，请在设置中下载并检查核心`);
+  if (!["darwin", "linux"].includes(platform) || !["arm64", "amd64"].includes(arch))
     throw new Error("当前平台不支持本机核心");
   const directory = join(dataDir, "core");
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -58,7 +58,9 @@ export async function ensureLocalCore(
         size: number;
       }[];
     };
-    const archive = `sing-box-${release.version}-${platform}-${arch}.tar.gz`;
+    const archive = core === "mihomo"
+      ? `${name}${arch === "amd64" ? "-v1" : ""}-v${release.version}.gz`
+      : `sing-box-${release.version}-${platform}-${arch}.tar.gz`;
     const asset = metadata.assets.find((a) => a.name === archive);
     if (
       !asset?.digest?.startsWith("sha256:") ||
@@ -79,26 +81,19 @@ export async function ensureLocalCore(
         asset.digest
     )
       throw new Error("核心文件 SHA256 / 长度校验失败");
-    await writeFile(join(temp, "core.tar.gz"), bytes, { mode: 0o600 });
-    await exec(
-      "/usr/bin/tar",
-      [
-        "-xzf",
-        join(temp, "core.tar.gz"),
-        "-C",
-        temp,
-        `sing-box-${release.version}-${platform}-${arch}/sing-box`,
-      ],
-      { timeout: 30000 },
-    );
-    const binary = await readFile(
-      join(temp, `sing-box-${release.version}-${platform}-${arch}/sing-box`),
-    );
     const stage = join(temp, name);
+    let binary: Buffer;
+    if (core === "mihomo") {
+      binary = gunzipSync(bytes, { maxOutputLength: 128 * 1024 * 1024 });
+    } else {
+      const archivePath = join(temp, "core.tar.gz");
+      const member = `sing-box-${release.version}-${platform}-${arch}/sing-box`;
+      await writeFile(archivePath, bytes, { mode: 0o600 });
+      await exec("/usr/bin/tar", ["-xzf", archivePath, "-C", temp, member], { timeout: 30000 });
+      binary = await readFile(join(temp, member));
+    }
     await writeFile(stage, binary, { mode: 0o700 });
-    const { stdout } = await exec(stage, ["version"], { timeout: 10000 });
-    if (!stdout.startsWith(`sing-box version ${release.version}\n`))
-      throw new Error("核心版本校验失败");
+    await checkCoreVersion(stage, core);
     await rename(stage, join(directory, name));
     return join(directory, name);
   } finally {
