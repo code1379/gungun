@@ -329,8 +329,40 @@ it.skipIf(!process.env.MIHOMO_BINARY)("导出经真实 mihomo 实测后把可连
   }
   const reachable = await testVpnGateExport(config, resolve(process.env.MIHOMO_BINARY!), supervisor);
   expect([...reachable]).toEqual(["VPN Gate 前置", "VPN Gate JP 2"]);
-  expect(orderVpnGateExport(config, "JP", reachable)["proxy-groups"][0].proxies)
+  expect(orderVpnGateExport(config, "JP", reachable)["proxy-groups"].find((group) => group.name === "日本家宽 · 自动切换")?.proxies)
     .toEqual(["VPN Gate JP 2", "VPN Gate JP 1", "REJECT"]);
+  const manual = vpnGateConfig({ ...profile, manual: { JP: `127.0.0.1:${deadPort}` } }, node(), "JP");
+  manual.proxies = config.proxies;
+  expect(() => orderVpnGateExport(manual, "JP", reachable)).toThrow("手动指定的节点未通过测速");
+  const work = await mkdtemp(join(dir, "vpn-gate-manual-"));
+  try {
+    for (const candidate of [manual, orderVpnGateExport(config, "JP", reachable)]) {
+      const port = await availablePort();
+      candidate["mixed-port"] = port;
+      for (const group of candidate["proxy-groups"]) {
+        if (group.type === "fallback") group.url = `http://127.0.0.1:${originPort}/`;
+      }
+      const readiness = await createCoreReadiness(candidate, "mihomo");
+      const command = coreCommand("mihomo", work);
+      let child: ReturnType<typeof spawn> | undefined;
+      try {
+        await writeFile(command.configPath, JSON.stringify(candidate), { mode: 0o600 });
+        child = spawn(resolve(process.env.MIHOMO_BINARY!), command.start, { env: command.env, stdio: "ignore" });
+        await readiness.wait(() => child?.exitCode !== null);
+        if (candidate === manual) await expect(proxyRequest(port, "http")).rejects.toThrow();
+        else await expect(proxyRequest(port, "http")).resolves.toBe("actual-local-proxy");
+      } finally {
+        if (child && child.exitCode === null && !child.signalCode) {
+          const stopped = once(child, "exit");
+          child.kill();
+          await stopped;
+        }
+        await readiness.close();
+      }
+    }
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
 });
 
 it.skipIf(!process.env.MIHOMO_BINARY)("通过指定前置拉取 HTTPS 清单并由真实生成器产出日韩 TCP 池", async () => {

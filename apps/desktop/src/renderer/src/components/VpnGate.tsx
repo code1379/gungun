@@ -6,8 +6,8 @@ import { Badge, Button, Field, Modal, Select, Table, TableBody, TableCell, Table
 
 const exits: VpnGateExit[] = ["JP", "KR", "auto"];
 const descriptions: Record<VpnGateExit, string> = {
-  JP: "只在日本池切换，全池不可用时断开。",
-  KR: "只在韩国池切换，全池不可用时断开。",
+  JP: "自动模式只在日本池切换。",
+  KR: "自动模式只在韩国池切换。",
   auto: "日本优先，其次韩国，最后使用前置节点。",
 };
 const formatNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
@@ -75,12 +75,23 @@ export default function VpnGate() {
           <div className="my-3 grid gap-2 sm:grid-cols-3">
             {exits.map((exit) => {
               const count = exit === "auto" ? summary.JP.length + summary.KR.length : summary[exit].length;
+              const pinned = exit === "auto" ? undefined : summary.manual[exit];
+              const missing = exit !== "auto" && !!pinned && !summary[exit].some((node) => node.id === pinned);
               return <section key={exit} className="flex flex-col gap-2 rounded-lg border border-border p-3">
                 <h3 className="m-0 flex flex-wrap items-center gap-2 text-sm font-semibold">
                   {vpnGateExitNames[exit]} {active === exit && <Badge tone="good">活动</Badge>}
                 </h3>
-                <p className="hint m-0">{count} 个家宽候选。{descriptions[exit]}</p>
-                <Button type="button" size="sm" disabled={!enabled || !frontSaved || !count || !!busy || active === exit} loading={busy === exit} onClick={() => {
+                <p className="hint m-0">{count} 个家宽候选。{pinned ? "手动选中的节点断开时会停止连接。" : descriptions[exit]}</p>
+                {exit !== "auto" && <Select className="w-full" aria-label={`${vpnGateExitNames[exit]}节点选择`} value={pinned ?? "auto"} disabled={!frontSaved || !!busy} onValueChange={(value) => {
+                  execute(`choice-${exit}`, async () => {
+                    setSummary(await call<VpnGateSummary>("setVpnGateChoice", { country: exit, nodeId: value === "auto" ? null : value }));
+                  });
+                }}>
+                  <option value="auto">自动切换</option>
+                  {missing && <option value={pinned} disabled>手动节点已离池</option>}
+                  {summary[exit].map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
+                </Select>}
+                <Button type="button" size="sm" disabled={!enabled || !frontSaved || !count || missing || !!busy || active === exit} loading={busy === exit} onClick={() => {
                   execute(exit, () => call("activateProxy", { kind: "vpnGate", id: exit }));
                 }}>设为活动出口<span className="sr-only"> · {vpnGateExitNames[exit]}</span></Button>
               </section>;

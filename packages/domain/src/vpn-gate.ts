@@ -9,6 +9,9 @@ export const vpnGateExitNames: Record<VpnGateExit, string> = {
   JP: "日本家宽", KR: "韩国家宽", auto: "总出口",
 };
 const countries = ["JP", "KR"] as const;
+export const vpnGateCountrySchema = z.enum(countries);
+export type VpnGateCountry = z.infer<typeof vpnGateCountrySchema>;
+const autoGroup = (country: VpnGateCountry) => `${vpnGateExitNames[country]} · 自动切换`;
 const certificate = z.string().trim().max(65536).regex(/^-----BEGIN CERTIFICATE-----\r?\n[\s\S]+\r?\n-----END CERTIFICATE-----$/);
 const privateKey = z.string().trim().max(65536).regex(/^-----BEGIN ((?:RSA |EC )?PRIVATE KEY)-----\r?\n[\s\S]+\r?\n-----END \1-----$/);
 const cipher = z.enum(["AES-CBC", "AES-128-CBC", "AES-256-CBC", "AES-128-GCM", "AES-256-GCM", "CHACHA20-POLY1305"]);
@@ -36,7 +39,13 @@ const statSchema = z.object({
 });
 type Stats = z.infer<typeof statSchema>;
 type Candidate = { country: "JP" | "KR"; proxy: z.infer<typeof proxySchema>; stats?: Stats };
-export type VpnGateProfile = { frontId: string; updatedAt: string; candidates: Candidate[] };
+const candidateId = (proxy: Candidate["proxy"]) => `${proxy.server.toLowerCase()}:${proxy.port}`;
+export type VpnGateProfile = {
+  frontId: string;
+  updatedAt: string;
+  candidates: Candidate[];
+  manual?: Partial<Record<VpnGateCountry, string>>;
+};
 export type VpnGateRoute = { profile: VpnGateProfile; exit: VpnGateExit };
 export type VpnGateSummary = ReturnType<typeof vpnGateSummary>;
 export const vpnGateMaxBytes = 2 * 1024 * 1024;
@@ -66,7 +75,7 @@ export function parseVpnGate(text: string, report?: string) {
     if (!result.success) continue;
     const proxy = result.data;
     const country = countries.find((code) => proxy.name.startsWith(`${code}-`));
-    const endpoint = `${proxy.server.toLowerCase()}:${proxy.port}`;
+    const endpoint = candidateId(proxy);
     if (!country || seen.has(endpoint)) continue;
     seen.add(endpoint);
     const details = stats?.get(proxy.name);
@@ -77,7 +86,7 @@ export function parseVpnGate(text: string, report?: string) {
   return candidates;
 }
 
-function rankedPool(profile: VpnGateProfile, country: "JP" | "KR") {
+function rankedPool(profile: VpnGateProfile, country: VpnGateCountry) {
   return profile.candidates.filter((node) => node.country === country).sort((a, b) => {
     const spare = (node: Candidate) => node.stats?.tier === "spare" || node.proxy.name.endsWith("·备胎-已标记");
     const tier = Number(spare(a)) - Number(spare(b));
@@ -89,10 +98,12 @@ function rankedPool(profile: VpnGateProfile, country: "JP" | "KR") {
 }
 
 export function vpnGateSummary(profile: VpnGateProfile) {
-  const list = (country: "JP" | "KR") => rankedPool(profile, country).map(({ proxy, stats }) => ({
-    name: proxy.name, speedMbps: stats?.speed_mbps, sessions: stats?.sessions,
+  const list = (country: VpnGateCountry) => rankedPool(profile, country).map(({ proxy, stats }) => ({
+    id: candidateId(proxy), name: proxy.name,
+    speedMbps: stats?.speed_mbps, sessions: stats?.sessions,
   }));
-  return { frontId: profile.frontId, updatedAt: profile.updatedAt, JP: list("JP"), KR: list("KR") };
+  const manual: NonNullable<VpnGateProfile["manual"]> = profile.manual ?? {};
+  return { frontId: profile.frontId, updatedAt: profile.updatedAt, manual, JP: list("JP"), KR: list("KR") };
 }
 
 export function vpnGateConfig(profile: VpnGateProfile, front: ProxyNode, exit: VpnGateExit, port = settingsDefaults.localProxyPort) {
@@ -102,31 +113,48 @@ export function vpnGateConfig(profile: VpnGateProfile, front: ProxyNode, exit: V
   const pools = countries.map((country) => rankedPool(profile, country).map(({ proxy }, index) => {
     const name = `VPN Gate ${country} ${index + 1}`;
     proxies.push({ ...proxy, name, udp: false, "dialer-proxy": frontName });
-    return name;
+    return { name, id: candidateId(proxy) };
   }));
   const fallback = (name: string, members: string[]) => ({
     name, type: "fallback" as const, ...vpnGateHealthCheck,
     interval: 30, lazy: false, "max-failed-times": 1, proxies: [...members, "REJECT"],
   });
   const selected = vpnGateExitNames[exit];
-  const groups = countries.map((country, index) => fallback(vpnGateExitNames[country], pools[index]));
+  const groupNames = pools.map((pool) => pool.map(({ name }) => name));
+  const select = (name: string, defaultSelected: string, members: string[]) => ({
+    name, type: "select" as const, "default-selected": defaultSelected,
+    proxies: [defaultSelected, ...members.filter((member) => member !== defaultSelected)],
+  });
+  const countryGroups = countries.map((country, index) => {
+    const automatic = autoGroup(country);
+    const pinned = profile.manual?.[country];
+    const chosen = pinned ? pools[index].find(({ id }) => id === pinned)?.name ?? "REJECT" : automatic;
+    return select(vpnGateExitNames[country], chosen, [automatic, ...groupNames[index]]);
+  });
   return {
     "mixed-port": port, "allow-lan": false, "bind-address": "127.0.0.1", mode: "rule", "log-level": "warning",
     proxies,
     "proxy-groups": [
-      ...groups, fallback(vpnGateExitNames.auto, [...pools.flat(), frontName]),
-      { name: selector, type: "select" as const, "default-selected": selected, proxies: [selected, ...Object.values(vpnGateExitNames).filter((name) => name !== selected)] },
+      ...countryGroups,
+      ...countries.map((country, index) => fallback(autoGroup(country), groupNames[index])),
+      fallback(vpnGateExitNames.auto, [...groupNames.flat(), frontName]),
+      select(selector, selected, Object.values(vpnGateExitNames)),
     ],
     rules: [`MATCH,${selector}`, "MATCH,REJECT"],
   };
 }
 
 export function orderVpnGateExport(config: ReturnType<typeof vpnGateConfig>, exit: VpnGateExit, reachable: ReadonlySet<string>) {
+  const selected = vpnGateExitNames[exit];
+  const policy = config["proxy-groups"].find((group) => group.name === selected)!;
+  const outbound = policy.type === "select" ? policy["default-selected"] : selected;
+  const automatic = config["proxy-groups"].find((group) => group.type === "fallback" && group.name === outbound);
+  if (!automatic && !reachable.has(outbound)) throw new Error(`${selected}手动指定的节点未通过测速，未更新导出文件`);
   const groups = config["proxy-groups"].map((group) => {
     if (group.type !== "fallback") return group;
     const healthy = group.proxies.filter((name) => reachable.has(name) && name !== "REJECT");
-    if (!healthy.length && group.name === vpnGateExitNames[exit])
-      throw new Error(`${group.name}本轮实测没有可用节点，未更新导出文件`);
+    if (!healthy.length && group === automatic)
+      throw new Error(`${selected}本轮实测没有可用节点，未更新导出文件`);
     // Mihomo uses the first member before checks finish and when every check fails.
     const unverified = group.proxies.filter((name) => name !== "REJECT" && !reachable.has(name));
     return { ...group, proxies: healthy.length ? [...healthy, ...unverified, "REJECT"] : ["REJECT", ...unverified] };

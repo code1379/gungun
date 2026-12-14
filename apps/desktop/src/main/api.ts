@@ -23,6 +23,7 @@ import {
   tagSchema,
   vpsSchema,
   vpnGateConfig,
+  vpnGateCountrySchema,
   vpnGateExitSchema,
   vpnGateSummary,
   websiteSchema,
@@ -37,6 +38,7 @@ import {
   type Task,
   type VPS,
   type VpnGateProfile,
+  type VpnGateCountry,
 } from "@gungun/domain";
 import type { Store } from "./store";
 import { resolveSSHKeyPath, SSH } from "./ssh";
@@ -141,7 +143,7 @@ export class API {
   }
   invoke(operation: string, input: unknown): Promise<unknown> {
     const run = () => this.execute(operation, input);
-    const serialized = ["activateProxy", "localProxyAction", "saveSettings", "importData", "remove", "retireVps"].includes(operation);
+    const serialized = ["activateProxy", "localProxyAction", "saveSettings", "importData", "remove", "retireVps", "setVpnGateChoice"].includes(operation);
     const job = serialized ? this.serializeProxy(run) : run();
     const recorded = new Set([
       "saveVps", "saveNode", "saveTag", "saveChain", "delete", "saveSettings",
@@ -294,6 +296,17 @@ export class API {
         const profile = s.local<VpnGateProfile>("vpnGate");
         return profile ? vpnGateSummary(profile) : null;
       }
+      case "setVpnGateChoice": {
+        const { country, nodeId } = z.object({ country: vpnGateCountrySchema, nodeId: z.string().max(260).nullable() }).parse(input);
+        const profile = s.local<VpnGateProfile>("vpnGate");
+        if (!profile) throw new Error("请先生成日韩家宽节点池");
+        if (nodeId !== null && !vpnGateSummary(profile)[country].some((node) => node.id === nodeId))
+          throw new Error("这个节点已离开当前节点池，请重新选择");
+        const manual = { ...profile.manual };
+        if (nodeId === null) delete manual[country];
+        else manual[country] = nodeId;
+        return this.saveVpnGate({ ...profile, manual }, country);
+      }
       case "refreshVpnGate": {
         const frontId = id.parse(input);
         const front = s.get<ProxyNode>("nodes", frontId);
@@ -304,7 +317,8 @@ export class API {
           return await this.serializeProxy(async () => {
             if (canonicalNode(front) !== canonicalNode(s.get<ProxyNode>("nodes", frontId)))
               throw new Error("前置节点配置已变化，请重新生成");
-            return this.saveVpnGate({ frontId, updatedAt: new Date().toISOString(), candidates });
+            const manual = s.local<VpnGateProfile>("vpnGate")?.manual;
+            return this.saveVpnGate({ frontId, updatedAt: new Date().toISOString(), candidates, manual });
           });
         } finally {
           this.generatingVpnGate = false;
@@ -1164,18 +1178,21 @@ export class API {
     this.notify();
     return value;
   }
-  private async saveVpnGate(profile: VpnGateProfile) {
+  private async saveVpnGate(profile: VpnGateProfile, changedChoice?: VpnGateCountry) {
     const front = this.store.get<ProxyNode>("nodes", profile.frontId);
     const runtime = this.proxy.runtime.snapshot();
-    if (runtime.state === "running" && runtime.active?.kind === "vpnGate") {
+    const summary = vpnGateSummary(profile);
+    if (runtime.state === "running" && runtime.active?.kind === "vpnGate" && (!changedChoice || changedChoice === runtime.active.id)) {
       const exit = vpnGateExitSchema.parse(runtime.active.id);
       if (exit !== "auto" && !profile.candidates.some((node) => node.country === exit))
         throw new Error("本轮未生成当前使用的国家节点，已保留原节点池");
+      if (exit !== "auto" && summary.manual[exit] && !summary[exit].some((node) => node.id === summary.manual[exit]))
+        throw new Error("本轮未找到正在使用的手动节点，已保留原节点池");
       await this.proxy.switch(runtime.active, [front], undefined, runtime.port, { profile, exit });
     }
     this.store.saveLocal("vpnGate", profile);
     this.notify();
-    return vpnGateSummary(profile);
+    return summary;
   }
   private proxyTarget(active: ActiveProxy) {
     if (active.kind === "vpnGate") {
@@ -1183,6 +1200,8 @@ export class API {
       if (!profile) throw new Error("请先选一个前置节点生成日韩家宽");
       const exit = vpnGateExitSchema.parse(active.id);
       if (exit !== "auto" && !profile.candidates.some((node) => node.country === exit)) throw new Error("该国家暂无可用节点");
+      if (exit !== "auto" && profile.manual?.[exit] && !vpnGateSummary(profile)[exit].some((node) => node.id === profile.manual?.[exit]))
+        throw new Error("手动指定的节点已离开节点池，请重新选择或切回自动切换");
       return { nodes: [this.store.get<ProxyNode>("nodes", profile.frontId)], chain: undefined, vpnGate: { profile, exit } };
     }
     const all = this.store.all<ProxyNode>("nodes");
