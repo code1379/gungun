@@ -13,6 +13,7 @@ import {
   validateChain,
   validateVpsGraph,
   vpsSchema,
+  type ActiveProxy,
   type Chain,
   type ProxyNode,
   type Settings,
@@ -381,7 +382,7 @@ export class Store {
   }
   snapshot(): Snapshot {
     return {
-      activeProxy: this.local<{ kind: "node" | "chain"; id: string }>("activeProxy") || null,
+      activeProxy: this.local<ActiveProxy>("activeProxy") || null,
       vps: this.all("vps"),
       nodes: this.all("nodes"),
       chains: this.all("chains"),

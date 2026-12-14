@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Activity } from "lucide-react";
-import { settingsDefaults } from "@gungun/domain";
+import { settingsDefaults, vpnGateExitNames, vpnGateExitSchema } from "@gungun/domain";
 import { useApp } from "../api";
 import { Button } from "./ui";
 import { useProxyStatus } from "./useProxyStatus";
@@ -12,9 +12,10 @@ export default function ProxyBar({ openSettings }: { openSettings: () => void })
   const [showUnavailable, setShowUnavailable] = useState(false);
   const [awaitingApproval, setAwaitingApproval] = useState(false);
   const active = data?.activeProxy;
-  const subject = active?.kind === "chain"
-    ? data?.chains.find((chain) => chain.id === active.id)
-    : data?.nodes.find((node) => node.id === active?.id);
+  const pool = active?.kind === "vpnGate" ? vpnGateExitSchema.safeParse(active.id) : null;
+  const subjectName = pool?.success ? vpnGateExitNames[pool.data] : active?.kind === "chain"
+    ? data?.chains.find((chain) => chain.id === active.id)?.name
+    : data?.nodes.find((node) => node.id === active?.id)?.name;
   const running = status?.runtime.state === "running";
   const enabled = !!status?.system.enabled;
   const conflict = status?.system.conflict;
@@ -41,7 +42,7 @@ export default function ProxyBar({ openSettings }: { openSettings: () => void })
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <Activity size={16} />
         <div className="min-w-0">
-          <strong className="block truncate">{subject?.name || "尚未设置活动节点"}</strong>
+          <strong className="block truncate">{subjectName || "尚未设置活动节点"}</strong>
           {running && <small className="text-muted-foreground">127.0.0.1:{port}</small>}
         </div>
       </div>
@@ -50,7 +51,7 @@ export default function ProxyBar({ openSettings }: { openSettings: () => void })
           type="button"
           role="switch"
           aria-checked={enabled}
-          disabled={!status || processing || (!enabled && !subject)}
+          disabled={!status || processing || (!enabled && !subjectName)}
           onClick={toggle}
           className="inline-flex items-center gap-2 rounded-md px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
         >

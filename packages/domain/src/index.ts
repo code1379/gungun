@@ -4,3 +4,4 @@ export * from "./subscriptions";
 
 export * from "./chains";
 export * from "./singbox";
+export * from "./vpn-gate";

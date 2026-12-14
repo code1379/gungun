@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer } from "node:http";
+import { rootCertificates } from "node:tls";
+import { once } from "node:events";
 import {
   mkdtemp,
   readFile,
@@ -17,8 +19,9 @@ import {
   LocalRuntime,
   redactLog,
 } from "../apps/desktop/src/main/local-runtime";
-import { nodeSchema, settingsDefaults, type Chain, type LocalCore } from "../packages/domain/src/index";
+import { nodeSchema, parseVpnGate, settingsDefaults, vpnGateConfig, type Chain, type LocalCore } from "../packages/domain/src/index";
 import { createCoreReadiness } from "../apps/desktop/src/main/core-readiness";
+import { coreCommand } from "../apps/desktop/src/main/local-core";
 import { Benchmark } from "../apps/desktop/src/main/benchmark";
 import type { SSH } from "../apps/desktop/src/main/ssh";
 const exec = promisify(execFile);
@@ -256,5 +259,51 @@ it.skipIf(!process.env.MIHOMO_BINARY)("真实 mihomo 连接现有 sing-box 节�
     expect(measured.latencyMs).toBeGreaterThan(0);
   } finally {
     await runtime.stop();
+  }
+});
+
+it.skipIf(!process.env.MIHOMO_BINARY)("真实 Mihomo 检查 OpenVPN 配置，仅总出口使用可用的前置兜底", async () => {
+  const mihomo = resolve(process.env.MIHOMO_BINARY!);
+  const deadPort = await availablePort();
+  const profile = {
+    frontId: "one", updatedAt: "2026-12-15T00:00:00Z",
+    candidates: parseVpnGate(JSON.stringify({ proxies: [{
+      name: "JP-offline", type: "openvpn", server: "127.0.0.1", port: deadPort,
+      proto: "tcp", username: "vpn", password: "vpn", ca: rootCertificates[0],
+      cipher: "AES-128-CBC", "data-ciphers": ["AES-128-CBC"], auth: "SHA1",
+    }] })),
+  };
+  const work = await mkdtemp(join(dir, "vpn-gate-"));
+  try {
+    for (const exit of ["JP", "auto"] as const) {
+      const port = await availablePort();
+      const config = vpnGateConfig(profile, node(), exit, port);
+      for (const group of config["proxy-groups"]) {
+        if (group.type === "fallback") Object.assign(group, { url: `http://127.0.0.1:${originPort}/` });
+      }
+      const readiness = await createCoreReadiness(config, "mihomo");
+      const command = coreCommand("mihomo", work);
+      let child: ReturnType<typeof spawn> | undefined;
+      try {
+        await writeFile(command.configPath, JSON.stringify(config), { mode: 0o600 });
+        await exec(mihomo, command.check, { env: command.env, timeout: 10000 });
+        child = spawn(mihomo, command.start, { env: command.env, stdio: "ignore" });
+        await readiness.wait(() => child?.exitCode !== null);
+        if (exit === "JP") {
+          await expect(proxyRequest(port, "http")).rejects.toThrow();
+        } else {
+          await expect.poll(() => proxyRequest(port, "http").catch(() => null), { timeout: 8000 }).toBe("actual-local-proxy");
+        }
+      } finally {
+        if (child && child.exitCode === null && !child.signalCode) {
+          const exited = once(child, "exit");
+          child.kill();
+          await exited;
+        }
+        await readiness.close();
+      }
+    }
+  } finally {
+    await rm(work, { recursive: true, force: true });
   }
 });

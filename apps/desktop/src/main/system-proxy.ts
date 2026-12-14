@@ -5,6 +5,7 @@ import { readMacNetworkServices } from "./network-services";
 import { registerMacProxyService, type MacProxyRegistration } from "./macos-registration";
 import type { Chain, ProxyNode } from "@gungun/domain";
 import type { ActiveProxy, LocalRuntime } from "./local-runtime";
+import type { VpnGateRoute } from "@gungun/domain";
 export interface NetworkService {
   id: string;
   name: string;
@@ -244,6 +245,7 @@ export class ProxyController {
     chain: Chain | undefined,
     port: number,
     requestedServiceId?: string,
+    vpnGate?: VpnGateRoute,
   ) {
     return this.exclusive(async (): Promise<"enabled" | "requiresApproval"> => {
       const current = await this.readStatus().catch(async (error: unknown) => {
@@ -277,7 +279,7 @@ export class ProxyController {
           JSON.stringify(active) ||
         this.runtime.snapshot().port !== port
       )
-        await this.runtime.start(active, nodes, chain, port);
+        await this.runtime.start(active, nodes, chain, port, vpnGate);
       try {
         await this.adapter.request("enable", {
           serviceId,
@@ -320,12 +322,13 @@ export class ProxyController {
     nodes: ProxyNode[],
     chain: Chain | undefined,
     port: number,
+    vpnGate?: VpnGateRoute,
   ) {
     const managed = this.status.enabled && !this.status.conflict;
     if (managed) await this.adapter.request("beginSwitch");
     let failure: unknown;
     try {
-      await this.runtime.start(active, nodes, chain, port);
+      await this.runtime.start(active, nodes, chain, port, vpnGate);
     } catch (error) {
       failure = error;
     }
@@ -347,11 +350,12 @@ export class ProxyController {
     nodes: ProxyNode[],
     chain: Chain | undefined,
     port: number,
+    vpnGate?: VpnGateRoute,
   ) {
     return this.exclusive(async () => {
       if (this.status.enabled && this.status.port !== port)
         throw new Error("修改监听端口前请先关闭系统代理");
-      await this.changeCore(active, nodes, chain, port);
+      await this.changeCore(active, nodes, chain, port, vpnGate);
       this.independent = true;
     });
   }
@@ -360,12 +364,13 @@ export class ProxyController {
     nodes: ProxyNode[],
     chain: Chain | undefined,
     port: number,
+    vpnGate?: VpnGateRoute,
   ) {
     return this.exclusive(async () => {
       if (this.runtime.snapshot().state === "running") {
         if (this.status.enabled && this.status.port !== port)
           throw new Error("修改端口前请先关闭系统代理");
-        await this.changeCore(active, nodes, chain, port);
+        await this.changeCore(active, nodes, chain, port, vpnGate);
       }
     });
   }

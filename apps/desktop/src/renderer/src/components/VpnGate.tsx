@@ -1,0 +1,101 @@
+import { useState } from "react";
+import { Globe2 } from "lucide-react";
+import { vpnGateExitNames, type VpnGateExit, type VpnGateSummary } from "@gungun/domain";
+import { useApp } from "../api";
+import { Badge, Button, Field, Modal, Select, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui";
+
+const exits: VpnGateExit[] = ["JP", "KR", "auto"];
+const descriptions: Record<VpnGateExit, string> = {
+  JP: "只在日本池切换，全池不可用时断开。",
+  KR: "只在韩国池切换，全池不可用时断开。",
+  auto: "日本优先，其次韩国，最后使用前置节点。",
+};
+const formatNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+
+export default function VpnGate() {
+  const { call, data, run } = useApp();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState<string>();
+  const [summary, setSummary] = useState<VpnGateSummary | null>(null);
+  const [frontId, setFrontId] = useState("");
+  const active = data?.activeProxy?.kind === "vpnGate" ? data.activeProxy.id : null;
+  const hasFront = !!data?.nodes.some((node) => node.id === frontId);
+  const hasSavedFront = !!data?.nodes.some((node) => node.id === summary?.frontId);
+  const frontSaved = hasSavedFront && frontId === summary?.frontId;
+  const enabled = data?.settings.localCore === "mihomo";
+  const execute = (action: string, work: () => Promise<unknown>) => {
+    setBusy(action);
+    void run(work).finally(() => setBusy(undefined));
+  };
+
+  return (
+    <>
+      <Button type="button" onClick={() => {
+        setOpen(true);
+        execute("load", async () => {
+          const current = await call<VpnGateSummary | null>("vpnGateStatus");
+          setSummary(current);
+          setFrontId(current?.frontId ?? "");
+        });
+      }}><Globe2 size={16} />日韩家宽</Button>
+      <Modal open={open} onClose={() => { if (!busy) setOpen(false); }} wide title="日韩家宽">
+        <p className="hint">流量先经过你选择的前置节点，再从 VPN Gate 的日本或韩国节点出站。</p>
+        <Field label="前置节点">
+          <Select aria-label="前置节点" value={hasFront ? frontId : ""} disabled={!!busy} onValueChange={setFrontId}>
+            <option value="">选择一个已有节点</option>
+            {data?.nodes.map((node) => <option key={node.id} value={node.id}>{node.name} · {node.address}</option>)}
+          </Select>
+        </Field>
+        <div className="toolbar wrap mt-3">
+          <Button type="button" disabled={!hasFront || !!busy} loading={busy === "import"} onClick={() => {
+            execute("import", async () => {
+              const next = await call<VpnGateSummary | null>("importVpnGate", frontId);
+              if (next) setSummary(next);
+            });
+          }}>{summary ? "更新节点文件" : "导入节点文件"}</Button>
+          {summary && frontId !== summary.frontId && hasFront && <Button type="button" disabled={!!busy} loading={busy === "front"} onClick={() => {
+            execute("front", async () => setSummary(await call<VpnGateSummary>("setVpnGateFront", frontId)));
+          }}>保存前置节点</Button>}
+        </div>
+        <p className="hint">选择 vpngate-auto-sub 生成的 TCP YAML，可同时选择它输出的 JSON 或日志报告。</p>
+        {summary && !hasSavedFront && <p role="status" className="hint">原前置节点已移除，请重新选择并保存。</p>}
+        {summary && !enabled && <p role="status" className="hint">在「设置 → 本机代理」选择并下载 mihomo 后，即可在本机使用这些出口。</p>}
+        {summary && <>
+          <p className="hint">节点文件更新于 {new Date(summary.updatedAt).toLocaleString()}</p>
+          <div className="my-3 grid gap-2 sm:grid-cols-3">
+            {exits.map((exit) => {
+              const count = exit === "auto" ? summary.JP.length + summary.KR.length : summary[exit].length;
+              return <section key={exit} className="flex flex-col gap-2 rounded-lg border border-border p-3">
+                <h3 className="m-0 flex flex-wrap items-center gap-2 text-sm font-semibold">
+                  {vpnGateExitNames[exit]} {active === exit && <Badge tone="good">活动</Badge>}
+                </h3>
+                <p className="hint m-0">{count} 个家宽候选。{descriptions[exit]}</p>
+                <Button type="button" size="sm" disabled={!enabled || !frontSaved || !count || !!busy || active === exit} loading={busy === exit} onClick={() => {
+                  execute(exit, () => call("activateProxy", { kind: "vpnGate", id: exit }));
+                }}>设为活动出口<span className="sr-only"> · {vpnGateExitNames[exit]}</span></Button>
+              </section>;
+            })}
+          </div>
+          <Button type="button" disabled={!frontSaved || !!busy} loading={busy === "export"} onClick={() => {
+            const exit = exits.find((item) => item === active) ?? (summary.JP.length ? "JP" : "KR");
+            execute("export", () => call("exportVpnGate", exit));
+          }}>导出 Mihomo YAML</Button>
+          <details className="mt-4">
+            <summary>查看候选节点与排序</summary>
+            <p className="hint">已标记备胎排在主池后面。有报告时，同档按上报带宽 ÷（活跃会话数 + 1）排序。运行时通过前置探测连通性。</p>
+            <Table>
+              <TableHeader><TableRow><TableHead>国家</TableHead><TableHead>节点</TableHead><TableHead>上报带宽</TableHead><TableHead>会话数</TableHead></TableRow></TableHeader>
+              <TableBody>{(["JP", "KR"] as const).flatMap((country) => summary[country].map((node, index) => (
+                <TableRow key={`${country}-${index}`}>
+                  <TableCell>{country === "JP" ? "日本" : "韩国"}</TableCell><TableCell>{node.name}</TableCell>
+                  <TableCell>{node.speedMbps === undefined ? "—" : `${formatNumber.format(node.speedMbps)} Mbps`}</TableCell>
+                  <TableCell>{node.sessions ?? "—"}</TableCell>
+                </TableRow>
+              )))}</TableBody>
+            </Table>
+          </details>
+        </>}
+      </Modal>
+    </>
+  );
+}

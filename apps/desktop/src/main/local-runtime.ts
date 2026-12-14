@@ -10,14 +10,11 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { createServer, createConnection, type AddressInfo } from "node:net";
-import { settingsDefaults, type Chain, type LocalCore, type ProxyNode } from "@gungun/domain";
+import { settingsDefaults, vpnGateConfig, type ActiveProxy, type Chain, type LocalCore, type ProxyNode, type VpnGateRoute } from "@gungun/domain";
 import { createCoreReadiness } from "./core-readiness";
 import { checkCoreVersion, coreCommand, localCoreConfig } from "./local-core";
 const exec = promisify(execFile);
-export interface ActiveProxy {
-  kind: "node" | "chain";
-  id: string;
-}
+export type { ActiveProxy } from "@gungun/domain";
 export interface RuntimeStatus {
   state: "stopped" | "starting" | "running" | "switching" | "error";
   port: number;
@@ -98,8 +95,9 @@ export class LocalRuntime {
     nodes: ProxyNode[],
     chain: Chain | undefined,
     port: number,
+    vpnGate?: VpnGateRoute,
   ) {
-    return this.exclusive(() => this.switch(active, nodes, chain, port));
+    return this.exclusive(() => this.switch(active, nodes, chain, port, vpnGate));
   }
   private emit() {
     this.notify();
@@ -250,13 +248,15 @@ export class LocalRuntime {
         await new Promise((r) => setTimeout(r, 30));
       }
       if (this.verifyURL) {
+        const checkingPool = prepared.active.kind === "vpnGate";
         await exec(
           "/usr/bin/curl",
           [
             "--silent",
             "--fail",
             "--max-time",
-            "15",
+            checkingPool ? "5" : "15",
+            ...(checkingPool ? ["--retry", "3", "--retry-all-errors", "--retry-delay", "1", "--retry-max-time", "15"] : []),
             "--noproxy",
             "",
             "--proxy",
@@ -266,7 +266,7 @@ export class LocalRuntime {
             "--",
             this.verifyURL(),
           ],
-          { timeout: 17000, maxBuffer: 8192 },
+          { timeout: checkingPool ? 21000 : 17000, maxBuffer: 8192 },
         ).catch(() => {
           throw new Error("节点真实代理连接验证失败");
         });
@@ -309,16 +309,21 @@ export class LocalRuntime {
     nodes: ProxyNode[],
     chain: Chain | undefined,
     port: number,
+    vpnGate?: VpnGateRoute,
   ) {
     const engine = this.selectedCore();
-    const config = localCoreConfig[engine];
-    const base = config(nodes, chain, port);
+    if (vpnGate && engine !== "mihomo") throw new Error("请先在「设置 → 本机代理」选择 mihomo");
+    const config = (listenPort: number) => vpnGate
+      ? vpnGateConfig(vpnGate.profile, nodes[0], vpnGate.exit, listenPort)
+      : localCoreConfig[engine](nodes, chain, listenPort);
+    const base = config(port);
     const secrets = nodes.flatMap((n) => [
       n.password,
       n.uuid,
       n.obfsPassword,
       n.publicKey,
     ]);
+    if (vpnGate) secrets.push(...vpnGate.profile.candidates.flatMap(({ proxy }) => proxy.key?.split(/\r?\n/) ?? []));
     const old = this.running;
     this.status.state = old ? "switching" : "starting";
     this.status.error = "";
@@ -331,7 +336,7 @@ export class LocalRuntime {
       trial = await this.launch(
         await this.prepare(
           engine,
-          config(nodes, chain, trialPort),
+          config(trialPort),
           active,
           trialPort,
           secrets,

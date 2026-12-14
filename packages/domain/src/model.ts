@@ -268,8 +268,9 @@ export interface NodeTestProgress {
     state: "queued" | "running" | "completed";
   }[];
 }
+export type ActiveProxy = { kind: "node" | "chain" | "vpnGate"; id: string };
 export interface Snapshot {
-  activeProxy?: { kind: "node" | "chain"; id: string } | null;
+  activeProxy?: ActiveProxy | null;
   vps: VPS[];
   nodes: ProxyNode[];
   chains: Chain[];

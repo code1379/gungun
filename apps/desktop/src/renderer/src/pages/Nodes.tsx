@@ -1,6 +1,7 @@
 import { isTaskActive, PageTasks, usePageTasks } from "../components/PageTasks";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
 import { SubscriptionExport, type SubscriptionExportRequest } from "../components/SubscriptionExport";
+import VpnGate from "../components/VpnGate";
 import { useEffect, useState } from "react";
 import { randomUUID } from "../utils";
 import { Plus, MoreHorizontal, ArrowUp, ArrowDown, Download, Upload, RefreshCw, Gauge, Activity, Workflow, Search, Pencil, Trash2, Layers, Tag as TagIcon, Rss, Server } from "lucide-react";
@@ -169,6 +170,7 @@ export default function Nodes() {
         description="统一管理节点、动态聚合和链式代理。VPS 节点通过 SSH 手动同步。"
         actions={
           <>
+            <VpnGate />
             <Button
               disabled={pendingAction !== null}
               onClick={() =>

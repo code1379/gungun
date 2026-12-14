@@ -1,0 +1,121 @@
+import { parse } from "yaml";
+import { z } from "zod";
+import { hostSchema, portSchema, settingsDefaults, type ProxyNode } from "./model";
+import { toMihomo } from "./mihomo";
+
+export const vpnGateExitSchema = z.enum(["JP", "KR", "auto"]);
+export type VpnGateExit = z.infer<typeof vpnGateExitSchema>;
+export const vpnGateExitNames: Record<VpnGateExit, string> = {
+  JP: "日本家宽", KR: "韩国家宽", auto: "总出口",
+};
+const countries = ["JP", "KR"] as const;
+const certificate = z.string().trim().max(65536).regex(/^-----BEGIN CERTIFICATE-----\r?\n[\s\S]+\r?\n-----END CERTIFICATE-----$/);
+const privateKey = z.string().trim().max(65536).regex(/^-----BEGIN ((?:RSA |EC )?PRIVATE KEY)-----\r?\n[\s\S]+\r?\n-----END \1-----$/);
+const cipher = z.enum(["AES-CBC", "AES-128-CBC", "AES-256-CBC", "AES-128-GCM", "AES-256-GCM", "CHACHA20-POLY1305"]);
+const proxySchema = z.object({
+  name: z.string().max(120),
+  type: z.literal("openvpn"),
+  server: hostSchema,
+  port: portSchema,
+  proto: z.string().regex(/^tcp[46]?(?:-client)?$/).transform(() => "tcp" as const),
+  username: z.literal("vpn"),
+  password: z.literal("vpn"),
+  ca: certificate,
+  cert: certificate.optional(),
+  key: privateKey.optional(),
+  cipher: cipher.optional(),
+  "data-ciphers": z.array(cipher).max(8).optional(),
+  "data-ciphers-fallback": cipher.optional(),
+  auth: z.enum(["MD5", "SHA1", "SHA256", "SHA384", "SHA512"]).optional(),
+  "comp-lzo": z.literal("no").default("no"),
+}).refine((node) => !!node.cert === !!node.key);
+const statSchema = z.object({
+  name: z.string(), server: hostSchema, port: portSchema,
+  speed_mbps: z.number().nonnegative(), sessions: z.number().int().nonnegative(),
+  tier: z.enum(["main", "spare"]).optional(),
+});
+type Stats = z.infer<typeof statSchema>;
+type Candidate = { country: "JP" | "KR"; proxy: z.infer<typeof proxySchema>; stats?: Stats };
+export type VpnGateProfile = { frontId: string; updatedAt: string; candidates: Candidate[] };
+export type VpnGateRoute = { profile: VpnGateProfile; exit: VpnGateExit };
+export type VpnGateSummary = ReturnType<typeof vpnGateSummary>;
+export const vpnGateMaxBytes = 2 * 1024 * 1024;
+
+function parseStats(text: string): Map<string, Stats> {
+  // The upstream generator writes the candidate report as a JSON array on stderr.
+  for (const line of [text.trim(), ...text.split(/\r?\n/).filter((line) => line.startsWith("["))]) {
+    let records: unknown;
+    try { records = JSON.parse(line); } catch { continue; }
+    const report = z.array(statSchema).max(256).safeParse(records);
+    if (report.success) return new Map(report.data.map((entry) => [entry.name, entry]));
+  }
+  throw new Error("统计文件需要包含 vpngate-auto-sub 输出的节点报告 JSON 数组");
+}
+
+export function parseVpnGate(text: string, report?: string) {
+  let document: unknown;
+  try { document = parse(text, { maxAliasCount: 20 }); } catch { throw new Error("无法读取 VPN Gate YAML"); }
+  const source = z.object({ proxies: z.array(z.unknown()).max(256) }).safeParse(document);
+  if (!source.success) throw new Error("请选择包含 proxies 的 vpngate-auto-sub 节点文件");
+  const stats = report === undefined ? undefined : parseStats(report);
+  const candidates: Candidate[] = [];
+  const seen = new Set<string>();
+  for (const entry of source.data.proxies) {
+    const result = proxySchema.safeParse(entry);
+    if (!result.success) continue;
+    const proxy = result.data;
+    const country = countries.find((code) => proxy.name.startsWith(`${code}-`));
+    const endpoint = `${proxy.server.toLowerCase()}:${proxy.port}`;
+    if (!country || seen.has(endpoint)) continue;
+    seen.add(endpoint);
+    const details = stats?.get(proxy.name);
+    candidates.push({ country, proxy, stats: details?.server === proxy.server && details.port === proxy.port ? details : undefined });
+  }
+  if (!candidates.length) throw new Error("未找到可用的日韩 TCP OpenVPN 节点，请使用 --tcp-only 生成文件");
+  if (stats && !candidates.some((node) => node.stats)) throw new Error("统计报告与此节点文件不匹配");
+  return candidates;
+}
+
+function rankedPool(profile: VpnGateProfile, country: "JP" | "KR") {
+  return profile.candidates.filter((node) => node.country === country).sort((a, b) => {
+    const spare = (node: Candidate) => node.stats?.tier === "spare" || node.proxy.name.endsWith("·备胎-已标记");
+    const tier = Number(spare(a)) - Number(spare(b));
+    if (tier) return tier;
+    if (!a.stats || !b.stats) return Number(!a.stats) - Number(!b.stats);
+    // Reported speed divided by active sessions plus this prospective client.
+    return b.stats.speed_mbps / (b.stats.sessions + 1) - a.stats.speed_mbps / (a.stats.sessions + 1);
+  });
+}
+
+export function vpnGateSummary(profile: VpnGateProfile) {
+  const list = (country: "JP" | "KR") => rankedPool(profile, country).map(({ proxy, stats }) => ({
+    name: proxy.name, speedMbps: stats?.speed_mbps, sessions: stats?.sessions,
+  }));
+  return { frontId: profile.frontId, updatedAt: profile.updatedAt, JP: list("JP"), KR: list("KR") };
+}
+
+export function vpnGateConfig(profile: VpnGateProfile, front: ProxyNode, exit: VpnGateExit, port = settingsDefaults.localProxyPort) {
+  const frontName = "VPN Gate 前置";
+  const selector = "日韩出口选择";
+  const proxies: Record<string, unknown>[] = [toMihomo(front, frontName)];
+  const pools = countries.map((country) => rankedPool(profile, country).map(({ proxy }, index) => {
+    const name = `VPN Gate ${country} ${index + 1}`;
+    proxies.push({ ...proxy, name, udp: false, "dialer-proxy": frontName });
+    return name;
+  }));
+  const fallback = (name: string, members: string[]) => ({
+    name, type: "fallback", url: "https://1.1.1.1/cdn-cgi/trace", "expected-status": 200,
+    interval: 60, lazy: false, proxies: [...members, "REJECT"],
+  });
+  const selected = vpnGateExitNames[exit];
+  const groups = countries.map((country, index) => fallback(vpnGateExitNames[country], pools[index]));
+  return {
+    "mixed-port": port, "allow-lan": false, "bind-address": "127.0.0.1", mode: "rule", "log-level": "warning",
+    proxies,
+    "proxy-groups": [
+      ...groups, fallback(vpnGateExitNames.auto, [...pools.flat(), frontName]),
+      { name: selector, type: "select", proxies: [selected, ...Object.values(vpnGateExitNames).filter((name) => name !== selected)] },
+    ],
+    rules: [`MATCH,${selector}`, "MATCH,REJECT"],
+  };
+}

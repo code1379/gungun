@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
-import { readFile, writeFile, chmod } from "node:fs/promises";
+import { readFile, writeFile, chmod, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isIP } from "node:net";
+import { stringify } from "yaml";
 import { clipboard, dialog, shell } from "electron";
 import {
   chainSchema,
@@ -12,6 +13,7 @@ import {
   localCoreSchema,
   nodeSchema,
   parseSubscription,
+  parseVpnGate,
   preferredIPTag,
   resolveTag,
   serviceSchema,
@@ -19,6 +21,10 @@ import {
   settingsSchema,
   tagSchema,
   vpsSchema,
+  vpnGateConfig,
+  vpnGateExitSchema,
+  vpnGateMaxBytes,
+  vpnGateSummary,
   websiteSchema,
   type Chain,
   type LocalCore,
@@ -30,6 +36,7 @@ import {
   type Tag,
   type Task,
   type VPS,
+  type VpnGateProfile,
 } from "@gungun/domain";
 import type { Store } from "./store";
 import { resolveSSHKeyPath, SSH } from "./ssh";
@@ -99,8 +106,12 @@ export class API {
     this.ssh = new SSH(store);
     this.retirement = new VpsRetirement(store, this.ssh, notify, (vpsId) => {
       if (this.proxy.runtime.snapshot().state !== "running") return false;
-      const active = store.local<ActiveProxy>("activeProxy");
+      const active = this.proxy.runtime.snapshot().active;
       if (!active) return false;
+      if (active.kind === "vpnGate") {
+        const profile = store.local<VpnGateProfile>("vpnGate");
+        return store.all<ProxyNode>("nodes").some((node) => node.id === profile?.frontId && node.vpsId === vpsId);
+      }
       if (active.kind === "node") return store.get<ProxyNode>("nodes", active.id).vpsId === vpsId;
       const chain = store.get<Chain>("chains", active.id);
       return chain.nodeIds.some((nodeId) => store.get<ProxyNode>("nodes", nodeId).vpsId === vpsId);
@@ -120,7 +131,7 @@ export class API {
   }
   invoke(operation: string, input: unknown): Promise<unknown> {
     const run = () => this.execute(operation, input);
-    const serialized = ["activateProxy", "localProxyAction", "saveSettings", "importData", "remove", "retireVps"].includes(operation);
+    const serialized = ["activateProxy", "localProxyAction", "saveSettings", "importData", "remove", "retireVps", "importVpnGate", "setVpnGateFront"].includes(operation);
     const job = serialized ? this.proxyLane.then(run) : run();
     if (serialized) this.proxyLane = job.catch(() => {});
     const recorded = new Set([
@@ -270,10 +281,58 @@ export class API {
         return { core, version: coreReleases[core].version };
       }
       case "acknowledgeProxyConflict": await this.proxy.acknowledge(z.literal(true).parse(input)); return true;
+      case "vpnGateStatus": {
+        const profile = s.local<VpnGateProfile>("vpnGate");
+        return profile ? vpnGateSummary(profile) : null;
+      }
+      case "importVpnGate": {
+        const frontId = id.parse(input);
+        s.get<ProxyNode>("nodes", frontId);
+        const selected = await dialog.showOpenDialog({
+          title: "导入 VPN Gate YAML 与可选统计报告",
+          properties: ["openFile", "multiSelections"],
+          filters: [{ name: "VPN Gate 文件", extensions: ["yaml", "yml", "json", "log", "txt"] }],
+        });
+        if (selected.canceled) return null;
+        const configs = selected.filePaths.filter((path) => /\.ya?ml$/i.test(path));
+        const reports = selected.filePaths.filter((path) => /\.(json|log|txt)$/i.test(path));
+        if (configs.length !== 1 || reports.length > 1 || configs.length + reports.length !== selected.filePaths.length)
+          throw new Error("请选择一个 YAML 文件，可另选一个 JSON 或日志报告");
+        const read = async (path: string) => {
+          const file = await stat(path);
+          if (!file.isFile() || file.size > vpnGateMaxBytes) throw new Error("请选择不超过 2 MB 的普通文件");
+          const bytes = await readFile(path);
+          if (bytes.length > vpnGateMaxBytes) throw new Error("文件超过 2 MB");
+          return bytes.toString("utf8");
+        };
+        const [yaml, report] = await Promise.all([read(configs[0]), reports[0] ? read(reports[0]) : undefined]);
+        return this.saveVpnGate({ frontId, updatedAt: new Date().toISOString(), candidates: parseVpnGate(yaml, report) });
+      }
+      case "setVpnGateFront": {
+        const frontId = id.parse(input);
+        const profile = s.local<VpnGateProfile>("vpnGate");
+        if (!profile) throw new Error("请先导入 VPN Gate 节点文件");
+        return this.saveVpnGate({ ...profile, frontId });
+      }
+      case "exportVpnGate": {
+        const exit = vpnGateExitSchema.parse(input);
+        const target = this.proxyTarget({ kind: "vpnGate", id: exit });
+        const config = vpnGateConfig(target.vpnGate!.profile, target.nodes[0], exit, s.settings().localProxyPort);
+        const result = await dialog.showSaveDialog({
+          defaultPath: "gungun-vpngate.yaml",
+          filters: [{ name: "Mihomo 配置", extensions: ["yaml", "yml"] }],
+        });
+        if (result.canceled || !result.filePath) return null;
+        await writeFile(result.filePath, stringify(config), { mode: 0o600 });
+        await chmod(result.filePath, 0o600);
+        return result.filePath;
+      }
       case "activateProxy": {
-        const active = z.object({ kind: z.enum(["node", "chain"]), id }).parse(input);
+        const active = z.object({ kind: z.enum(["node", "chain", "vpnGate"]), id }).parse(input);
+        if (active.kind === "vpnGate" && s.settings().localCore !== "mihomo")
+          throw new Error("请先在「设置 → 本机代理」选择 mihomo");
         const target = this.proxyTarget(active);
-        await this.proxy.switch(active, target.nodes, target.chain, s.settings().localProxyPort);
+        await this.proxy.switch(active, target.nodes, target.chain, s.settings().localProxyPort, target.vpnGate);
         s.saveLocal("activeProxy", active); this.notify(); return true;
       }
       case "localProxyAction": {
@@ -283,8 +342,8 @@ export class API {
         const active = s.local<ActiveProxy>("activeProxy");
         if (!active) throw new Error("请先在节点或链路右键菜单中设为活动节点");
         const target = this.proxyTarget(active);
-        if (q.action === "enableSystem") return this.proxy.enable(active, target.nodes, target.chain, s.settings().localProxyPort, q.serviceId);
-        await this.proxy.start(active, target.nodes, target.chain, s.settings().localProxyPort);
+        if (q.action === "enableSystem") return this.proxy.enable(active, target.nodes, target.chain, s.settings().localProxyPort, q.serviceId, target.vpnGate);
+        await this.proxy.start(active, target.nodes, target.chain, s.settings().localProxyPort, target.vpnGate);
         return true;
       }
       case "snapshot": {
@@ -1108,11 +1167,31 @@ export class API {
     this.notify();
     return value;
   }
+  private async saveVpnGate(profile: VpnGateProfile) {
+    const front = this.store.get<ProxyNode>("nodes", profile.frontId);
+    const runtime = this.proxy.runtime.snapshot();
+    if (runtime.state === "running" && runtime.active?.kind === "vpnGate") {
+      const exit = vpnGateExitSchema.parse(runtime.active.id);
+      if (exit !== "auto" && !profile.candidates.some((node) => node.country === exit))
+        throw new Error("导入文件缺少当前正在使用的国家，请先切换出口");
+      await this.proxy.switch(runtime.active, [front], undefined, runtime.port, { profile, exit });
+    }
+    this.store.saveLocal("vpnGate", profile);
+    this.notify();
+    return vpnGateSummary(profile);
+  }
   private proxyTarget(active: ActiveProxy) {
+    if (active.kind === "vpnGate") {
+      const profile = this.store.local<VpnGateProfile>("vpnGate");
+      if (!profile) throw new Error("请先导入 VPN Gate 节点文件");
+      const exit = vpnGateExitSchema.parse(active.id);
+      if (exit !== "auto" && !profile.candidates.some((node) => node.country === exit)) throw new Error("该国家暂无可用节点");
+      return { nodes: [this.store.get<ProxyNode>("nodes", profile.frontId)], chain: undefined, vpnGate: { profile, exit } };
+    }
     const all = this.store.all<ProxyNode>("nodes");
     const chain = active.kind === "chain" ? this.store.get<Chain>("chains", active.id) : undefined;
     const nodes = chain ? all : [this.store.get<ProxyNode>("nodes", active.id)];
-    return { nodes, chain };
+    return { nodes, chain, vpnGate: undefined };
   }
   async renewDue() {
     for (const v of this.store.all<VPS>("vps"))
