@@ -40,6 +40,7 @@ export type VpnGateProfile = { frontId: string; updatedAt: string; candidates: C
 export type VpnGateRoute = { profile: VpnGateProfile; exit: VpnGateExit };
 export type VpnGateSummary = ReturnType<typeof vpnGateSummary>;
 export const vpnGateMaxBytes = 2 * 1024 * 1024;
+export const vpnGateHealthCheck = { url: "https://1.1.1.1/cdn-cgi/trace", "expected-status": 200, timeout: 6000 };
 
 function parseStats(text: string): Map<string, Stats> {
   // The upstream generator writes the candidate report as a JSON array on stderr.
@@ -104,8 +105,8 @@ export function vpnGateConfig(profile: VpnGateProfile, front: ProxyNode, exit: V
     return name;
   }));
   const fallback = (name: string, members: string[]) => ({
-    name, type: "fallback", url: "https://1.1.1.1/cdn-cgi/trace", "expected-status": 200,
-    interval: 60, lazy: false, proxies: [...members, "REJECT"],
+    name, type: "fallback" as const, ...vpnGateHealthCheck,
+    interval: 30, lazy: false, "max-failed-times": 1, proxies: [...members, "REJECT"],
   });
   const selected = vpnGateExitNames[exit];
   const groups = countries.map((country, index) => fallback(vpnGateExitNames[country], pools[index]));
@@ -114,8 +115,21 @@ export function vpnGateConfig(profile: VpnGateProfile, front: ProxyNode, exit: V
     proxies,
     "proxy-groups": [
       ...groups, fallback(vpnGateExitNames.auto, [...pools.flat(), frontName]),
-      { name: selector, type: "select", proxies: [selected, ...Object.values(vpnGateExitNames).filter((name) => name !== selected)] },
+      { name: selector, type: "select" as const, "default-selected": selected, proxies: [selected, ...Object.values(vpnGateExitNames).filter((name) => name !== selected)] },
     ],
     rules: [`MATCH,${selector}`, "MATCH,REJECT"],
   };
+}
+
+export function orderVpnGateExport(config: ReturnType<typeof vpnGateConfig>, exit: VpnGateExit, reachable: ReadonlySet<string>) {
+  const groups = config["proxy-groups"].map((group) => {
+    if (group.type !== "fallback") return group;
+    const healthy = group.proxies.filter((name) => reachable.has(name) && name !== "REJECT");
+    if (!healthy.length && group.name === vpnGateExitNames[exit])
+      throw new Error(`${group.name}本轮实测没有可用节点，未更新导出文件`);
+    // Mihomo uses the first member before checks finish and when every check fails.
+    const unverified = group.proxies.filter((name) => name !== "REJECT" && !reachable.has(name));
+    return { ...group, proxies: healthy.length ? [...healthy, ...unverified, "REJECT"] : ["REJECT", ...unverified] };
+  });
+  return { ...config, profile: { "store-selected": false }, "proxy-groups": groups };
 }

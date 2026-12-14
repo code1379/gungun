@@ -1,6 +1,6 @@
 import { rootCertificates } from "node:tls";
 import { describe, expect, it } from "vitest";
-import { nodeSchema, parseVpnGate, vpnGateConfig, vpnGateSummary } from "../packages/domain/src";
+import { nodeSchema, orderVpnGateExport, parseVpnGate, vpnGateConfig, vpnGateSummary } from "../packages/domain/src";
 
 const proxy = (name: string, port: number, proto = "tcp") => ({
   name, port, proto, type: "openvpn", server: "127.0.0.1", username: "vpn", password: "vpn",
@@ -45,6 +45,13 @@ describe("VPN Gate 导入与策略", () => {
     expect(groups[3].proxies[0]).toBe("韩国家宽");
     expect(config.proxies.slice(1).map((node) => node["dialer-proxy"])).toEqual(Array(4).fill("VPN Gate 前置"));
     expect(config.proxies[1].port).toBe(10002);
+    const tested = new Set(["VPN Gate JP 2", "VPN Gate JP 3", "VPN Gate 前置"]);
+    const exported = orderVpnGateExport(vpnGateConfig(profile, front, "JP"), "JP", tested);
+    expect(exported.profile["store-selected"]).toBe(false);
+    expect(exported["proxy-groups"][0].proxies).toEqual(["VPN Gate JP 2", "VPN Gate JP 3", "VPN Gate JP 1", "REJECT"]);
+    expect(exported["proxy-groups"][1].proxies).toEqual(["REJECT", "VPN Gate KR 1"]);
+    expect(exported["proxy-groups"][2].proxies.slice(0, 3)).toEqual(["VPN Gate JP 2", "VPN Gate JP 3", "VPN Gate 前置"]);
+    expect(() => orderVpnGateExport(config, "KR", tested)).toThrow("没有可用节点");
     expect(() => parseVpnGate(JSON.stringify({ proxies: source }), JSON.stringify([{ ...report[0], server: "other.example" }]))).toThrow("不匹配");
   });
 });

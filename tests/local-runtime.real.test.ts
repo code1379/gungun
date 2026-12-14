@@ -20,10 +20,11 @@ import {
   LocalRuntime,
   redactLog,
 } from "../apps/desktop/src/main/local-runtime";
-import { nodeSchema, parseVpnGate, settingsDefaults, vpnGateConfig, type Chain, type LocalCore } from "../packages/domain/src/index";
+import { nodeSchema, orderVpnGateExport, parseVpnGate, settingsDefaults, toMihomo, vpnGateConfig, type Chain, type LocalCore } from "../packages/domain/src/index";
 import { createCoreReadiness } from "../apps/desktop/src/main/core-readiness";
 import { coreCommand } from "../apps/desktop/src/main/local-core";
 import { generateVpnGate } from "../apps/desktop/src/main/vpn-gate-generator";
+import { testVpnGateExport } from "../apps/desktop/src/main/vpn-gate-export";
 import { Benchmark } from "../apps/desktop/src/main/benchmark";
 import type { SSH } from "../apps/desktop/src/main/ssh";
 const exec = promisify(execFile);
@@ -308,6 +309,28 @@ it.skipIf(!process.env.MIHOMO_BINARY)("真实 Mihomo 检查 OpenVPN 配置，仅
   } finally {
     await rm(work, { recursive: true, force: true });
   }
+});
+
+it.skipIf(!process.env.MIHOMO_BINARY)("导出经真实 mihomo 实测后把可连通的双跳节点排到超时节点之前", async () => {
+  const deadPort = await availablePort();
+  const profile = {
+    frontId: "one", updatedAt: "2026-12-15T00:00:00Z",
+    candidates: parseVpnGate(JSON.stringify({ proxies: [deadPort, serverPort].map((port, index) => ({
+      name: `JP-${index + 1}`, type: "openvpn", server: "127.0.0.1", port,
+      proto: "tcp", username: "vpn", password: "vpn", ca: rootCertificates[0],
+    })) })),
+  };
+  const config = vpnGateConfig(profile, node(), "JP");
+  // Use two Snell exits with the same dialer topology so the fixture needs no public VPN server.
+  config.proxies[1] = { ...toMihomo({ ...node(), port: deadPort }, "VPN Gate JP 1"), "dialer-proxy": "VPN Gate 前置" };
+  config.proxies[2] = { ...toMihomo(node(), "VPN Gate JP 2"), "dialer-proxy": "VPN Gate 前置" };
+  for (const group of config["proxy-groups"]) {
+    if (group.type === "fallback") group.url = `http://127.0.0.1:${originPort}/`;
+  }
+  const reachable = await testVpnGateExport(config, resolve(process.env.MIHOMO_BINARY!), supervisor);
+  expect([...reachable]).toEqual(["VPN Gate 前置", "VPN Gate JP 2"]);
+  expect(orderVpnGateExport(config, "JP", reachable)["proxy-groups"][0].proxies)
+    .toEqual(["VPN Gate JP 2", "VPN Gate JP 1", "REJECT"]);
 });
 
 it.skipIf(!process.env.MIHOMO_BINARY)("通过指定前置拉取 HTTPS 清单并由真实生成器产出日韩 TCP 池", async () => {

@@ -89,7 +89,7 @@ export default function VpnGate() {
           <Button type="button" disabled={!frontSaved || !!busy} loading={busy === "export"} onClick={() => {
             const exit = exits.find((item) => item === active) ?? (summary.JP.length ? "JP" : "KR");
             execute("export", () => call("exportVpnGate", exit));
-          }}>导出 Mihomo YAML</Button>
+          }}>{busy === "export" ? "正在测速并导出" : "导出 Mihomo YAML"}</Button>
           <details className="mt-4">
             <summary>查看候选节点与排序</summary>
             <p className="hint">同档按上报带宽 ÷（活跃会话数 + 1）排序。运行时通过前置探测连通性。</p>

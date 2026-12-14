@@ -13,6 +13,7 @@ import {
   hostSchema,
   localCoreSchema,
   nodeSchema,
+  orderVpnGateExport,
   parseSubscription,
   preferredIPTag,
   resolveTag,
@@ -51,6 +52,7 @@ import { readMacProxyServiceStatus } from "./macos-registration";
 import { ensureLocalCore } from "./core-download";
 import { coreReleases } from "./local-core";
 import { generateVpnGate } from "./vpn-gate-generator";
+import { testVpnGateExport } from "./vpn-gate-export";
 import { CloudflareIPOptimizer, comparePreferredIPs, MAX_IP_SOURCE_BYTES, verifiedCandidatesForNode } from "./cloudflare-ip-optimizer";
 import { preferredIPProbeProfile, withPreferredAddress } from "./preferred-ip-probe";
 import { preferredIPName } from "./preferred-ip-name";
@@ -317,7 +319,8 @@ export class API {
           filters: [{ name: "Mihomo 配置", extensions: ["yaml", "yml"] }],
         });
         if (result.canceled || !result.filePath) return null;
-        await writeFile(result.filePath, stringify(config), { mode: 0o600 });
+        const reachable = await testVpnGateExport(config, await this.localCore("mihomo", true), join(this.coreHelpers, "core-supervisor.cjs"));
+        await writeFile(result.filePath, stringify(orderVpnGateExport(config, exit, reachable)), { mode: 0o600 });
         await chmod(result.filePath, 0o600);
         return result.filePath;
       }
