@@ -18,6 +18,7 @@ export default function VpnGate() {
   const [busy, setBusy] = useState<string>();
   const [summary, setSummary] = useState<VpnGateSummary | null>(null);
   const [frontId, setFrontId] = useState("");
+  const [generationError, setGenerationError] = useState("");
   const active = data?.activeProxy?.kind === "vpnGate" ? data.activeProxy.id : null;
   const hasFront = !!data?.nodes.some((node) => node.id === frontId);
   const hasSavedFront = !!data?.nodes.some((node) => node.id === summary?.frontId);
@@ -27,41 +28,50 @@ export default function VpnGate() {
     setBusy(action);
     void run(work).finally(() => setBusy(undefined));
   };
+  const generate = (nodeId: string) => {
+    setFrontId(nodeId);
+    setGenerationError("");
+    if (!nodeId) return;
+    execute("generate", async () => {
+      try {
+        setSummary(await call<VpnGateSummary>("refreshVpnGate", nodeId));
+      } catch (error) {
+        setGenerationError(String(error instanceof Error ? error.message : error));
+        if (hasSavedFront && summary) setFrontId(summary.frontId);
+      }
+    });
+  };
 
   return (
     <>
       <Button type="button" onClick={() => {
         setOpen(true);
+        if (busy) return;
         execute("load", async () => {
           const current = await call<VpnGateSummary | null>("vpnGateStatus");
           setSummary(current);
           setFrontId(current?.frontId ?? "");
         });
       }}><Globe2 size={16} />日韩家宽</Button>
-      <Modal open={open} onClose={() => { if (!busy) setOpen(false); }} wide title="日韩家宽">
+      <Modal open={open} onClose={() => setOpen(false)} wide title="日韩家宽">
         <p className="hint">流量先经过你选择的前置节点，再从 VPN Gate 的日本或韩国节点出站。</p>
         <Field label="前置节点">
-          <Select aria-label="前置节点" value={hasFront ? frontId : ""} disabled={!!busy} onValueChange={setFrontId}>
+          <Select aria-label="前置节点" value={hasFront ? frontId : ""} disabled={!!busy} onValueChange={generate}>
             <option value="">选择一个已有节点</option>
             {data?.nodes.map((node) => <option key={node.id} value={node.id}>{node.name} · {node.address}</option>)}
           </Select>
         </Field>
         <div className="toolbar wrap mt-3">
-          <Button type="button" disabled={!hasFront || !!busy} loading={busy === "import"} onClick={() => {
-            execute("import", async () => {
-              const next = await call<VpnGateSummary | null>("importVpnGate", frontId);
-              if (next) setSummary(next);
-            });
-          }}>{summary ? "更新节点文件" : "导入节点文件"}</Button>
-          {summary && frontId !== summary.frontId && hasFront && <Button type="button" disabled={!!busy} loading={busy === "front"} onClick={() => {
-            execute("front", async () => setSummary(await call<VpnGateSummary>("setVpnGateFront", frontId)));
-          }}>保存前置节点</Button>}
+          {(hasFront || busy === "generate") && <Button type="button" disabled={!hasFront || !!busy} loading={busy === "generate"} onClick={() => generate(frontId)}>
+            {busy === "generate" ? "正在生成" : "重新生成"}
+          </Button>}
         </div>
-        <p className="hint">选择 vpngate-auto-sub 生成的 TCP YAML，可同时选择它输出的 JSON 或日志报告。</p>
-        {summary && !hasSavedFront && <p role="status" className="hint">原前置节点已移除，请重新选择并保存。</p>}
+        {busy === "generate" && <p role="status" className="hint">正在通过所选前置获取 VPN Gate 清单并生成日韩 TCP 节点池。</p>}
+        {generationError && <p role="alert" className="error-text">{generationError}{summary ? "。已保留上次的节点池。" : ""}</p>}
+        {summary && !hasSavedFront && <p role="status" className="hint">原前置节点已移除，请重新选择。</p>}
         {summary && !enabled && <p role="status" className="hint">在「设置 → 本机代理」选择并下载 mihomo 后，即可在本机使用这些出口。</p>}
         {summary && <>
-          <p className="hint">节点文件更新于 {new Date(summary.updatedAt).toLocaleString()}</p>
+          <p className="hint">节点池更新于 {new Date(summary.updatedAt).toLocaleString()}</p>
           <div className="my-3 grid gap-2 sm:grid-cols-3">
             {exits.map((exit) => {
               const count = exit === "auto" ? summary.JP.length + summary.KR.length : summary[exit].length;
@@ -82,7 +92,7 @@ export default function VpnGate() {
           }}>导出 Mihomo YAML</Button>
           <details className="mt-4">
             <summary>查看候选节点与排序</summary>
-            <p className="hint">已标记备胎排在主池后面。有报告时，同档按上报带宽 ÷（活跃会话数 + 1）排序。运行时通过前置探测连通性。</p>
+            <p className="hint">同档按上报带宽 ÷（活跃会话数 + 1）排序。运行时通过前置探测连通性。</p>
             <Table>
               <TableHeader><TableRow><TableHead>国家</TableHead><TableHead>节点</TableHead><TableHead>上报带宽</TableHead><TableHead>会话数</TableHead></TableRow></TableHeader>
               <TableBody>{(["JP", "KR"] as const).flatMap((country) => summary[country].map((node, index) => (

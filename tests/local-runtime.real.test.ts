@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer } from "node:http";
+import { createServer as createTLSServer } from "node:https";
 import { rootCertificates } from "node:tls";
 import { once } from "node:events";
 import {
@@ -22,6 +23,7 @@ import {
 import { nodeSchema, parseVpnGate, settingsDefaults, vpnGateConfig, type Chain, type LocalCore } from "../packages/domain/src/index";
 import { createCoreReadiness } from "../apps/desktop/src/main/core-readiness";
 import { coreCommand } from "../apps/desktop/src/main/local-core";
+import { generateVpnGate } from "../apps/desktop/src/main/vpn-gate-generator";
 import { Benchmark } from "../apps/desktop/src/main/benchmark";
 import type { SSH } from "../apps/desktop/src/main/ssh";
 const exec = promisify(execFile);
@@ -305,5 +307,57 @@ it.skipIf(!process.env.MIHOMO_BINARY)("真实 Mihomo 检查 OpenVPN 配置，仅
     }
   } finally {
     await rm(work, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(!process.env.MIHOMO_BINARY)("通过指定前置拉取 HTTPS 清单并由真实生成器产出日韩 TCP 池", async () => {
+  const key = join(dir, "generator-test.key");
+  const certificate = join(dir, "generator-test.pem");
+  const requestConfig = join(dir, "generator-test.cnf");
+  await writeFile(requestConfig, [
+    "[req]", "distinguished_name=subject", "prompt=no", "[subject]", "CN=127.0.0.1",
+    "[extensions]", "subjectAltName=IP:127.0.0.1", "basicConstraints=CA:TRUE",
+  ].join("\n"));
+  await exec("/usr/bin/openssl", [
+    "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", certificate,
+    "-days", "1", "-config", requestConfig, "-extensions", "extensions",
+  ]);
+  const row = (country: string, lastOctet: number, transport: string, speed: number, sessions: number) => {
+    const ip = `203.0.113.${lastOctet}`;
+    const ovpn = `proto ${transport}\nremote ${ip} 443\ncipher AES-128-CBC\nauth SHA1\n<ca>\n${rootCertificates[0]}\n</ca>\n`;
+    return `vpn-${country}-${lastOctet},${ip},${country},100,${speed},${sessions},${Buffer.from(ovpn).toString("base64")}`;
+  };
+  const csv = [
+    "*vpn_servers", "#HostName,IP,CountryShort,Score,Speed,NumVpnSessions,OpenVPN_ConfigData_Base64",
+    row("JP", 1, "tcp-client", 300000000, 2), row("KR", 2, "tcp", 180000000, 1),
+    row("JP", 3, "udp", 999000000, 0), "*", "",
+  ].join("\n");
+  let requests = 0;
+  const index = createTLSServer({ key: await readFile(key), cert: await readFile(certificate) }, (_req, res) => {
+    requests++;
+    res.end(csv);
+  });
+  await new Promise<void>((ready) => index.listen(0, "127.0.0.1", ready));
+  const oldBundle = process.env.CURL_CA_BUNDLE;
+  const oldNoProxy = process.env.NO_PROXY;
+  process.env.CURL_CA_BUNDLE = certificate;
+  process.env.NO_PROXY = "*";
+  try {
+    const url = `https://127.0.0.1:${(index.address() as import("node:net").AddressInfo).port}/api/iphone/`;
+    const corePath = async () => resolve(process.env.MIHOMO_BINARY!);
+    const helpers = resolve("resources/helpers");
+    const result = await generateVpnGate(node(), corePath, helpers, url);
+    expect(result.map(({ country, proxy, stats }) => [country, proxy.proto, stats?.speed_mbps, stats?.sessions]))
+      .toEqual([["JP", "tcp", 300, 2], ["KR", "tcp", 180, 1]]);
+    expect(requests).toBe(1);
+    await expect(generateVpnGate({ ...node(), port: await availablePort() }, corePath, helpers, url))
+      .rejects.toThrow("获取 VPN Gate 清单失败");
+    expect(requests).toBe(1);
+  } finally {
+    if (oldBundle === undefined) delete process.env.CURL_CA_BUNDLE;
+    else process.env.CURL_CA_BUNDLE = oldBundle;
+    if (oldNoProxy === undefined) delete process.env.NO_PROXY;
+    else process.env.NO_PROXY = oldNoProxy;
+    await new Promise<void>((done) => index.close(() => done()));
   }
 });

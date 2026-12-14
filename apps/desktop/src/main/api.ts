@@ -1,19 +1,19 @@
 import { z } from "zod";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
-import { readFile, writeFile, chmod, stat } from "node:fs/promises";
+import { readFile, writeFile, chmod } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isIP } from "node:net";
 import { stringify } from "yaml";
 import { clipboard, dialog, shell } from "electron";
 import {
   chainSchema,
+  canonicalNode,
   exportBase64,
   exportMihomo,
   hostSchema,
   localCoreSchema,
   nodeSchema,
   parseSubscription,
-  parseVpnGate,
   preferredIPTag,
   resolveTag,
   serviceSchema,
@@ -23,7 +23,6 @@ import {
   vpsSchema,
   vpnGateConfig,
   vpnGateExitSchema,
-  vpnGateMaxBytes,
   vpnGateSummary,
   websiteSchema,
   type Chain,
@@ -51,6 +50,7 @@ import { ProxyController, MacProxyAdapter } from "./system-proxy";
 import { readMacProxyServiceStatus } from "./macos-registration";
 import { ensureLocalCore } from "./core-download";
 import { coreReleases } from "./local-core";
+import { generateVpnGate } from "./vpn-gate-generator";
 import { CloudflareIPOptimizer, comparePreferredIPs, MAX_IP_SOURCE_BYTES, verifiedCandidatesForNode } from "./cloudflare-ip-optimizer";
 import { preferredIPProbeProfile, withPreferredAddress } from "./preferred-ip-probe";
 import { preferredIPName } from "./preferred-ip-name";
@@ -86,6 +86,8 @@ export class API {
   readonly cloudflareIPOptimizer: CloudflareIPOptimizer;
   readonly proxy: ProxyController;
   private localCore: (core: LocalCore, download?: boolean) => Promise<string>;
+  private readonly coreHelpers: string;
+  private generatingVpnGate = false;
   constructor(
     readonly store: Store,
     private notify: () => void,
@@ -97,9 +99,10 @@ export class API {
     this.cloudflare = new CloudflareResources(store);
     this.cloudflareIPOptimizer = new CloudflareIPOptimizer(dataDir, store);
     this.localCore = (core, download) => ensureLocalCore(resources, dataDir, download, core);
+    this.coreHelpers = join(dirname(resources), "helpers");
     this.proxy = new ProxyController(new LocalRuntime(
       this.localCore, join(dataDir, "local-runtime"), notify,
-      join(dirname(resources), "helpers", "core-supervisor.cjs"), () => store.settings().latencyUrl,
+      join(this.coreHelpers, "core-supervisor.cjs"), () => store.settings().latencyUrl,
       () => store.settings().localCore,
     ), new MacProxyAdapter(helperBinary), notify);
     this.testGate = new ConcurrencyGate(() => store.settings().concurrency);
@@ -129,11 +132,15 @@ export class API {
       this.ssh,
     );
   }
+  private serializeProxy<T>(run: () => Promise<T>): Promise<T> {
+    const job = this.proxyLane.then(run);
+    this.proxyLane = job.catch(() => {});
+    return job;
+  }
   invoke(operation: string, input: unknown): Promise<unknown> {
     const run = () => this.execute(operation, input);
-    const serialized = ["activateProxy", "localProxyAction", "saveSettings", "importData", "remove", "retireVps", "importVpnGate", "setVpnGateFront"].includes(operation);
-    const job = serialized ? this.proxyLane.then(run) : run();
-    if (serialized) this.proxyLane = job.catch(() => {});
+    const serialized = ["activateProxy", "localProxyAction", "saveSettings", "importData", "remove", "retireVps"].includes(operation);
+    const job = serialized ? this.serializeProxy(run) : run();
     const recorded = new Set([
       "saveVps", "saveNode", "saveTag", "saveChain", "delete", "saveSettings",
       "generateKey", "rotateKey", "activateSSHKey", "installSSHKey", "trustHost",
@@ -285,34 +292,21 @@ export class API {
         const profile = s.local<VpnGateProfile>("vpnGate");
         return profile ? vpnGateSummary(profile) : null;
       }
-      case "importVpnGate": {
+      case "refreshVpnGate": {
         const frontId = id.parse(input);
-        s.get<ProxyNode>("nodes", frontId);
-        const selected = await dialog.showOpenDialog({
-          title: "导入 VPN Gate YAML 与可选统计报告",
-          properties: ["openFile", "multiSelections"],
-          filters: [{ name: "VPN Gate 文件", extensions: ["yaml", "yml", "json", "log", "txt"] }],
-        });
-        if (selected.canceled) return null;
-        const configs = selected.filePaths.filter((path) => /\.ya?ml$/i.test(path));
-        const reports = selected.filePaths.filter((path) => /\.(json|log|txt)$/i.test(path));
-        if (configs.length !== 1 || reports.length > 1 || configs.length + reports.length !== selected.filePaths.length)
-          throw new Error("请选择一个 YAML 文件，可另选一个 JSON 或日志报告");
-        const read = async (path: string) => {
-          const file = await stat(path);
-          if (!file.isFile() || file.size > vpnGateMaxBytes) throw new Error("请选择不超过 2 MB 的普通文件");
-          const bytes = await readFile(path);
-          if (bytes.length > vpnGateMaxBytes) throw new Error("文件超过 2 MB");
-          return bytes.toString("utf8");
-        };
-        const [yaml, report] = await Promise.all([read(configs[0]), reports[0] ? read(reports[0]) : undefined]);
-        return this.saveVpnGate({ frontId, updatedAt: new Date().toISOString(), candidates: parseVpnGate(yaml, report) });
-      }
-      case "setVpnGateFront": {
-        const frontId = id.parse(input);
-        const profile = s.local<VpnGateProfile>("vpnGate");
-        if (!profile) throw new Error("请先导入 VPN Gate 节点文件");
-        return this.saveVpnGate({ ...profile, frontId });
+        const front = s.get<ProxyNode>("nodes", frontId);
+        if (this.generatingVpnGate) throw new Error("日韩家宽正在生成，请稍后重试");
+        this.generatingVpnGate = true;
+        try {
+          const candidates = await generateVpnGate(front, () => this.localCore("mihomo", true), this.coreHelpers);
+          return await this.serializeProxy(async () => {
+            if (canonicalNode(front) !== canonicalNode(s.get<ProxyNode>("nodes", frontId)))
+              throw new Error("前置节点配置已变化，请重新生成");
+            return this.saveVpnGate({ frontId, updatedAt: new Date().toISOString(), candidates });
+          });
+        } finally {
+          this.generatingVpnGate = false;
+        }
       }
       case "exportVpnGate": {
         const exit = vpnGateExitSchema.parse(input);
@@ -1173,7 +1167,7 @@ export class API {
     if (runtime.state === "running" && runtime.active?.kind === "vpnGate") {
       const exit = vpnGateExitSchema.parse(runtime.active.id);
       if (exit !== "auto" && !profile.candidates.some((node) => node.country === exit))
-        throw new Error("导入文件缺少当前正在使用的国家，请先切换出口");
+        throw new Error("本轮未生成当前使用的国家节点，已保留原节点池");
       await this.proxy.switch(runtime.active, [front], undefined, runtime.port, { profile, exit });
     }
     this.store.saveLocal("vpnGate", profile);
@@ -1183,7 +1177,7 @@ export class API {
   private proxyTarget(active: ActiveProxy) {
     if (active.kind === "vpnGate") {
       const profile = this.store.local<VpnGateProfile>("vpnGate");
-      if (!profile) throw new Error("请先导入 VPN Gate 节点文件");
+      if (!profile) throw new Error("请先选一个前置节点生成日韩家宽");
       const exit = vpnGateExitSchema.parse(active.id);
       if (exit !== "auto" && !profile.candidates.some((node) => node.country === exit)) throw new Error("该国家暂无可用节点");
       return { nodes: [this.store.get<ProxyNode>("nodes", profile.frontId)], chain: undefined, vpnGate: { profile, exit } };
