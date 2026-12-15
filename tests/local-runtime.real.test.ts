@@ -334,9 +334,16 @@ it.skipIf(!process.env.MIHOMO_BINARY)("导出经真实 mihomo 实测后把可连
   const manual = vpnGateConfig({ ...profile, manual: { JP: `127.0.0.1:${deadPort}` } }, node(), "JP");
   manual.proxies = config.proxies;
   expect(() => orderVpnGateExport(manual, "JP", reachable)).toThrow("手动指定的节点未通过测速");
+  const automatic = orderVpnGateExport(config, "JP", reachable);
+  const frontOnly = structuredClone(automatic);
+  const selector = frontOnly["proxy-groups"].find((group) => group.name === "日韩出口选择");
+  if (selector?.type !== "select") throw new Error("缺少日韩出口选择器");
+  expect(selector.proxies).toContain("VPN Gate 前置");
+  selector["default-selected"] = "VPN Gate 前置";
+  frontOnly.proxies[2].port = deadPort;
   const work = await mkdtemp(join(dir, "vpn-gate-manual-"));
   try {
-    for (const candidate of [manual, orderVpnGateExport(config, "JP", reachable)]) {
+    for (const candidate of [manual, automatic, frontOnly]) {
       const port = await availablePort();
       candidate["mixed-port"] = port;
       for (const group of candidate["proxy-groups"]) {

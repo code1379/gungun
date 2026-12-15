@@ -144,7 +144,7 @@ export function vpnGateConfig(profile: VpnGateProfile, front: ProxyNode, exit: V
       ...countryGroups,
       ...countries.map((country, index) => fallback(autoGroup(country), groupNames[index])),
       fallback(vpnGateExitNames.auto, [...groupNames.flat(), frontName]),
-      select(selector, selected, Object.values(vpnGateExitNames)),
+      select(selector, selected, [...Object.values(vpnGateExitNames), frontName]),
     ],
     rules: [`MATCH,${selector}`, "MATCH,REJECT"],
   };
