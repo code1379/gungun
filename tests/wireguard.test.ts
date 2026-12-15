@@ -23,7 +23,7 @@ describe("WireGuard nodes", () => {
     const config = mihomoConfig([node]);
     expect(config.ipv6).toBe(true);
     expect(config.proxies[0]).toMatchObject({
-      type: "wireguard", ipv6: "2001:db8::2/64", "ip-version": "ipv6", "persistent-keepalive": 15,
+      type: "wireguard", ipv6: "2001:db8::2/64", "ip-version": "ipv6-prefer", "persistent-keepalive": 15,
       "remote-dns-resolve": true, dns: ["2606:4700:4700::1111"],
       peers: [{ server: "192.0.2.10", port: 51820, "allowed-ips": ["::/1", "8000::/1"] }],
     });

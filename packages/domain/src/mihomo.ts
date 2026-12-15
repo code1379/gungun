@@ -10,11 +10,11 @@ export function toMihomo(n: ProxyNode, name = n.name): Record<string, unknown> {
       wg.allowedIPs.includes("::/0") ||
       (wg.allowedIPs.includes("::/1") && wg.allowedIPs.includes("8000::/1"))
     ) ? [defaultDNS] : [];
-    // Mihomo also applies ip-version when resolving a hostname for the outer endpoint.
+    // Mihomo applies this policy to the outer endpoint too, so IPv4 must stay available.
     const literalEndpoint = z.ipv4().safeParse(n.address).success || z.ipv6().safeParse(n.address).success;
     return {
       name, type: "wireguard", ip: wg.ipv4, ipv6: wg.ipv6,
-      "ip-version": !wg.ipv4 && literalEndpoint ? "ipv6" : undefined,
+      "ip-version": !wg.ipv4 && literalEndpoint ? "ipv6-prefer" : undefined,
       "private-key": wg.privateKey, mtu: wg.mtu, "persistent-keepalive": wg.keepalive, udp: wg.udp,
       "remote-dns-resolve": dns.length > 0, dns: dns.length ? dns : undefined,
       peers: [{
