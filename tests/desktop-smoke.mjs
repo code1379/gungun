@@ -114,6 +114,12 @@ try {
   const afterKeyInstall = await page.evaluate(() => window.gungun.invoke("snapshot"));
   if (!afterKeyInstall.ok || afterKeyInstall.value.vps[0].auth !== "key" || afterKeyInstall.value.vps[0].password)
     throw new Error("Password-to-key onboarding did not complete");
+  const remoteServices = page.getByRole("region", { name: "远程服务状态" });
+  const singBoxStatus = remoteServices.getByRole("listitem").filter({ hasText: "sing-box" });
+  await expect(singBoxStatus.getByText("已崩溃", { exact: true })).toBeVisible();
+  await singBoxStatus.getByRole("button", { name: "重启 sing-box" }).click();
+  await expect(singBoxStatus.getByText("运行中", { exact: true })).toBeVisible();
+  await expect(remoteServices.getByRole("listitem").filter({ hasText: "Caddy" })).toContainText("未运行");
   const opened = app.waitForEvent("window");
   const open = await page.evaluate(
     (id) => window.gungun.invoke("openWindow", { type: "terminal", id }),
@@ -167,6 +173,25 @@ try {
   await page.getByRole("checkbox", { name: "Smoke NAT", exact: true }).check();
   const smokeA = page.getByRole("row", { name: /Smoke A/ });
   const smokeB = page.getByRole("row", { name: /Smoke B/ });
+  const searchNodes = page.getByLabel("搜索节点");
+  await searchNodes.fill("127.0.0.1:12345");
+  await expect(smokeB).toHaveCount(0);
+  await page.getByRole("checkbox", { name: "全选搜索结果" }).check();
+  await page.getByRole("button", { name: "Mihomo", exact: true }).click();
+  const filteredExport = page.getByRole("dialog");
+  await expect(filteredExport).toContainText("Smoke A");
+  await expect(filteredExport).not.toContainText("Smoke B");
+  await page.keyboard.press("Escape");
+  await searchNodes.fill("no-results");
+  await expect(page.getByRole("button", { name: "一键测试真连接延迟" })).toBeDisabled();
+  await page.getByRole("button", { name: "清除搜索" }).click();
+  await smokeB.getByRole("checkbox").check();
+  await smokeA.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "用所选节点组链" }).click();
+  await expect(page.getByRole("combobox", { name: "第一跳" })).toContainText("Smoke B");
+  await expect(page.getByRole("combobox", { name: "最终出口" })).toContainText("Smoke A");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "取消选择" }).click();
   const releaseSingleTest = ssh.holdNextBenchmark();
   try {
     await smokeA.click({ button: "right" });
@@ -563,6 +588,53 @@ try {
   await expect(page.locator(".context-menu").getByText("优选 IP", { exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
   console.log("Preferred IP smoke passed: pool-only backfill, top-per-node preview, matching export and direct apply.");
+  await page.evaluate(async ({ firstGroup, edge }) => {
+    const changes = [
+      ["saveTag", { id: "export-extra", name: "Export Extra", kind: "manual" }],
+      ["saveTag", { id: "export-aggregate", name: "Export Aggregate", kind: "aggregate", tagIds: [firstGroup, "export-extra"] }],
+      ["saveNode", { ...edge, id: "export-extra-node", name: "Export Extra Node", tagId: "export-extra" }],
+    ];
+    for (const [operation, input] of changes) {
+      const result = await window.gungun.invoke(operation, input);
+      if (!result.ok) throw new Error(result.error);
+    }
+  }, { firstGroup: template.value.tagId, edge: secondTemplate.value });
+  await page.getByRole("tab", { name: /Export Extra/ }).click();
+  await page.getByRole("button", { name: "复制 Base64", exact: true }).click();
+  const multiExport = page.getByRole("dialog", { name: "订阅导出预览" });
+  await expect(multiExport.getByText("1 个节点", { exact: true })).toBeVisible();
+  await choose("导出范围", "选择多个分组");
+  const extraGroup = multiExport.getByRole("checkbox", { name: "Export Extra", exact: true });
+  await expect(extraGroup).toBeChecked();
+  await extraGroup.uncheck();
+  await expect(multiExport.getByRole("button", { name: "复制 Base64", exact: true })).toBeDisabled();
+  await multiExport.getByRole("checkbox", { name: "Export Aggregate", exact: true }).check();
+  await extraGroup.check();
+  await choose("下发来源", "使用原节点地址");
+  await expect(multiExport.getByText("5 个节点", { exact: true })).toBeVisible();
+  await expect(multiExport.getByRole("cell", { name: "Export Extra Node", exact: true })).toHaveCount(1);
+  await multiExport.getByRole("button", { name: "复制 Base64", exact: true }).click();
+  await expect(multiExport).toBeHidden();
+  const groupExport = await app.evaluate(() => globalThis.smokeExport);
+  const withoutExportId = (name) => name.replace(/ \[[^\]]+\]$/, "");
+  const nodeNames = Buffer.from(groupExport, "base64").toString("utf8").split("\n")
+    .map((line) => withoutExportId(decodeURIComponent(new URL(line).hash.slice(1))));
+  const expectedGroupNames = ["Export Extra Node", "Second Edge", "Smoke A", "Smoke B", "Smoke Edge"];
+  expect(nodeNames.sort()).toEqual(expectedGroupNames);
+  const groupsFile = join(dir, "groups.yaml");
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: path });
+  }, groupsFile);
+  await page.getByRole("button", { name: "Mihomo", exact: true }).click();
+  await choose("导出范围", "选择多个分组");
+  await multiExport.getByRole("checkbox", { name: "Export Aggregate", exact: true }).check();
+  await choose("下发来源", "使用原节点地址");
+  await expect(multiExport.getByText("5 个节点", { exact: true })).toBeVisible();
+  await multiExport.getByRole("button", { name: "导出 Mihomo", exact: true }).click();
+  await expect(multiExport).toBeHidden();
+  const groupsYaml = parseYaml(await readFile(groupsFile, "utf8"));
+  expect(groupsYaml.proxies.map((node) => withoutExportId(node.name)).sort()).toEqual(expectedGroupNames);
+  console.log("Multi-group export smoke passed: preview, Base64 and Mihomo agree on overlapping groups.");
   await page.getByRole("button", { name: "VPS 管理", exact: true }).click();
   await page.getByRole("button", { name: "添加 VPS", exact: true }).click();
   await page.getByLabel("名称", { exact: true }).fill("Smoke Oracle");

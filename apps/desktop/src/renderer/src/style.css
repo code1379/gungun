@@ -1105,8 +1105,14 @@
     gap: 12px;
     flex-wrap: wrap;
   }
-  .test-toolbar > span {
-    font-size: 11px;
+  .nodes-main .toolbar {
+    margin: 0 0 8px;
+  }
+  .nodes-main .test-toolbar {
+    margin-bottom: 8px;
+  }
+  .nodes-main .source-toolbar {
+    padding: 0 0 12px;
   }
   .source-toolbar {
     display: flex;
@@ -1176,8 +1182,9 @@
   .node-table tbody tr:hover {
     background: light-dark(#f0f3f7, #232830);
   }
-  .node-table tbody tr.selected {
-    background: light-dark(#e4eef9, #293a51);
+  .node-table tbody tr[aria-current="true"] {
+    background: color-mix(in srgb, var(--primary) 8%, transparent);
+    box-shadow: inset 3px 0 var(--primary);
   }
   .node-table .address {
     display: block;

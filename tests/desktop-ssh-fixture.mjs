@@ -75,6 +75,7 @@ export async function desktopSSHFixture(directory) {
   let shells = 0;
   let passwordLogins = 0;
   let publicKeyLogins = 0;
+  let singBoxRunning = false;
   let exportGate;
   let benchmarkGate;
   const password = "desktop-test-password";
@@ -135,7 +136,20 @@ export async function desktopSSHFixture(directory) {
               benchmarkGate = undefined;
               await gate;
             }
-            const output = benchmark
+            let output;
+            if (info.command === "/usr/local/bin/fq status --json") {
+              output = JSON.stringify({
+                services: {
+                  "gungun-sing-box": { active: singBoxRunning, status: singBoxRunning ? "* status: started" : "* status: crashed" },
+                  "gungun-caddy": { active: false, status: "* status: stopped" },
+                  "gungun-tunnel": { active: true, status: "* status: started" },
+                },
+              });
+            } else if (info.command.includes("systemctl restart gungun-sing-box") &&
+              info.command.includes("rc-service gungun-sing-box restart") &&
+              !/restart gungun-(?:caddy|tunnel)|rc-service gungun-(?:caddy|tunnel)/.test(info.command)) {
+              singBoxRunning = true;
+            } else output = benchmark
               ? JSON.stringify({ latencyMs: 42, speedMBps: 3.25 })
               : executeFixtureCommand(info.command, authorizedKeysPath);
             if (output) stream.write(output);

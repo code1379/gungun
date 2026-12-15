@@ -5,7 +5,7 @@ import VpnGate from "../components/VpnGate";
 import { useEffect, useState } from "react";
 import { randomUUID } from "../utils";
 import { Plus, MoreHorizontal, ArrowUp, ArrowDown, Download, Upload, RefreshCw, Gauge, Activity, Workflow, Search, Pencil, Trash2, Layers, Tag as TagIcon, Rss, Server } from "lucide-react";
-import { formatWireGuardConfig, nodeSchema, parseWireGuardConfig, preferredIPTag, resolveTag, type Chain, type ProxyNode, type Tag, type TestResult } from "@gungun/domain";
+import { validateChain, formatWireGuardConfig, nodeSchema, parseWireGuardConfig, preferredIPTag, resolveTag, type Chain, type ProxyNode, type Tag, type TestResult } from "@gungun/domain";
 import { useApp } from "../api";
 import { Badge, Button, Confirm, Empty, Field, Modal, PageHeader, protocolLabels, Checkbox, Select, Input, Table, TableHeader, TableRow, TableHead, TableBody, TableCell, Textarea } from "../components/ui";
 const nodeProtocolLabel = (protocol: ProxyNode["protocol"]) =>
@@ -14,12 +14,19 @@ const nodeProtocolLabel = (protocol: ProxyNode["protocol"]) =>
 export default function Nodes() {
   const { data, call, run } = useApp();
   const pageTasks = usePageTasks();
-  const [tagId, setTagId] = useState("all");
+  const [tagId, changeGroup] = useState("all");
   const [sourceIds, setSourceIds] = useState(["local"]);
   const [displaySource, setDisplaySource] = useState(() => data?.nodeTests?.[0]?.items[0]?.sourceId ?? "local");
-  const [selected, setSelected] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [search, setSearch] = useState("");
+  const updateSearch = (value: string) => {
+    setSearch(value);
+    setSelectedIds([]);
+  };
+  const setTagId = (id: string) => {
+    changeGroup(id);
+    updateSearch("");
+  };
   const [sort, setSort] = useState<"name" | "latency" | "speed">("name");
   const [editing, setEditing] = useState<ProxyNode | null>(null);
   const [wireGuardConfig, setWireGuardConfig] = useState("");
@@ -81,8 +88,20 @@ export default function Nodes() {
         r.kind === (isChain ? "chain" : "node") &&
         r.sourceId === displaySource,
     );
+  const query = search.trim().toLowerCase();
+  const nodeById = new Map(data.nodes.map((node) => [node.id, node]));
+  const matchesNode = (node: ProxyNode) =>
+    [node.name, node.address + ":" + node.port, node.protocol, nodeProtocolLabel(node.protocol)]
+      .some((value) => value.toLowerCase().includes(query));
   const visible = subjects
-    .filter((n) => n.name.toLowerCase().includes(search.toLowerCase()))
+    .filter((n) => {
+      if (!query) return true;
+      if (!("nodeIds" in n)) return matchesNode(n);
+      return n.name.toLowerCase().includes(query) || n.nodeIds.some((id) => {
+        const node = nodeById.get(id);
+        return node && matchesNode(node);
+      });
+    })
     .sort((a, b) =>
       sort === "name"
         ? a.name.localeCompare(b.name)
@@ -93,21 +112,19 @@ export default function Nodes() {
     );
   const currentTag = data.tags.find((t) => t.id === tagId);
   const isPreferredIPGroup = tagId === preferredIPTag.id;
-  const selectedCount = subjects.filter((subject) =>
-    selectedIds.includes(subject.id),
-  ).length;
-  const allSelected = subjects.length > 0 && selectedCount === subjects.length;
+  const visibleIds = new Set(visible.map((subject) => subject.id));
+  const checkedIds = selectedIds.filter((id) => visibleIds.has(id));
+  const selectedCount = checkedIds.length;
+  const allSelected = visible.length > 0 && selectedCount === visible.length;
   const partialSelection = selectedCount > 0 && !allSelected;
-  const batchSubjectIds = partialSelection
-    ? subjects
-        .filter((subject) => selectedIds.includes(subject.id))
-        .map((subject) => subject.id)
-    : undefined;
-  const openExport = (format: SubscriptionExportRequest["format"]) => {
+  const batchSubjectIds = selectedCount ? checkedIds : query ? [...visibleIds] : undefined;
+  const scopeLabel = selectedCount ? `已选 ${selectedCount} / ${visible.length} 项`
+    : query ? `匹配 ${visible.length} / ${subjects.length} 项` : `本组 ${subjects.length} 项`;
+  const openExport = () => {
     const groupName = currentTag?.name || (isChain ? "代理链路" : "所有节点");
     setExportRequest({
-      tagId, format, subjectIds: batchSubjectIds,
-      groupName: batchSubjectIds ? `已选 ${batchSubjectIds.length} 项` : groupName,
+      tagId, format: "mihomo", subjectIds: batchSubjectIds,
+      groupName: batchSubjectIds ? scopeLabel : groupName,
     });
   };
   const addFromPreferredIPPool = (
@@ -169,13 +186,34 @@ export default function Nodes() {
       );
     });
   };
+  const editSubject = (subject: ProxyNode | Chain) => {
+    if ("nodeIds" in subject) setChain(subject);
+    else {
+      setWireGuardConfig(subject.wireguard ? formatWireGuardConfig(subject) : "");
+      setEditing(subject);
+    }
+  };
+  let chainError = "";
+  if (chain && chain.nodeIds.every(Boolean)) {
+    try {
+      validateChain(chain, data.nodes);
+    } catch (error) {
+      chainError = error instanceof Error ? error.message : "链路无效";
+    }
+  }
+  const kind = isChain ? "chain" : "node";
+  const activeId = data.activeProxy?.kind === kind ? data.activeProxy.id : undefined;
+  const activate = (id: string) => {
+    if (pendingAction || id === activeId) return;
+    runAction(`activate:${id}`, () => call("activateProxy", { kind, id }));
+  };
   const menuSubject = subjects.find((n) => n.id === menu?.id);
   const activeSubscriptionUpdate = data.tasks.some((task) => task.type === "更新外部订阅" && ["queued", "running", "cancelling"].includes(task.state));
   return (
     <>
       <PageHeader
         title="节点与订阅"
-        description="统一管理节点、动态聚合和链式代理。VPS 节点通过 SSH 手动同步。"
+        description="点击「选用」或双击行切换节点，底栏控制本机代理和系统代理。"
         actions={
           <>
             <VpnGate />
@@ -216,11 +254,7 @@ export default function Nodes() {
       <PageTasks revealTaskId={pageTasks.lastSubmittedId} tasks={pageTasks.tasks} onRetry={(id) => pageTasks.submit("retryTask", { id })} />
       <Tabs
         value={tagId}
-        onValueChange={(value) => {
-          setTagId(String(value));
-          setSelected("");
-          setSelectedIds([]);
-        }}
+        onValueChange={(value) => setTagId(String(value))}
         orientation="vertical"
         className="nodes-layout"
       >
@@ -260,88 +294,15 @@ export default function Nodes() {
           </TabsList>
         </aside>
         <TabsContent value={tagId} className="nodes-main">
-      <div className="test-toolbar">
-        <div className="actions">
-          <Button
-            onClick={() => {
-              void test(false, batchSubjectIds);
-            }}
-            loading={activeTests.some(({ progress }) => !progress.speed) || pendingAction === "test-latency"}
-            disabled={!subjects.length || testDisabled}
-          >
-            <Activity size={15} />
-            一键测试真连接延迟
-          </Button>
-          <Button
-            onClick={() => {
-              void test(true, batchSubjectIds);
-            }}
-            loading={activeTests.some(({ progress }) => progress.speed) || pendingAction === "test-speed"}
-            disabled={!subjects.length || testDisabled}
-          >
-            <Gauge size={15} />
-            一键多线程测试延迟和速度
-          </Button>
-        </div>
-        <span className="muted">
-          {partialSelection
-            ? `已选 ${selectedCount} / ${subjects.length} 项`
-            : `当前 Tag · ${subjects.length} 项`} · 并发 {data.settings.concurrency}
-        </span>
-      </div>
-      {activeTests.map(({ task, progress }) => (
-        <div key={task.id} className="flex items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
-          <span role="status">
-            {task.state === "cancelling" ? "正在取消测试" : "节点测试"}
-            {" · 已完成 "}{progress.items.filter((item) => item.state === "completed").length} / {progress.items.length}
-          </span>
-          <Button size="sm" variant="ghost" disabled={task.state === "cancelling" || pendingAction !== null}
-            onClick={() => runAction("cancel-test", () => call("cancelTask", { id: task.id }))}>
-            取消测试
-          </Button>
-        </div>
-      ))}
-      <div className="source-toolbar">
-        <span className="muted">测试主机</span>
-        {[{ id: "local", name: "Mac 本机" }, ...data.vps].map((v) => (
-          <label className="checkbox compact" key={v.id}>
-            <Checkbox
-              
-              checked={sourceIds.includes(v.id)}
-              onCheckedChange={(checked) =>
-                setSourceIds((old) =>
-                  checked
-                    ? [...old, v.id]
-                    : old.filter((id) => id !== v.id),
-                )}
-            />
-            {v.name}
-          </label>
-        ))}
-        <span className="grow" />
-        <span className="muted">显示来源</span>
-        <Select
-          className="inline-select"
-          aria-label="显示来源"
-          value={displaySource}
-          onValueChange={(value) => setDisplaySource(value)}
-        >
-          <option value="local">Mac 本机</option>
-          {data.vps.map((v) => (
-            <option key={v.id} value={v.id}>
-              {v.name}
-            </option>
-          ))}
-        </Select>
-      </div>
-      <div className="toolbar">
+      <div className="toolbar wrap">
         <div className="search">
           <Search size={16} />
           <Input
             aria-label="搜索节点"
             value={search}
-            placeholder="搜索节点"
-            onChange={(e) => setSearch(e.target.value)}
+            placeholder={isChain ? "搜索链路或途经节点" : "名称、地址或协议"}
+            type="search"
+            onChange={(e) => updateSearch(e.target.value)}
           />
         </div>
         <Select
@@ -383,21 +344,95 @@ export default function Nodes() {
           </Button>
         )}
         {isPreferredIPGroup && addFromPreferredIPPool}
-        <Button disabled={pendingAction !== null} onClick={() => openExport("mihomo")}>
-          <Download size={14} />
-          Mihomo
+        <Button variant="ghost" size="sm" disabled={!visible.length || pendingAction !== null} onClick={openExport}>
+          <Download size={14} />导出
         </Button>
-        {!isChain && (
-          <Button disabled={pendingAction !== null} onClick={() => openExport("base64")}>
-            复制 Base64
-          </Button>
-        )}
       </div>
+      <div className="test-toolbar">
+        <div className="actions">
+          <Button size="sm" variant="ghost"
+            onClick={() => {
+              void test(false, batchSubjectIds);
+            }}
+            loading={activeTests.some(({ progress }) => !progress.speed) || pendingAction === "test-latency"}
+            disabled={!visible.length || testDisabled}
+          >
+            <Activity size={15} />
+            测延迟
+          </Button>
+          <Button size="sm" variant="ghost"
+            onClick={() => {
+              void test(true, batchSubjectIds);
+            }}
+            loading={activeTests.some(({ progress }) => progress.speed) || pendingAction === "test-speed"}
+            disabled={!visible.length || testDisabled}
+          >
+            <Gauge size={15} />
+            测速
+          </Button>
+        </div>
+        <div className="actions">
+          <span className="muted text-xs">{scopeLabel} · 并发 {data.settings.concurrency}</span>
+          {selectedCount > 0 && <>
+            {!isChain && <Button size="sm" disabled={selectedCount > 8 || pendingAction !== null}
+              title="按勾选顺序排列，最多 8 跳"
+              onClick={() => setChain({
+                id: randomUUID(), name: "新链路",
+                nodeIds: selectedCount === 1 ? [checkedIds[0], ""] : checkedIds,
+              })}>
+              <Workflow size={14} />{selectedCount > 8 ? "最多 8 跳" : "用所选节点组链"}
+            </Button>}
+            <Button size="sm" variant="ghost" onClick={() => setSelectedIds([])}>取消选择</Button>
+          </>}
+        </div>
+      </div>
+      {activeTests.map(({ task, progress }) => (
+        <div key={task.id} className="flex items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
+          <span role="status">
+            {task.state === "cancelling" ? "正在取消测试" : "节点测试"}
+            {" · 已完成 "}{progress.items.filter((item) => item.state === "completed").length} / {progress.items.length}
+          </span>
+          <Button size="sm" variant="ghost" disabled={task.state === "cancelling" || pendingAction !== null}
+            onClick={() => runAction("cancel-test", () => call("cancelTask", { id: task.id }))}>
+            取消测试
+          </Button>
+        </div>
+      ))}
+      {data.vps.length > 0 && <div className="source-toolbar">
+        <span className="muted">测试主机</span>
+        {[{ id: "local", name: "Mac 本机" }, ...data.vps].map((v) => (
+          <label className="checkbox compact" key={v.id}>
+            <Checkbox
+              
+              checked={sourceIds.includes(v.id)}
+              onCheckedChange={(checked) =>
+                setSourceIds((old) =>
+                  checked
+                    ? [...old, v.id]
+                    : old.filter((id) => id !== v.id),
+                )}
+            />
+            {v.name}
+          </label>
+        ))}
+        <span className="grow" />
+        <span className="muted">显示来源</span>
+        <Select
+          className="inline-select"
+          aria-label="显示来源"
+          value={displaySource}
+          onValueChange={(value) => setDisplaySource(value)}
+        >
+          <option value="local">Mac 本机</option>
+          {data.vps.map((v) => (
+            <option key={v.id} value={v.id}>
+              {v.name}
+            </option>
+          ))}
+        </Select>
+      </div>}
       {exportRequest && <SubscriptionExport request={exportRequest} close={() => setExportRequest(null)} onImported={() => {
         setExportRequest(null);
-        setSelected("");
-        setSelectedIds([]);
-        setSearch("");
         setTagId(preferredIPTag.id);
       }} />}
       {visible.length ? (
@@ -407,15 +442,16 @@ export default function Nodes() {
               <TableRow>
                 <TableHead className="w-10 text-center">
                   <Checkbox
-                    aria-label={isChain ? "全选当前链路" : "全选当前分组节点"}
+                    aria-label={query ? "全选搜索结果" : isChain ? "全选当前链路" : "全选当前分组节点"}
                     checked={allSelected}
                     indeterminate={partialSelection}
                     onCheckedChange={(checked) =>
-                      setSelectedIds(checked ? subjects.map((subject) => subject.id) : [])
+                      setSelectedIds(checked ? [...visibleIds] : [])
                     }
                   />
                 </TableHead>
-                <TableHead>节点名称</TableHead>
+                <TableHead>当前选择</TableHead>
+                <TableHead>{isChain ? "链路名称" : "节点名称"}</TableHead>
                 <TableHead>{isChain ? "连接顺序" : "协议 / 地址"}</TableHead>
                 <TableHead>真连接延迟</TableHead>
                 <TableHead>下载速度</TableHead>
@@ -427,16 +463,16 @@ export default function Nodes() {
                 const r = result(n.id);
                 const testing = rowTests.get(n.id);
                 const checked = selectedIds.includes(n.id);
+                const active = activeId === n.id;
+                const switching = pendingAction === `activate:${n.id}`;
                 return (
                   <TableRow
                     key={n.id}
-                    data-state={selected === n.id || checked ? "selected" : undefined}
-                    className={selected === n.id || checked ? "bg-primary/10" : ""}
-                    onClick={() => setSelected(n.id)}
-                    onDoubleClick={() => setDetails(n.id)}
+                    data-state={checked ? "selected" : undefined}
+                    aria-current={active || undefined}
+                    onDoubleClick={() => activate(n.id)}
                     onContextMenu={(e) => {
                       e.preventDefault();
-                      setSelected(n.id);
                       setMenu({
                         id: n.id,
                         x: Math.min(e.clientX, window.innerWidth - 225),
@@ -446,6 +482,7 @@ export default function Nodes() {
                   >
                     <TableCell
                       className="w-10 text-center"
+                      onDoubleClick={(event) => event.stopPropagation()}
                       onClick={(e) => e.stopPropagation()}
                     >
                       <Checkbox
@@ -462,9 +499,16 @@ export default function Nodes() {
                         }
                       />
                     </TableCell>
+                    <TableCell onDoubleClick={(event) => event.stopPropagation()}>
+                      <Button size="sm" variant={active ? "default" : "outline"}
+                        aria-label={`${active ? "当前" : "选用"} · ${n.name}`}
+                        aria-pressed={active} loading={switching}
+                        disabled={pendingAction !== null} onClick={() => activate(n.id)}>
+                        {switching ? "切换中" : active ? "当前" : "选用"}
+                      </Button>
+                    </TableCell>
                     <TableCell>
                       <strong>{n.name}</strong>
-                      {data.activeProxy?.id === n.id && data.activeProxy.kind === (isChain ? "chain" : "node") && <Badge tone="good">活动</Badge>}
                       {"nodeIds" in n ? (
                         <Badge tone="blue">{n.nodeIds.length} 跳</Badge>
                       ) : (
@@ -517,8 +561,22 @@ export default function Nodes() {
                         <span className="muted">—</span>
                       )}
                     </TableCell>
-                    <TableCell>
+                    <TableCell onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
+                      <div className="flex justify-end">
+                      <Button size="icon-sm" variant="ghost" title="测试真连接延迟"
+                        aria-label={`测延迟 · ${n.name}`} disabled={testDisabled} onClick={() => test(false, [n.id])}>
+                        <Activity />
+                      </Button>
+                      <Button size="icon-sm" variant="ghost" title="测试延迟和下载速度"
+                        aria-label={`测速 · ${n.name}`} disabled={testDisabled} onClick={() => test(true, [n.id])}>
+                        <Gauge />
+                      </Button>
+                      <Button size="icon-sm" variant="ghost" title={isChain ? "编辑链路" : "编辑节点"}
+                        aria-label={`编辑 · ${n.name}`} onClick={() => editSubject(n)}>
+                        <Pencil />
+                      </Button>
                       <Button
+                        size="icon-sm"
                         variant="ghost"
                         aria-label={`${n.name} 的操作`}
                         onClick={(e) => {
@@ -535,6 +593,7 @@ export default function Nodes() {
                       >
                         <MoreHorizontal size={18} />
                       </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 );
@@ -542,13 +601,18 @@ export default function Nodes() {
             </TableBody>
           </Table>
         </div>
+      ) : query ? (
+        <Empty title={isChain ? "没有匹配的链路" : "没有匹配的节点"}
+          action={<Button onClick={() => updateSearch("")}>清除搜索</Button>}>
+          试试其他名称、地址或协议。
+        </Empty>
       ) : (
-        <Empty title={isChain ? "创建第一条代理链" : isPreferredIPGroup && subjects.length ? "没有匹配的节点" : "这个分组还没有节点"}
+        <Empty title={isChain ? "创建第一条代理链" : "这个分组还没有节点"}
           action={isPreferredIPGroup && subjects.length === 0 ? addFromPreferredIPPool : undefined}>
           {isChain
             ? "选择已有节点作为第一跳和最终出口，可以调整连接顺序。"
             : isPreferredIPGroup
-            ? subjects.length ? "试试修改搜索关键词。" : "预览已验证的优选入口，再选择导入或导出。"
+            ? "预览已验证的优选入口，再选择导入或导出。"
             : "从 VPS 手动同步、更新外部订阅，或导入节点分享链接。"}
         </Empty>
       )}
@@ -558,8 +622,8 @@ export default function Nodes() {
           role="menu"
           style={{ left: menu.x, top: menu.y }}
         >
-            <button onClick={() => {
-              void run(() => call("activateProxy", { kind: isChain ? "chain" : "node", id: menu.id }), "活动节点已更新");
+            <button disabled={pendingAction !== null || menu.id === activeId} onClick={() => {
+              activate(menu.id);
               setMenu(null);
             }}>设为活动{isChain ? "链路" : "节点"}</button>
             <button
@@ -572,13 +636,7 @@ export default function Nodes() {
             </button>
             <button
               onClick={() => {
-                if (menuSubject) {
-                  if ("nodeIds" in menuSubject) setChain(menuSubject);
-                  else {
-                    if (menuSubject.wireguard) setWireGuardConfig(formatWireGuardConfig(menuSubject));
-                    setEditing(menuSubject);
-                  }
-                }
+                if (menuSubject) editSubject(menuSubject);
                 setMenu(null);
               }}
             >
@@ -621,7 +679,7 @@ export default function Nodes() {
         footer={
           <>
             <Button type="button" disabled={!!chain && chain.nodeIds.length >= 8} onClick={() => chain && setChain({ ...chain, nodeIds: [...chain.nodeIds, ""] })}>添加一跳</Button>
-            <Button form="nodes-chain-form" type="submit" variant="default" loading={pendingAction === "save-chain"} disabled={pendingAction !== null}>{pendingAction === "save-chain" ? "保存中…" : "保存链路"}</Button>
+            <Button form="nodes-chain-form" type="submit" variant="default" loading={pendingAction === "save-chain"} disabled={pendingAction !== null || !!chainError || !!chain?.nodeIds.includes("")}>{pendingAction === "save-chain" ? "保存中…" : "保存链路"}</Button>
           </>
         }
       >
@@ -632,6 +690,7 @@ export default function Nodes() {
               e.preventDefault();
               runAction("save-chain", async () => {
                 await call("saveChain", chain);
+                setTagId("chains");
                 setChain(null);
               }, "代理链已保存");
             }}
@@ -643,6 +702,7 @@ export default function Nodes() {
                 onChange={(e) => setChain({ ...chain, name: e.target.value })}
               />
             </Field>
+            {chainError && <p className="error-text" role="alert">{chainError}</p>}
             {chain.nodeIds.map((id, i) => (
               <div className="chain-hop" key={i}>
                 <div className="hop-number">{i + 1}</div>

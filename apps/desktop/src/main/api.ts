@@ -61,6 +61,7 @@ import { preferredIPName } from "./preferred-ip-name";
 const id = z.string().min(1).max(200);
 const exportSelection = z.object({
   tagId: id,
+  tagIds: z.array(id).min(1).optional(),
   subjectIds: z.array(id).min(1).max(10000)
     .refine((ids) => new Set(ids).size === ids.length, "所选项目不能重复").optional(),
   options: z.object({
@@ -204,8 +205,17 @@ export class API {
   private subscriptionExport(selection: z.infer<typeof exportSelection>) {
     const allNodes = this.store.all<ProxyNode>("nodes");
     const isChain = selection.tagId === "chains";
+    const tags = isChain ? [] : this.store.all<Tag>("tags");
     let chains = isChain ? this.store.all<Chain>("chains") : [];
-    let nodes = isChain ? allNodes : resolveTag(selection.tagId, allNodes, this.store.all<Tag>("tags"));
+    let nodes: ProxyNode[];
+    if (selection.tagIds) {
+      if (isChain || selection.subjectIds || selection.tagIds.some((id) => id === "chains" || id === "all"))
+        throw new Error("多分组导出需要选择实际的节点分组");
+      const ids = new Set(selection.tagIds.flatMap((tagId) => resolveTag(tagId, allNodes, tags).map((node) => node.id)));
+      nodes = allNodes.filter((node) => ids.has(node.id));
+    } else {
+      nodes = isChain ? allNodes : resolveTag(selection.tagId, allNodes, tags);
+    }
     if (selection.subjectIds) {
       const ids = new Set(selection.subjectIds);
       if (isChain) {
@@ -219,7 +229,7 @@ export class API {
     const preferred = new Map<string, { ip: PreferredIPPoolEntry; sourceName: string }>();
     const options = selection.options;
     if (options && !isChain) {
-      if (!selection.subjectIds && selection.tagId !== preferredIPTag.id)
+      if (!selection.tagIds && !selection.subjectIds && selection.tagId !== preferredIPTag.id)
         nodes = nodes.filter((node) => !node.preferredIPSourceId);
       if (options.source !== "original") {
         const pool = this.cloudflareIPOptimizer.getPool().sort(comparePreferredIPs);
@@ -727,6 +737,40 @@ export class API {
             return this.ssh.fq(v, q.action);
           });
         return this.tasks.submit(q.action, v.id, createRun(), undefined, createRun);
+      }
+      case "restartRemoteService": {
+        const q = z.object({
+          vpsId: id,
+          unit: z.enum(["gungun-sing-box", "gungun-caddy", "gungun-tunnel"]),
+        }).parse(input);
+        const v = s.get<VPS>("vps", q.vpsId);
+        const name = q.unit.replace(/^gungun-/, "");
+        const title = `重启 ${name}`;
+        if (s.all<Task>("tasks").some((task) => task.vpsId === v.id && task.type === title &&
+          ["queued", "running", "cancelling"].includes(task.state)))
+          throw new Error(`${name} 的重启任务已提交`);
+        const sudo = v.username === "root" ? "" : "sudo -n ";
+        // Use the init manager directly so existing VPS installations do not need a new fq.
+        const command = [
+          "if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then",
+          `  ${sudo}systemctl restart ${q.unit}`,
+          "elif command -v rc-service >/dev/null 2>&1; then",
+          `  ${sudo}rc-service ${q.unit} restart || ${sudo}rc-service ${q.unit} start`,
+          "else",
+          "  echo '未找到受支持的 systemd 或 OpenRC' >&2; exit 1",
+          "fi",
+        ].join("\n");
+        const createRun = () => async (step: Step) => {
+          await step(title, (_report, signal) => this.ssh.run(v, command, "", 45000, 8192, signal));
+          await step("复查服务状态", async (_report, signal) => {
+            const remote = await this.ssh.fq<{ services: Record<string, { active: boolean; status: string }> }>(
+              v, "status", undefined, 20000, signal,
+            );
+            const state = remote.services[q.unit];
+            if (!state?.active) throw new Error(`${name} 重启后仍未运行：${state?.status || "未返回状态"}`);
+          });
+        };
+        return this.tasks.submit(title, v.id, createRun(), undefined, createRun);
       }
       case "removeRemote": {
         const q = z

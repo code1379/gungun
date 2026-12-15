@@ -1,4 +1,5 @@
-import { PageTasks, usePageTasks } from "../components/PageTasks";
+import { isTaskActive, PageTasks, usePageTasks } from "../components/PageTasks";
+import { VpsServiceStatus } from "../components/VpsServiceStatus";
 import { useState } from "react";
 import { Plus, ChevronLeft, Terminal, ScrollText, RefreshCw, Pencil, Server, CheckCircle2, AlertCircle } from "lucide-react";
 import { settingsDefaults, type VPS } from "@gungun/domain";
@@ -50,7 +51,7 @@ function parseHostKeyChallenge(error: unknown): HostKeyChallenge | null {
     return null;
   }
 }
-export default function Vps() {
+export default function Vps({ visible }: { visible: boolean }) {
   const { data, call, run } = useApp();
   const pageTasks = usePageTasks();
   const [editing, setEditing] = useState<VPS | null>(null);
@@ -68,6 +69,7 @@ export default function Vps() {
   const [connectionStatus, setConnectionStatus] = useState<Record<string, "connected" | "failed">>({});
   if (!data) return null;
   const current = data.vps.find((v) => v.id === selected);
+  const latestHostTask = current && data.tasks.findLast((task) => task.vpsId === current.id);
   const canTestOrSave = editing && (authMethod === "password" ? !!editing.password
     : authMethod === "privateKey" ? !!editing.keyPath.trim()
     : true);
@@ -288,9 +290,9 @@ export default function Vps() {
               <HelpTip
                 label="检查远程服务状态说明"
                 title="检查远程服务状态"
-                description="通过 SSH 在 VPS 上执行 fq status，读取 Gungun 管理的远程服务运行状态。这不是 SSH 连通性测试。"
+                description="通过 SSH 执行 fq status，查看远程服务的原始状态。"
                 steps={[
-                  "检查 gungun-sing-box、gungun-caddy、gungun-tunnel 和 warp-svc 的 systemd active 状态。",
+                  "查看 sing-box、Caddy、Tunnel 和 WARP 的运行状态。",
                   "如果服务器安装了 Tailscale，还会尝试读取服务器端 Tailscale 状态。",
                   "如果你只想确认 SSH 是否能连接，请在添加或编辑 VPS 窗口中使用「测试连接」。",
                 ]}
@@ -318,6 +320,15 @@ export default function Vps() {
               生成独立 SSH config
             </Button>
           </div>
+          <VpsServiceStatus
+            key={current.id}
+            vpsId={current.id}
+            visible={visible}
+            busy={data.tasks.some((task) => task.vpsId === current.id && isTaskActive(task))}
+            taskRevision={latestHostTask ? `${latestHostTask.id}:${latestHostTask.state}` : ""}
+            restart={(unit) => runAction(unit, () => pageTasks.submit("restartRemoteService", { vpsId: current.id, unit }))}
+            pendingAction={pendingAction}
+          />
           {detail !== null && (
             <details className="result-disclosure">
               <summary>{detailLabel || "查看最近操作结果"}</summary>

@@ -127,7 +127,7 @@ export default function App() {
           {navigation.map((item) => {
             if (!visitedPages.has(item.id)) return null;
             const content = item.id === "dashboard" ? <Dashboard navigate={navigate} />
-              : item.id === "vps" ? <Vps />
+              : item.id === "vps" ? <Vps visible={page === "vps"} />
               : item.id === "deploy" ? <Deploy />
               : item.id === "cloudflare" ? <Cloudflare />
               : item.id === "network" ? <Network />
