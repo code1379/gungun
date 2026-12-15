@@ -1,6 +1,8 @@
 import { parse, stringify } from "yaml";
 import { nodeSchema, type ProxyNode } from "./model";
+import { parseWireGuardConfig } from "./wireguard";
 export function shareLink(n: ProxyNode) {
+  if (n.protocol === "wireguard") throw new Error("WireGuard 请导出 Mihomo YAML");
   if (n.protocol === "snell")
     throw new Error("Snell v6 无标准 V2Ray 分享格式，请导出 Mihomo YAML");
   const scheme = n.protocol.startsWith("vless") ? "vless" : n.protocol;
@@ -52,6 +54,8 @@ export function parseSubscription(
   makeId: () => string,
 ): ProxyNode[] {
   let text = input.trim();
+  if (/^\s*\[interface\]\s*(?:[#;].*)?$/im.test(text))
+    return [parseWireGuardConfig(text, tagId, makeId())];
   if (!text.includes("://") && !text.includes("proxies:")) {
     try {
       text = Buffer.from(text, "base64").toString("utf8");
@@ -144,6 +148,23 @@ function fromMihomo(
       "含 dialer-proxy 的订阅不能扁平化为普通节点，请使用链式代理模块",
     );
   const type = String(p.type);
+  if (type === "wireguard") {
+    if (p.peers !== undefined && (!Array.isArray(p.peers) || p.peers.length !== 1))
+      throw new Error("WireGuard 节点需要单个 Peer");
+    const peer = (Array.isArray(p.peers) ? p.peers[0] : p) as Record<string, unknown> | null;
+    const result = nodeSchema.safeParse({
+      id, tagId, protocol: type, name: p.name, source: "subscription",
+      address: peer?.server, port: peer?.port,
+      wireguard: {
+        ipv4: p.ip, ipv6: p.ipv6, privateKey: p["private-key"], publicKey: peer?.["public-key"],
+        preSharedKey: peer?.["pre-shared-key"], mtu: p.mtu, keepalive: p["persistent-keepalive"], udp: p.udp,
+        allowedIPs: peer?.["allowed-ips"] ?? [...(p.ip ? ["0.0.0.0/0"] : []), ...(p.ipv6 ? ["::/0"] : [])],
+        dns: p["remote-dns-resolve"] ? p.dns : [],
+      },
+    });
+    if (!result.success) throw new Error("Mihomo YAML 中的 WireGuard 节点参数无效");
+    return result.data;
+  }
   if (type === "snell" && Number(p.version) !== 6)
     throw new Error("当前仅支持 Snell v6，不能转换其他版本");
   if (type === "vless" && p.encryption && p.encryption !== "none")

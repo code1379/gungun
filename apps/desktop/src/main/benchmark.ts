@@ -17,6 +17,7 @@ import {
 import { shellQuote, type SSH } from "./ssh";
 import { createCoreReadiness } from "./core-readiness";
 import { coreCommand, localCoreConfig } from "./local-core";
+import { redactLog } from "./local-runtime";
 const exec = promisify(execFile);
 export interface Measurement {
   latencyMs: number;
@@ -438,7 +439,10 @@ export class Benchmark {
       }
       return { latencyMs, speedMBps, error: null };
     } catch (e) {
-      const detail = `${String(e)}${runtimeLog ? `\n核心日志：${runtimeLog}` : ""}`;
+      const secrets = nodes.flatMap(({ wireguard }) => wireguard
+        ? [wireguard.privateKey, wireguard.preSharedKey ?? ""]
+        : []);
+      const detail = redactLog(`${String(e)}${runtimeLog ? `\n核心日志：${runtimeLog}` : ""}`, secrets);
       if (
         snellNode &&
         snellTcpReachable &&

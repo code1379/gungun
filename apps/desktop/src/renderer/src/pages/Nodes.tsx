@@ -5,9 +5,12 @@ import VpnGate from "../components/VpnGate";
 import { useEffect, useState } from "react";
 import { randomUUID } from "../utils";
 import { Plus, MoreHorizontal, ArrowUp, ArrowDown, Download, Upload, RefreshCw, Gauge, Activity, Workflow, Search, Pencil, Trash2, Layers, Tag as TagIcon, Rss, Server } from "lucide-react";
-import { nodeSchema, preferredIPTag, resolveTag, type Chain, type ProxyNode, type Tag, type TestResult } from "@gungun/domain";
+import { formatWireGuardConfig, nodeSchema, parseWireGuardConfig, preferredIPTag, resolveTag, type Chain, type ProxyNode, type Tag, type TestResult } from "@gungun/domain";
 import { useApp } from "../api";
 import { Badge, Button, Confirm, Empty, Field, Modal, PageHeader, protocolLabels, Checkbox, Select, Input, Table, TableHeader, TableRow, TableHead, TableBody, TableCell, Textarea } from "../components/ui";
+const nodeProtocolLabel = (protocol: ProxyNode["protocol"]) =>
+  protocol === "wireguard" ? "WireGuard" : protocolLabels[protocol];
+
 export default function Nodes() {
   const { data, call, run } = useApp();
   const pageTasks = usePageTasks();
@@ -19,6 +22,11 @@ export default function Nodes() {
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<"name" | "latency" | "speed">("name");
   const [editing, setEditing] = useState<ProxyNode | null>(null);
+  const [wireGuardConfig, setWireGuardConfig] = useState("");
+  const closeNodeEditor = () => {
+    setEditing(null);
+    setWireGuardConfig("");
+  };
   const [chain, setChain] = useState<Chain | null>(null);
   const [tag, setTag] = useState<Tag | null>(null);
   const [importText, setImportText] = useState<string | null>(null);
@@ -478,7 +486,7 @@ export default function Nodes() {
                         </span>
                       ) : (
                         <>
-                          <span>{protocolLabels[n.protocol]}</span>
+                          <span>{nodeProtocolLabel(n.protocol)}</span>
                           <small className="address">
                             {n.address}:{n.port}
                           </small>
@@ -566,7 +574,10 @@ export default function Nodes() {
               onClick={() => {
                 if (menuSubject) {
                   if ("nodeIds" in menuSubject) setChain(menuSubject);
-                  else setEditing(menuSubject);
+                  else {
+                    if (menuSubject.wireguard) setWireGuardConfig(formatWireGuardConfig(menuSubject));
+                    setEditing(menuSubject);
+                  }
                 }
                 setMenu(null);
               }}
@@ -662,7 +673,7 @@ export default function Nodes() {
                         value={n.id}
                         disabled={chain.nodeIds.includes(n.id) && n.id !== id}
                       >
-                        {n.name} · {protocolLabels[n.protocol]}
+                        {n.name} · {nodeProtocolLabel(n.protocol)}
                       </option>
                     ))}
                   </Select>
@@ -708,7 +719,7 @@ export default function Nodes() {
               </div>
             ))}
             <p className="hint">
-              后续跳暂不支持 Hysteria2 / TUIC 的 UDP 拨号。请使用 VLESS、AnyTLS
+              后续跳暂不支持 Hysteria2 / TUIC / WireGuard 的 UDP 拨号。请使用 VLESS、AnyTLS
               或 Snell 出口。QUIC 第一跳后仅支持 AnyTLS / Snell：当前核心 QUIC → VLESS 实测下载不稳定。保存后请测试完整链路。
             </p>
           </form>
@@ -716,9 +727,11 @@ export default function Nodes() {
       </Modal>
       <Modal
         open={!!editing}
-        onClose={() => setEditing(null)}
+        onClose={closeNodeEditor}
         title="编辑节点"
-        description="仅修改本机节点。VPS 节点重新同步时以远程配置为准。"
+        description={editing?.wireguard
+          ? "修改隧道配置后保存。连接 WireGuard 节点需使用本机 Mihomo。"
+          : "仅修改本机节点。VPS 节点重新同步时以远程配置为准。"}
         wide
         footer={<Button form="nodes-edit-form" type="submit" variant="default">保存节点</Button>}
       >
@@ -728,8 +741,18 @@ export default function Nodes() {
             onSubmit={(e) => {
               e.preventDefault();
               runAction("save-node", async () => {
-                await call("saveNode", editing);
-                setEditing(null);
+                let node = editing;
+                if (editing.wireguard) {
+                  const parsed = parseWireGuardConfig(wireGuardConfig, editing.tagId, editing.id);
+                  node = {
+                    ...editing,
+                    address: parsed.address,
+                    port: parsed.port,
+                    wireguard: { ...parsed.wireguard!, udp: editing.wireguard.udp },
+                  };
+                }
+                await call("saveNode", node);
+                closeNodeEditor();
               }, "节点已保存");
             }}
           >
@@ -749,6 +772,7 @@ export default function Nodes() {
                 ] as const
               )
                 .filter((f) => {
+                  if (editing.wireguard) return f.key === "name";
                   if (["name", "address", "port"].includes(f.key)) return true;
                   if (f.key === "sni") return editing.protocol !== "snell";
                   if (f.key === "uuid")
@@ -780,26 +804,30 @@ export default function Nodes() {
                     />
                   </Field>
                 ))}
-              <Field label="协议">
-                <Select
-                  value={editing.protocol}
-                  onValueChange={(value) =>
-                    setEditing({
-                      ...editing,
-                      protocol: value as ProxyNode["protocol"],
-                      access:
-                        value === "vless-ws"
-                          ? editing.access
-                          : "direct",
-                    })}
-                >
-                  {Object.entries(protocolLabels).map(([id, label]) => (
-                    <option key={id} value={id}>
-                      {label}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
+              {editing.wireguard ? (
+                <Field label="协议"><Input value="WireGuard" readOnly /></Field>
+              ) : (
+                <Field label="协议">
+                  <Select
+                    value={editing.protocol}
+                    onValueChange={(value) =>
+                      setEditing({
+                        ...editing,
+                        protocol: value as ProxyNode["protocol"],
+                        access:
+                          value === "vless-ws"
+                            ? editing.access
+                            : "direct",
+                      })}
+                  >
+                    {Object.entries(protocolLabels).map(([id, label]) => (
+                      <option key={id} value={id}>
+                        {label}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              )}
               {editing.protocol === "vless-ws" && (
                 <Field
                   label="接入方式"
@@ -836,7 +864,7 @@ export default function Nodes() {
                     ))}
                   </Select>
                 </Field>
-              ) : (
+              ) : !editing.wireguard && (
                 <Field
                   label="ALPN"
                   hint="多个值用逗号分隔，留空使用协议默认值。"
@@ -855,7 +883,7 @@ export default function Nodes() {
                   />
                 </Field>
               )}
-              {!["snell", "vless-reality"].includes(editing.protocol) && (
+              {!editing.wireguard && !["snell", "vless-reality"].includes(editing.protocol) && (
                 <Field
                   label="证书 SHA256 固定指纹"
                   hint="仅用于保留导入和导出参数；sing-box 不支持整张证书指纹，填写后无法执行测试。请使用可信证书。"
@@ -915,29 +943,44 @@ export default function Nodes() {
                     ))}
                 </Select>
               </Field>
-              <Field label="TLS">
-                <label className="checkbox">
-                  <Checkbox
-                    
-                    checked={editing.tls}
-                    onCheckedChange={(checked) =>
-                      setEditing({ ...editing, tls: checked })}
-                  />
-                  启用 TLS
-                </label>
-              </Field>
-              <Field label="证书校验">
-                <label className="checkbox">
-                  <Checkbox
-                    
-                    checked={editing.insecure}
-                    onCheckedChange={(checked) =>
-                      setEditing({ ...editing, insecure: checked })}
-                  />
-                  跳过证书校验
-                </label>
-              </Field>
+              {!editing.wireguard && (
+                <>
+                  <Field label="TLS">
+                    <label className="checkbox">
+                      <Checkbox
+                        checked={editing.tls}
+                        onCheckedChange={(checked) =>
+                          setEditing({ ...editing, tls: checked })}
+                      />
+                      启用 TLS
+                    </label>
+                  </Field>
+                  <Field label="证书校验">
+                    <label className="checkbox">
+                      <Checkbox
+                        checked={editing.insecure}
+                        onCheckedChange={(checked) =>
+                          setEditing({ ...editing, insecure: checked })}
+                      />
+                      跳过证书校验
+                    </label>
+                  </Field>
+                </>
+              )}
             </div>
+            {editing.wireguard && (
+              <Field label="WireGuard 配置">
+                <Textarea
+                  required
+                  rows={13}
+                  spellCheck={false}
+                  autoComplete="off"
+                  className="font-mono"
+                  value={wireGuardConfig}
+                  onChange={(e) => setWireGuardConfig(e.target.value)}
+                />
+              </Field>
+            )}
           </form>
         )}
       </Modal>
@@ -1038,7 +1081,7 @@ export default function Nodes() {
         open={importText !== null}
         onClose={() => setImportText(null)}
         title="导入节点"
-        description="支持分享链接、V2Ray Base64 和 Mihomo YAML。"
+        description="支持 WireGuard .conf、分享链接、V2Ray Base64 和 Mihomo YAML。"
         footer={
           <>
             <Button type="button" loading={pendingAction === "import-file"} disabled={pendingAction !== null} onClick={() => runAction("import-file", async () => { const text = await call<string | null>("importFile"); if (text) setImportText(text); })}>从文件读取</Button>
@@ -1082,7 +1125,9 @@ export default function Nodes() {
                 rows={10}
                 value={importText}
                 onChange={(e) => setImportText(e.target.value)}
-                placeholder="粘贴节点分享链接或订阅内容"
+                placeholder="粘贴 WireGuard 配置、节点分享链接或订阅内容"
+                spellCheck={false}
+                autoComplete="off"
               />
             </Field>
           </form>

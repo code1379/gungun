@@ -1,7 +1,28 @@
 import { stringify } from "yaml";
+import { z } from "zod";
 import { settingsDefaults, type Chain, type ProxyNode } from "./model";
 import { validateChain } from "./chains";
 export function toMihomo(n: ProxyNode, name = n.name): Record<string, unknown> {
+  if (n.protocol === "wireguard") {
+    const wg = n.wireguard!;
+    const defaultDNS = "2606:4700:4700::1111";
+    const dns = wg.dns.length ? wg.dns : !wg.ipv4 && (
+      wg.allowedIPs.includes("::/0") ||
+      (wg.allowedIPs.includes("::/1") && wg.allowedIPs.includes("8000::/1"))
+    ) ? [defaultDNS] : [];
+    // Mihomo also applies ip-version when resolving a hostname for the outer endpoint.
+    const literalEndpoint = z.ipv4().safeParse(n.address).success || z.ipv6().safeParse(n.address).success;
+    return {
+      name, type: "wireguard", ip: wg.ipv4, ipv6: wg.ipv6,
+      "ip-version": !wg.ipv4 && literalEndpoint ? "ipv6" : undefined,
+      "private-key": wg.privateKey, mtu: wg.mtu, "persistent-keepalive": wg.keepalive, udp: wg.udp,
+      "remote-dns-resolve": dns.length > 0, dns: dns.length ? dns : undefined,
+      peers: [{
+        server: n.address, port: n.port, "public-key": wg.publicKey,
+        "pre-shared-key": wg.preSharedKey, "allowed-ips": wg.allowedIPs,
+      }],
+    };
+  }
   const base: Record<string, unknown> = {
     name,
     type: n.protocol.startsWith("vless") ? "vless" : n.protocol,
@@ -68,6 +89,7 @@ export function mihomoConfig(nodes: ProxyNode[], chain?: Chain, port = settingsD
     "allow-lan": false,
     "bind-address": "127.0.0.1",
     "log-level": "warning",
+    ...(proxies.some((proxy) => proxy.type === "wireguard" && proxy.ipv6) ? { ipv6: true } : {}),
     mode: "rule",
     proxies,
     rules: [`MATCH,${proxies.at(-1)!.name}`, "MATCH,REJECT"],
@@ -87,6 +109,7 @@ export function exportMihomo(nodes: ProxyNode[], chains: Chain[] = [], namesById
   return stringify({
     "mixed-port": settingsDefaults.localProxyPort,
     "allow-lan": false,
+    ...(proxies.some((proxy) => proxy.type === "wireguard" && proxy.ipv6) ? { ipv6: true } : {}),
     mode: "rule",
     proxies,
     "proxy-groups": [{ name: "Gungun", type: "select", proxies: names }],

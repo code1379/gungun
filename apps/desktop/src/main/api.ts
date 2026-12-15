@@ -1124,7 +1124,7 @@ export class API {
       case "importFile": {
         const result = await dialog.showOpenDialog({
           properties: ["openFile"],
-          filters: [{ name: "节点或订阅", extensions: ["txt", "yaml", "yml"] }],
+          filters: [{ name: "节点或订阅", extensions: ["txt", "yaml", "yml", "conf"] }],
         });
         if (result.canceled) return null;
         const content = await readFile(result.filePaths[0], "utf8");

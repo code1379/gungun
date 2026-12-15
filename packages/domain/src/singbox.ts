@@ -5,6 +5,8 @@ export function toSingBox(
   node: ProxyNode,
   tag: string,
 ): Record<string, unknown> {
+  if (node.protocol === "wireguard")
+    throw new Error(`${node.name}：WireGuard 节点请用本机 mihomo 连接或测速`);
   if (node.certificatePin)
     throw new Error(
       `${node.name}：sing-box 不支持整张证书 SHA256 指纹，不能将它当成公钥指纹或静默忽略；请使用可信证书，或调整该节点的证书验证设置`,

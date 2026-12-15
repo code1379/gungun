@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { randomUUID, randomBytes } from "node:crypto";
 import {
   nodeSchema,
+  parseWireGuardConfig,
   mihomoConfig,
   singboxConfig,
   type LocalCore,
@@ -96,5 +97,18 @@ describe("sing-box 1.14.4 实际配置语法校验（不代表真实协议连接
 describe.skipIf(!process.env.MIHOMO_BINARY)("mihomo 现有节点配置校验", () => {
   it.each(protocols)("%s 转换后通过官方核心检查", async (protocol) => {
     await check(mihomoConfig([node(protocol)]), "mihomo", process.env.MIHOMO_BINARY!);
+  });
+  it("接受 IPv4 对端、分段 AllowedIPs、DNS 和 MTU 的 IPv6 WireGuard 配置", async () => {
+    const config = parseWireGuardConfig(`[Interface]
+PrivateKey = ${randomBytes(32).toString("base64")}
+Address = 2001:db8::2/64
+DNS = 2001:db8::53
+MTU = 1280
+[Peer]
+PublicKey = ${randomBytes(32).toString("base64")}
+AllowedIPs = ::/1, 8000::/1
+Endpoint = 192.0.2.10:51820
+PersistentKeepalive = 15`, "test", "wireguard");
+    await check(mihomoConfig([config]), "mihomo", process.env.MIHOMO_BINARY!);
   });
 });

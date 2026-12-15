@@ -8,6 +8,20 @@ export const protocolSchema = z.enum([
   "vless-reality",
 ]);
 export type Protocol = z.infer<typeof protocolSchema>;
+export const nodeProtocolSchema = protocolSchema.or(z.literal("wireguard"));
+const wireGuardKey = z.string().regex(/^[A-Za-z0-9+/]{43}=$/, "WireGuard 密钥应为 32 字节 Base64");
+export const wireGuardSchema = z.object({
+  privateKey: wireGuardKey,
+  publicKey: wireGuardKey,
+  preSharedKey: wireGuardKey.optional(),
+  ipv4: z.union([z.cidrv4(), z.ipv4().transform((ip) => `${ip}/32`)]).optional(),
+  ipv6: z.union([z.cidrv6(), z.ipv6().transform((ip) => `${ip}/128`)]).optional(),
+  allowedIPs: z.array(z.union([z.cidrv4(), z.cidrv6()])).min(1).max(64),
+  dns: z.array(z.union([z.ipv4(), z.ipv6()])).max(8).default([]),
+  mtu: z.number().int().min(576).max(65535).optional(),
+  keepalive: z.number().int().min(0).max(65535).optional(),
+  udp: z.boolean().default(true),
+}).refine((wg) => wg.ipv4 || wg.ipv6, "WireGuard 需要至少一个隧道内地址");
 export const portSchema = z.number().int().min(1).max(65535);
 export const hostSchema = z
   .string()
@@ -44,7 +58,7 @@ export type VPS = z.infer<typeof vpsSchema>;
 export const nodeSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1).max(120),
-  protocol: protocolSchema,
+  protocol: nodeProtocolSchema,
   address: hostSchema,
   port: portSchema,
   password: z.string().default(""),
@@ -71,12 +85,15 @@ export const nodeSchema = z.object({
 
   alpn: z.array(z.string()).default([]),
   snellMode: z.enum(["default", "unshaped", "unsafe-raw"]).default("default"),
+  wireguard: wireGuardSchema.optional(),
   tagId: z.string().min(1),
   vpsId: z.string().nullable().default(null),
   serviceId: z.string().default(""),
   source: z.enum(["vps", "subscription", "manual"]).default("manual"),
   preferredIPSourceId: z.string().min(1).optional(),
   access: z.enum(["direct", "cdn", "argo"]).default("direct"),
+}).refine((node) => (node.protocol === "wireguard") === !!node.wireguard, {
+  path: ["wireguard"], message: "WireGuard 节点需要完整的隧道配置",
 });
 export type ProxyNode = z.infer<typeof nodeSchema>;
 export function preferredIPConnection(node: ProxyNode) {

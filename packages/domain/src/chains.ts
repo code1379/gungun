@@ -9,7 +9,7 @@ export function validateChain(chain: Chain, nodes: ProxyNode[]): ProxyNode[] {
     return n;
   });
   for (let i = 1; i < ordered.length; i++) {
-    if (["hysteria2", "tuic"].includes(ordered[i].protocol))
+    if (["hysteria2", "tuic", "wireguard"].includes(ordered[i].protocol))
       throw new Error(
         `第 ${i + 1} 跳使用 ${ordered[i].protocol}，需要 UDP 拨号；当前链路仅验证 TCP 拨号，请选择 VLESS、AnyTLS 或 Snell 出口`,
       );

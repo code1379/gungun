@@ -322,6 +322,8 @@ export class LocalRuntime {
       n.uuid,
       n.obfsPassword,
       n.publicKey,
+      n.wireguard?.privateKey ?? "",
+      n.wireguard?.preSharedKey ?? "",
     ]);
     if (vpnGate) secrets.push(...vpnGate.profile.candidates.flatMap(({ proxy }) => proxy.key?.split(/\r?\n/) ?? []));
     const old = this.running;
