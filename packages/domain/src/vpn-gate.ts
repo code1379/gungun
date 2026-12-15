@@ -133,6 +133,12 @@ export function vpnGateConfig(profile: VpnGateProfile, front: ProxyNode, exit: V
   });
   return {
     "mixed-port": port, "allow-lan": false, "bind-address": "127.0.0.1", mode: "rule", "log-level": "warning",
+    dns: {
+      enable: true, ipv6: false,
+      nameserver: [`https://1.1.1.1/dns-query#${selector}`, `https://8.8.8.8/dns-query#${selector}`],
+      // Resolve proxy endpoints independently so bootstrapping a tunnel cannot depend on that tunnel.
+      "proxy-server-nameserver": ["system"],
+    },
     proxies,
     "proxy-groups": [
       ...countryGroups,

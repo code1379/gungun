@@ -38,6 +38,11 @@ describe("VPN Gate 导入与策略", () => {
     expect(vpnGateSummary(profile).JP.map((node) => node.name)).toEqual(["JP-free", "JP-busy", "JP-spare"]);
     const front = nodeSchema.parse({ id: "front", name: "front", address: "127.0.0.1", port: 443, protocol: "snell", tagId: "test" });
     const config = vpnGateConfig(profile, front, "KR");
+    expect(config.dns).toEqual({
+      enable: true, ipv6: false,
+      nameserver: ["https://1.1.1.1/dns-query#日韩出口选择", "https://8.8.8.8/dns-query#日韩出口选择"],
+      "proxy-server-nameserver": ["system"],
+    });
     const groups = config["proxy-groups"];
     expect(groups[0].proxies).toEqual(["日本家宽 · 自动切换", "VPN Gate JP 1", "VPN Gate JP 2", "VPN Gate JP 3"]);
     expect(groups[2].proxies).toEqual(["VPN Gate JP 1", "VPN Gate JP 2", "VPN Gate JP 3", "REJECT"]);
