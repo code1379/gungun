@@ -21,7 +21,7 @@ const serviceSchema = z
   .passthrough();
 
 // These commands only read configuration; authorization and all mutations remain
-// in the signed XPC helper. Never use these snapshots to confirm a write/restore.
+// in the native proxy engine. Never use these snapshots to confirm a write/restore.
 const readCommand: NetworkReadCommand = async (file, args, input) => {
   const result = exec(file, args, {
     timeout: 10000,

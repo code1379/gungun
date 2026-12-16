@@ -5,6 +5,17 @@ export function shareLink(n: ProxyNode) {
   if (n.protocol === "wireguard") throw new Error("WireGuard 请导出 Mihomo YAML");
   if (n.protocol === "snell")
     throw new Error("Snell v6 无标准 V2Ray 分享格式，请导出 Mihomo YAML");
+  if (n.protocol === "vmess") {
+    const vm = n.vmess!;
+    const data = {
+      v: "2", ps: n.name, add: n.address, port: String(n.port), id: n.uuid,
+      aid: String(vm.alterId), scy: vm.cipher, net: vm.network, type: "none",
+      host: n.host, path: vm.network === "grpc" ? vm.serviceName : n.path,
+      tls: n.tls ? "tls" : "", sni: n.sni, fp: n.fingerprint,
+      alpn: n.alpn.join(","), allowInsecure: n.insecure, pinSHA256: n.certificatePin,
+    };
+    return "vmess://" + Buffer.from(JSON.stringify(data)).toString("base64");
+  }
   const scheme = n.protocol.startsWith("vless") ? "vless" : n.protocol;
   const u = new URL(`${scheme}://placeholder`);
   u.hostname = n.address.includes(":") ? `[${n.address}]` : n.address;
@@ -48,10 +59,48 @@ export function exportBase64(nodes: ProxyNode[], hasChains = false) {
     throw new Error("V2Ray Base64 无法表达代理链，请导出 Mihomo YAML");
   return Buffer.from(nodes.map(shareLink).join("\n")).toString("base64");
 }
+function parseVmess(line: string, tagId: string, id: string, skip?: (type: string) => void) {
+  let data;
+  try {
+    data = JSON.parse(Buffer.from(line.slice(8).split("#")[0], "base64").toString());
+  } catch {
+    throw new Error("VMess 分享链接需要 Base64 编码的 JSON");
+  }
+  const network = data.net || "tcp";
+  if (!["tcp", "ws", "grpc"].includes(network) || (data.type && data.type !== "none" && !(network === "grpc" && data.type === "gun")) ||
+      (data.tls && !["none", "tls", true].includes(data.tls))) {
+    if (!skip) throw new Error("不支持此 VMess 传输、伪装或 TLS 类型");
+    skip("VMess 传输或伪装");
+    return [];
+  }
+  return nodeSchema.parse({
+    id, tagId, source: "subscription", protocol: "vmess",
+    name: data.ps || `VMess-${data.add}`, address: data.add, port: Number(data.port),
+    uuid: data.id, tls: data.tls === "tls" || data.tls === true,
+    insecure: [true, 1, "1", "true"].includes(data.allowInsecure),
+    host: data.host || "", path: network === "ws" ? data.path || "/" : "/",
+    sni: data.sni || "", fingerprint: data.fp || "", certificatePin: data.pinSHA256 || "",
+    alpn: Array.isArray(data.alpn) ? data.alpn : (data.alpn || "").split(",").filter(Boolean),
+    vmess: { network, cipher: data.scy || "auto", alterId: Number(data.aid || 0),
+      serviceName: network === "grpc" ? data.path || "" : "" },
+  });
+}
+
+export function parseExternalSubscription(input: string, tagId: string, makeId: () => string) {
+  const skipped = new Map<string, number>();
+  const nodes = parseSubscription(input, tagId, makeId, (type) => {
+    skipped.set(type, (skipped.get(type) || 0) + 1);
+  });
+  const summary = Array.from(skipped, ([type, count]) => type + " × " + count).join("、");
+  if (!nodes.length) throw new Error("没有可用节点，已保留原分组" + (summary ? "，不支持 " + summary : ""));
+  return { nodes, summary };
+}
+
 export function parseSubscription(
   input: string,
   tagId: string,
   makeId: () => string,
+  skip?: (type: string) => void,
 ): ProxyNode[] {
   let text = input.trim();
   if (/^\s*\[interface\]\s*(?:[#;].*)?$/im.test(text))
@@ -68,16 +117,34 @@ export function parseSubscription(
       proxies?: Record<string, unknown>[];
     };
     if (!Array.isArray(data.proxies)) throw new Error("YAML 缺少 proxies");
-    return data.proxies.map((p) => fromMihomo(p, tagId, makeId()));
+    return data.proxies.flatMap((p) => {
+      if (skip && !p["dialer-proxy"] && typeof p.type === "string" &&
+          !["vmess", "vless", "hysteria2", "tuic", "anytls", "snell", "wireguard"].includes(p.type)) {
+        skip(/^[a-z0-9+-]{1,24}$/i.test(p.type) ? p.type : "未知协议");
+        return [];
+      }
+      if (skip && !p["dialer-proxy"] && p.type === "vmess" && p.network &&
+          !["ws", "tcp", "grpc"].includes(String(p.network))) {
+        skip("VMess 传输");
+        return [];
+      }
+      return fromMihomo(p, tagId, makeId());
+    });
   }
   const lines = text.split(/\r?\n/).filter((s) => s.trim());
   if (!lines.length) throw new Error("订阅为空");
-  return lines.map((line) => {
+  return lines.flatMap((line) => {
+    if (/^vmess:\/\//i.test(line.trim())) return parseVmess(line.trim(), tagId, makeId(), skip);
     const u = new URL(line.trim());
     const p = u.searchParams;
     const proto = u.protocol.slice(0, -1);
-    if (!["vless", "hysteria2", "hy2", "tuic", "anytls"].includes(proto))
+    if (!["vless", "hysteria2", "hy2", "tuic", "anytls"].includes(proto)) {
+      if (skip && line.trim().includes("://")) {
+        skip(proto.length <= 24 ? proto : "未知协议");
+        return [];
+      }
       throw new Error(`不支持协议 ${proto}`);
+    }
     if (
       proto === "vless" &&
       p.get("encryption") &&
@@ -191,7 +258,15 @@ function fromMihomo(
     password: p.password || p.psk || "",
     uuid: p.uuid || "",
     sni: p.servername || p.sni || "",
-    tls: p.tls ?? true,
+    tls: p.tls ?? (type !== "vmess"),
+    ...(type === "vmess" ? {
+      fingerprint: p["client-fingerprint"] || "",
+      vmess: {
+        network: p.network || "tcp", cipher: p.cipher || "auto",
+        alterId: Number(p.alterId ?? 0),
+        serviceName: (p["grpc-opts"] as Record<string, unknown>)?.["grpc-service-name"] || "",
+      },
+    } : {}),
     insecure: p["skip-cert-verify"] ?? false,
     publicKey: reality?.["public-key"] || "",
     shortId: reality?.["short-id"] || "",

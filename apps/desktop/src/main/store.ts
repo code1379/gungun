@@ -5,7 +5,6 @@ import { randomUUID } from "node:crypto";
 import {
   chainSchema,
   nodeSchema,
-  preferredIPTag,
   resolveTag,
   settingsDefaults,
   settingsSchema,
@@ -23,12 +22,13 @@ import {
   type TestResult,
   type VPS,
 } from "@gungun/domain";
-import { withPreferredAddress } from "./preferred-ip-probe";
+
 type Kind = "vps" | "nodes" | "tags" | "chains" | "tasks";
 
 export class Store {
   readonly db: DatabaseSync;
   private depth = 0;
+  beforeCatalogChange?: () => void;
   constructor(path: string) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     chmodSync(dirname(path), 0o700);
@@ -44,8 +44,7 @@ export class Store {
  CREATE TABLE IF NOT EXISTS local_state(key TEXT PRIMARY KEY,data TEXT NOT NULL CHECK(json_valid(data)));
  CREATE TABLE IF NOT EXISTS resource_audit(id INTEGER PRIMARY KEY,at TEXT NOT NULL,operation TEXT NOT NULL,resource TEXT NOT NULL,ok INTEGER NOT NULL,error TEXT);
  `);
-    if (!this.all<Tag>("tags").some((tag) => tag.id === preferredIPTag.id))
-      this.putRaw("tags", preferredIPTag);
+    this.retirePreferredGroup();
     if (!this.local<boolean>("cloudflareAuditMigrated")) {
       const legacy = this.db.prepare("SELECT at,operation,resource,ok,error FROM resource_audit ORDER BY id").all() as {
         at: string; operation: string; resource: string; ok: number; error: string | null;
@@ -142,6 +141,7 @@ export class Store {
     return JSON.parse(row.data as string) as T;
   }
   putRaw<T extends { id: string }>(kind: Kind, item: T): T {
+    if (kind !== "tasks") this.beforeCatalogChange?.();
     this.db
       .prepare(
         "INSERT INTO objects(kind,id,data) VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data",
@@ -183,22 +183,48 @@ export class Store {
       return v;
     });
   }
+  private retirePreferredGroup() {
+    const retired = "preferred-ips";
+    if (!this.all<Tag>("tags").some(t => t.id === retired)) return;
+    this.transaction(() => {
+      const nodes = this.all<ProxyNode>("nodes");
+      const originals = new Set(nodes.filter(n => n.tagId !== retired && !n.preferredIPSourceId).map(n => n.id));
+      const refs = this.db.prepare("SELECT 1 FROM local_state WHERE instr(data, ?) > 0 LIMIT 1");
+      const replacement = randomUUID();
+      const keepGroup = !!refs.get(retired);
+      let retained = false;
+      for (const n of nodes.filter(n => n.tagId === retired)) {
+        if (!keepGroup && n.preferredIPSourceId && originals.has(n.preferredIPSourceId) &&
+            !this.affectedChains(n.id).length && !refs.get(n.id)) {
+          this.remove("nodes", n.id);
+          continue;
+        }
+        // Keep orphaned or referenced endpoints usable without changing IDs.
+        retained = true;
+        this.putRaw("nodes", { ...n, preferredIPSourceId: undefined, tagId: replacement });
+      }
+      if (retained || keepGroup) {
+        this.putRaw("tags", { id: replacement, name: "迁移的节点", kind: "manual", tagIds: [], url: "" });
+        for (const key of ["policy", "policyDraft"]) {
+          const plan = this.local<{groups: {source: string}[]}>(key);
+          if (!plan?.groups.some(g => g.source === retired)) continue;
+          for (const g of plan.groups) if (g.source === retired) g.source = replacement;
+          this.saveLocal(key, plan);
+        }
+      }
+      this.remove("tags", retired);
+    });
+  }
   saveNode(input: unknown) {
     const n = nodeSchema.parse(input);
     const t = this.get<Tag>("tags", n.tagId);
     if (t.kind === "aggregate") throw new Error("聚合组不能直接保存节点");
-    if (t.kind === "preferred-ip" && !n.preferredIPSourceId)
-      throw new Error("请使用「从优选池添加」向此分组导入节点");
     return this.putRaw("nodes", n);
   }
   saveTag(input: unknown) {
     const t = tagSchema.parse(input);
     if (t.id === "all" || t.id === "chains") throw new Error("保留 Tag");
-    if (t.id === preferredIPTag.id || t.kind === preferredIPTag.kind) {
-      if (t.id !== preferredIPTag.id || t.kind !== preferredIPTag.kind)
-        throw new Error("优选 IP 为系统预设分组");
-      return this.putRaw("tags", preferredIPTag);
-    }
+    if (t.id === "preferred-ips") throw new Error("旧优选分组已移除");
     if (t.kind === "aggregate" && this.all<ProxyNode>("nodes").some((node) => node.tagId === t.id))
       throw new Error("该分组仍有原始节点，请先移动节点，再改为动态聚合");
     const list = [...this.all<Tag>("tags").filter((x) => x.id !== t.id), t];
@@ -218,8 +244,8 @@ export class Store {
     id: string,
     confirmAffected = false,
   ) {
-    if (kind === "tags" && id === preferredIPTag.id) throw new Error("优选 IP 分组为系统预设");
     return this.transaction(() => {
+      this.beforeCatalogChange?.();
       if (kind === "nodes") {
         const chains = this.affectedChains(id);
         if (chains.length && !confirmAffected)
@@ -227,6 +253,13 @@ export class Store {
             `节点被链路引用：${chains.map((c) => c.name).join("、")}。确认后将同时删除这些链路`,
           );
         for (const c of chains) this.remove("chains", c.id);
+        const entries=this.local<{nodeId:string}[]>("nodeEntries");
+        if(entries?.some(e=>e.nodeId===id))this.saveLocal("nodeEntries",entries.filter(e=>e.nodeId!==id));
+        const fronts=this.local<string[]>("gateFronts");
+        if(fronts?.includes(id)){
+          this.removeLocal("gatePool:"+id);
+          this.saveLocal("gateFronts",fronts.filter(front=>front!==id));
+        }
         this.db
           .prepare("DELETE FROM results WHERE kind=? AND subject_id=?")
           .run("node", id);
@@ -318,14 +351,20 @@ export class Store {
       const old = this.all<ProxyNode>("nodes").filter((n) => n.tagId === tagId);
       const next: ProxyNode[] = [];
       for (const n of nodes) {
-        const match = old.find(
+        const matchIndex = old.findIndex(
           (o) =>
             o.protocol === n.protocol &&
             o.address === n.address &&
             o.port === n.port &&
             o.uuid === n.uuid &&
-            o.password === n.password,
+            o.password === n.password &&
+            (n.protocol !== "vmess" || (
+              o.vmess?.network === n.vmess?.network &&
+              o.vmess?.serviceName === n.vmess?.serviceName &&
+              o.path === n.path && o.host === n.host && o.sni === n.sni && o.tls === n.tls
+            )),
         );
+        const match = matchIndex < 0 ? undefined : old.splice(matchIndex, 1)[0];
         next.push({ ...n, id: match?.id || n.id, tagId });
       }
       if (replace) {
@@ -337,31 +376,6 @@ export class Store {
       return next.length;
     });
   }
-  applyPreferredIP(nodeId: string, address: string) {
-    const node = this.get<ProxyNode>("nodes", nodeId);
-    return this.saveNode(withPreferredAddress(node, address));
-  }
-
-  importPreferredIPNodes(nodes: ProxyNode[]) {
-    return this.transaction(() => {
-      const entryKey = (node: ProxyNode) => JSON.stringify([node.preferredIPSourceId, node.address]);
-      const existing = new Map(this.all<ProxyNode>("nodes").filter((node) => node.tagId === preferredIPTag.id)
-        .map((node) => [entryKey(node), node.id]));
-      let added = 0;
-      for (const node of nodes) {
-        const key = entryKey(node);
-        const previousId = existing.get(key);
-        const saved = this.saveNode({
-          ...node, id: previousId ?? randomUUID(), tagId: preferredIPTag.id,
-          vpsId: null, serviceId: "", source: "manual",
-        });
-        existing.set(key, saved.id);
-        if (!previousId) added++;
-      }
-      return { added, updated: nodes.length - added };
-    });
-  }
-
   fingerprint(address: string) {
     return this.db
       .prepare("SELECT fingerprint FROM host_keys WHERE address=?")

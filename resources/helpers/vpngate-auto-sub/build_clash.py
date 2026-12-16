@@ -125,7 +125,7 @@ def fetch_csv_text(csv_path):
     sys.exit(1)
 
 
-def parse_rows(raw, country):
+def parse_rows(raw, country, all_compatible=False):
     validate_csv_text(raw)
     lines = [l for l in raw.splitlines() if l and not l.startswith("*")]
     lines = [l[1:] if l.startswith("#") else l for l in lines]
@@ -140,6 +140,9 @@ def parse_rows(raw, country):
             continue
         rows.append((score, speed, sess, r))
     rows.sort(key=lambda x: -x[0])
+    if all_compatible:
+        # Gungun deduplicates TCP endpoints after protocol validation.
+        return rows
     # The same physical server sometimes appears as several rows (same IP,
     # different ports/hostnames). Keep only the highest-Score row per IP so one
     # box cannot eat several pool slots (and one IP is reputation-checked once).
@@ -473,9 +476,9 @@ def _remote_unverified(server):
         return True
 
 
-def build_country_pool(raw, country, top_n, min_main, tcp_only):
+def build_country_pool(raw, country, top_n, min_main, tcp_only, all_compatible=False, public_only=False):
     """One country's pool: (proxy_blocks, names, report, verdicts, degraded, elapsed)."""
-    rows = parse_rows(raw, country)
+    rows = parse_rows(raw, country, all_compatible)
     eligible = []
     remote_checked = remote_mismatch = 0
     mismatch_hosts = set()
@@ -500,12 +503,14 @@ def build_country_pool(raw, country, top_n, min_main, tcp_only):
             # without DNS -- hostname remotes stay unverified (match=None
             # in the report), never silently treated as verified.
             try:
-                remote_ip = str(ipaddress.ip_address(parsed["server"]))
+                remote_ip = ipaddress.ip_address(parsed["server"])
             except ValueError:
                 remote_ip = None
+            if public_only and (remote_ip is None or not remote_ip.is_global or remote_ip.is_multicast or str(remote_ip) != row["IP"]):
+                continue
             if remote_ip is not None:
                 remote_checked += 1
-                if remote_ip != row["IP"]:
+                if str(remote_ip) != row["IP"]:
                     remote_mismatch += 1
                     mismatch_hosts.add(row["HostName"])
             eligible.append(item)
@@ -532,7 +537,8 @@ def build_country_pool(raw, country, top_n, min_main, tcp_only):
     # public-vpn nodes used to silently lose up to 6 candidate slots here.)
     cand_n = top_n + CAND_EXTRA
     picked_pub = pub[:min(6, cand_n)]
-    rows = picked_pub + oth[:cand_n - len(picked_pub)]
+    if not all_compatible:
+        rows = picked_pub + oth[:cand_n - len(picked_pub)]
     rows.sort(key=lambda x: -x[0])
 
     verdicts, check_degraded, check_elapsed = ip_check([r["IP"] for (_, _, _, r) in rows])
@@ -550,9 +556,9 @@ def build_country_pool(raw, country, top_n, min_main, tcp_only):
     # Main pool: clean first, then proxy-only, then unknown -- each tier by Score.
     # Hosting-flagged nodes are spares, only topping the pool up to MIN_MAIN.
     ordered = sorted(rows, key=lambda x: (_tier(x), -x[0]))
-    main_pool = [x for x in ordered if _tier(x) < 3][:top_n]
+    main_pool = ordered if all_compatible else [x for x in ordered if _tier(x) < 3][:top_n]
     spares = []
-    if len(main_pool) < min_main:
+    if not all_compatible and len(main_pool) < min_main:
         flagged_sorted = sorted((x for x in rows if _tier(x) == 3), key=lambda x: -x[0])
         spares = flagged_sorted[: min_main - len(main_pool)]
     rows = main_pool + spares
@@ -637,6 +643,8 @@ def main():
                          "RU/TH are thin spare pools; single code = legacy single pool)")
     ap.add_argument("--out", default=None,
                     help="output YAML path (default: vpngate-{countries}.yaml)")
+    ap.add_argument("--public-only", action="store_true", help="Require a matching public IP literal for mirrored CSV")
+    ap.add_argument("--all-compatible", action="store_true", help="Gungun: defer ranking limits to the per-front probe")
     ap.add_argument("--top-n", type=int, default=8,
                     help="main pool size per country (default: 8)")
     ap.add_argument("--min-main", type=int, default=3,
@@ -687,7 +695,7 @@ def main():
     verdicts_all, degraded_any, elapsed_total = {}, False, 0.0
     for country in countries:
         proxies, names, report, verdicts, degraded, elapsed = build_country_pool(
-            raw, country, args.top_n, args.min_main, args.tcp_only)
+            raw, country, args.top_n, args.min_main, args.tcp_only, args.all_compatible, args.public_only)
         per_country[country] = names
         all_proxies += proxies; all_names += names; all_report += report
         verdicts_all.update(verdicts)

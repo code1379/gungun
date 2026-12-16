@@ -17,6 +17,30 @@ struct ProxyError: Error, CustomStringConvertible {
 func encode(_ value: Any) -> Data { (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])) ?? Data("{\"ok\":false,\"error\":\"配置序列化失败\"}".utf8) }
 func same(_ a: [String: Any], _ b: [String: Any]) -> Bool { NSDictionary(dictionary: a).isEqual(to: b) }
 func fail(_ message: String) throws -> Never { throw ProxyError(message) }
+#if DEVELOPMENT_PROXY
+// Use the login user's Authorization Services session. No privileged daemon or XPC listener.
+private var networkAuthorization: AuthorizationRef?
+func authorizedPreferences() throws -> SCPreferences {
+    if networkAuthorization == nil {
+        guard AuthorizationCreate(nil, nil, [], &networkAuthorization) == errAuthorizationSuccess else { try fail("创建 macOS 网络授权失败") }
+    }
+    guard let auth = networkAuthorization else { try fail("无法获取网络授权") }
+    let status = "system.preferences.network".withCString { name in
+        var item = AuthorizationItem(name: name, valueLength: 0, value: nil, flags: 0)
+        return withUnsafeMutablePointer(to: &item) { pointer in
+            var rights = AuthorizationRights(count: 1, items: pointer)
+            return AuthorizationCopyRights(auth, &rights, nil, [.extendRights, .interactionAllowed], nil)
+        }
+    }
+    guard status == errAuthorizationSuccess else {
+        try fail(status == errAuthorizationCanceled ? "已取消 macOS 网络设置授权" : "macOS 网络设置授权失败（\(status)）")
+    }
+    guard let prefs = SCPreferencesCreateWithAuthorization(nil, serviceName as CFString, nil, auth) else { try fail("无法创建已授权的系统网络会话") }
+    return prefs
+}
+#else
+func authorizedPreferences() throws -> SCPreferences { try preferences() }
+#endif
 func preferences() throws -> SCPreferences {
     guard let prefs = SCPreferencesCreate(nil, serviceName as CFString, nil) else { try fail("无法读取系统网络配置") }
     return prefs
@@ -153,7 +177,11 @@ final class Engine {
     fileprivate let tunnel = Tunnel()
     #endif
     let queue = DispatchQueue(label: serviceName)
+    #if DEVELOPMENT_PROXY
+    let root = CommandLine.arguments[1]
+    #else
     let root = "/var/db/io.gungun.proxy-helper"
+    #endif
     var journals: [uid_t: Journal] = [:]
     var recoveryError = ""
     var timer: DispatchSourceTimer?
@@ -190,7 +218,7 @@ final class Engine {
     func restore(_ uid: uid_t) throws {
         guard let journal = journals[uid] else { return }
         if journal.conflict { try fail("系统代理已被其他应用或用户修改；保留当前设置，请核验后解除恢复记录") }
-        let prefs = try preferences()
+        let prefs = try authorizedPreferences()
         guard SCPreferencesLock(prefs, true) else { try fail("无法锁定系统网络配置") }
         defer { SCPreferencesUnlock(prefs) }
         SCPreferencesSynchronize(prefs)
@@ -250,8 +278,8 @@ final class Engine {
             guard journals[uid]?.conflict == true, input["confirm"] as? Bool == true else { try fail("请先核验网络设置并确认解除恢复记录") }
             try clear(uid); return true
         }
-        let prefs = try preferences()
         if action == "services" {
+            let prefs = try preferences()
             let primary = primaryService()
             return try services(prefs).filter { SCNetworkServiceGetEnabled($0) }.map { item -> [String: Any] in
                 let id = try serviceID(item)
@@ -273,6 +301,10 @@ final class Engine {
         guard uid != 0, consoleUID == uid else { try fail("只有当前登录的桌面用户可以开启系统代理") }
         guard journals[uid] == nil else { try fail("已有系统代理恢复记录，请先关闭或处理冲突") }
         guard !journals.values.contains(where: { $0.service == id }) else { try fail("网络服务正被另一用户管理") }
+        let prefs = try authorizedPreferences()
+        #if DEVELOPMENT_PROXY
+        guard id == primaryService() else { try fail("活动网络已变化，请重新开启系统代理") }
+        #endif
         guard listening(port) else { try fail("本机核心端口未监听") }
         guard SCPreferencesLock(prefs, true) else { try fail("无法锁定系统网络配置") }
         defer { SCPreferencesUnlock(prefs) }
@@ -298,6 +330,25 @@ final class Engine {
         }
     }
 }
+#if DEVELOPMENT_PROXY
+guard CommandLine.arguments.count == 2, getuid() != 0, geteuid() == getuid() else { exit(1) }
+signal(SIGPIPE, SIG_IGN)
+let engine = Engine()
+let owner = getuid()
+while let line = readLine() {
+    let reply: Data = engine.queue.sync {
+        do {
+            guard let input = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { try fail("开发代理请求无效") }
+            let result = try engine.execute(input, uid: owner)
+            return encode(["ok": true, "value": result])
+        } catch { return encode(["ok": false, "error": String(describing: error)]) }
+    }
+    if fputs(String(decoding: reply, as: UTF8.self) + "\n", stdout) < 0 || fflush(stdout) != 0 { break }
+}
+// EOF includes unexpected Electron termination. Retain the journal if recovery fails.
+engine.queue.sync { try? engine.restore(owner) }
+if let auth = networkAuthorization { AuthorizationFree(auth, []) }
+#else
 final class Session: NSObject, ProxyProtocol {
     let engine: Engine; let uid: uid_t
     init(_ engine: Engine, _ uid: uid_t) { self.engine = engine; self.uid = uid }
@@ -399,3 +450,5 @@ if CommandLine.arguments.contains("daemon") {
     let delegate = Listener(); let listener = NSXPCListener(machServiceName: serviceName); listener.delegate = delegate; listener.resume(); RunLoop.current.run()
 } else if #available(macOS 13.0, *) { bridge() }
 else { print("{\"ok\":false,\"error\":\"需要 macOS 13 或更高版本\"}") }
+
+#endif

@@ -1,11 +1,14 @@
 import { execFile, spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { readMacNetworkServices } from "./network-services";
 import { registerMacProxyService, type MacProxyRegistration } from "./macos-registration";
 import type { Chain, ProxyNode } from "@gungun/domain";
 import type { ActiveProxy, LocalRuntime } from "./local-runtime";
-import type { VpnGateRoute } from "@gungun/domain";
+import type { RuntimeRoute } from "./local-runtime";
 export interface NetworkService {
   id: string;
   name: string;
@@ -34,10 +37,36 @@ const networkServiceSchema = z.object({
 });
 export interface ProxyAdapter {
   tunBinary?(): string | undefined;
+  close?(): void;
   request<T>(action: string, input?: Record<string, unknown>): Promise<T>;
   authorize(repairIfUnloaded?: boolean): Promise<MacProxyRegistration>;
 }
 export class ProxyHelperUnavailable extends Error {}
+
+// A registered job can stay in EX_CONFIG after an external volume was
+// unavailable at login. Never unregister a running job or an unrelated copy.
+export function failedProxyJob(output: string, binary: string) {
+  if (!/^\s*job state = spawn failed\s*$/m.test(output) ||
+      !/^\s*last exit code = 78(?:\s*: EX_CONFIG)?\s*$/m.test(output) ||
+      /^\s*pid = \d+/m.test(output)) return false;
+  const path = output.match(/"Executable" => "([^"]+)"/)?.[1];
+  if (!path) return false;
+  const suffix = "Gungun.app/Contents/MacOS/gungun-proxy-helper";
+  const installed = ["/Applications", join(homedir(), "Applications")]
+    .some(dir => binary === join(dir, suffix));
+  return path === binary || (installed && path.startsWith("/Volumes/") &&
+    path.endsWith("/release/mac-arm64/" + suffix));
+}
+
+export async function proxyJobNeedsRepair(binary: string) {
+  try {
+    const { stdout } = await promisify(execFile)("/bin/launchctl",
+      ["print", "system/io.gungun.proxy-helper"], { timeout: 2000 });
+    return failedProxyJob(stdout, binary);
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === 113;
+  }
+}
 
 export class MacProxyAdapter implements ProxyAdapter {
   constructor(
@@ -96,20 +125,20 @@ export class MacProxyAdapter implements ProxyAdapter {
     });
   }
   request<T>(action: string, input: Record<string, unknown> = {}) {
-    if (action === "services") return this.readServices() as Promise<T>;
+    if (action === "services") {
+      // Consult the same SystemConfiguration session source used for enable.
+      // Diagnostics must also work before the helper has been registered.
+      if (!this.binary) return this.readServices() as Promise<T>;
+      return this.call<T>("request", { action }).catch((error: unknown) => {
+        if (error instanceof ProxyHelperUnavailable) return this.readServices() as Promise<T>;
+        throw error;
+      });
+    }
     return this.call<T>("request", { ...input, action });
   }
   async authorize(repairIfUnloaded = false) {
-    let repair = false;
-    if (repairIfUnloaded && process.platform === "darwin" && this.binary) {
-      try {
-        await promisify(execFile)("/bin/launchctl", ["print", "system/io.gungun.proxy-helper"], { timeout: 2000 });
-      } catch (error) {
-        // A loaded job might belong to another copy of Gungun. Only repair
-        // when launchd explicitly reports that no job exists with this label.
-        repair = error instanceof Error && "code" in error && error.code === 113;
-      }
-    }
+    const repair = repairIfUnloaded && process.platform === "darwin" && !!this.binary
+      && await proxyJobNeedsRepair(this.binary);
     return registerMacProxyService(this.binary, process.platform, undefined, repair);
   }
 }
@@ -254,7 +283,7 @@ export class ProxyController {
         }
       });
   }
-  enableTun(active: ActiveProxy, nodes: ProxyNode[], chain: Chain | undefined, port: number, route?: VpnGateRoute) {
+  enableTun(active: ActiveProxy, nodes: ProxyNode[], chain: Chain | undefined, port: number, route?: RuntimeRoute) {
     return this.exclusive(async (): Promise<"enabled" | "requiresApproval"> => {
       if (this.runtime.snapshot().tun) return "enabled";
       const current = await this.authorizedStatus();
@@ -268,7 +297,7 @@ export class ProxyController {
       return "enabled";
     });
   }
-  disableTun(target: () => [ActiveProxy, ProxyNode[], Chain | undefined, number, VpnGateRoute?]) {
+  disableTun(target: () => [ActiveProxy, ProxyNode[], Chain | undefined, number, RuntimeRoute?]) {
     return this.exclusive(async () => {
       if (!this.runtime.snapshot().tun) return;
       if (!this.independent) return this.runtime.stop();
@@ -287,7 +316,7 @@ export class ProxyController {
     chain: Chain | undefined,
     port: number,
     requestedServiceId?: string,
-    vpnGate?: VpnGateRoute,
+    route?: RuntimeRoute,
   ) {
     return this.exclusive(async (): Promise<"enabled" | "requiresApproval"> => {
       if (this.runtime.snapshot().tun) throw new Error("请先关闭 TUN 模式");
@@ -300,10 +329,19 @@ export class ProxyController {
         if ((!requestedServiceId || current.serviceId === requestedServiceId) && current.port === port) return "enabled";
         throw new Error("请先关闭当前系统代理，再切换服务或端口");
       }
-      const service = (await this.services()).find((service) =>
-        service.active && (!requestedServiceId || service.id === requestedServiceId),
-      );
-      if (!service) throw new Error("无法确定当前活动网络服务，请检查 macOS 网络连接");
+      // macOS may briefly publish no primary service while changing networks.
+      let service: NetworkService | undefined;
+      for (const wait of [0, 200, 500]) {
+        if (wait) await delay(wait);
+        const candidates = (await this.services()).filter(item => item.active);
+        if (candidates.length === 1) {
+          service = candidates[0];
+          break;
+        }
+      }
+      if (!service) throw new Error("macOS 未提供唯一的活动网络服务，请在设置的代理诊断中检查网络连接");
+      if (requestedServiceId && service.id !== requestedServiceId)
+        throw new Error("所选服务不是当前活动网络服务，请刷新后重试");
       const serviceId = service.id;
       const alreadyRunning = this.runtime.snapshot().state === "running";
       if (
@@ -312,7 +350,7 @@ export class ProxyController {
           JSON.stringify(active) ||
         this.runtime.snapshot().port !== port
       )
-        await this.runtime.start(active, nodes, chain, port, vpnGate);
+        await this.runtime.start(active, nodes, chain, port, route);
       try {
         await this.adapter.request("enable", {
           serviceId,
@@ -356,13 +394,13 @@ export class ProxyController {
     nodes: ProxyNode[],
     chain: Chain | undefined,
     port: number,
-    vpnGate?: VpnGateRoute,
+    route?: RuntimeRoute,
   ) {
     const managed = this.status.enabled && !this.status.conflict;
     if (managed) await this.adapter.request("beginSwitch");
     let failure: unknown;
     try {
-      await this.runtime.start(active, nodes, chain, port, vpnGate);
+      await this.runtime.start(active, nodes, chain, port, route);
     } catch (error) {
       failure = error;
     }
@@ -384,12 +422,12 @@ export class ProxyController {
     nodes: ProxyNode[],
     chain: Chain | undefined,
     port: number,
-    vpnGate?: VpnGateRoute,
+    route?: RuntimeRoute,
   ) {
     return this.exclusive(async () => {
       if (this.status.enabled && this.status.port !== port)
         throw new Error("修改监听端口前请先关闭系统代理");
-      await this.changeCore(active, nodes, chain, port, vpnGate);
+      await this.changeCore(active, nodes, chain, port, route);
       this.independent = true;
     });
   }
@@ -398,13 +436,13 @@ export class ProxyController {
     nodes: ProxyNode[],
     chain: Chain | undefined,
     port: number,
-    vpnGate?: VpnGateRoute,
+    route?: RuntimeRoute,
   ) {
     return this.exclusive(async () => {
       if (this.runtime.snapshot().state === "running") {
         if (this.status.enabled && this.status.port !== port)
           throw new Error("修改端口前请先关闭系统代理");
-        await this.changeCore(active, nodes, chain, port, vpnGate);
+        await this.changeCore(active, nodes, chain, port, route);
       }
     });
   }
@@ -429,6 +467,7 @@ export class ProxyController {
         if (this.status.enabled || this.status.conflict) await this.restore();
       } finally {
         this.endLease();
+        this.adapter.close?.();
         await this.runtime.stop();
       }
     });

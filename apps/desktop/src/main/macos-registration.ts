@@ -4,7 +4,7 @@ import { z } from "zod";
 
 const loadNative = createRequire(import.meta.url);
 const serviceStatusSchema = z.enum(["enabled", "requiresApproval", "notRegistered", "notFound", "unknown"]);
-const registrationSchema = z.object({
+export const registrationSchema = z.object({
   status: z.enum(["enabled", "requiresApproval"]),
   bundlePath: z.string().min(1),
   plistPath: z.string().min(1),

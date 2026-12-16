@@ -1,3 +1,4 @@
+import { failedProxyJob } from "../apps/desktop/src/main/system-proxy";
 import { describe, expect, it, vi } from "vitest";
 import { readMacProxyServiceStatus, registerMacProxyService } from "../apps/desktop/src/main/macos-registration";
 
@@ -91,5 +92,24 @@ describe("主进程系统代理注册边界（原生接口为模拟，非 macOS 
         registerMacProxyService(helper, "darwin", () => native),
       ).toThrow("接口无效");
     }
+  });
+});
+
+describe("后台助手启动失败的登记修复", () => {
+  const local = "/Applications/Gungun.app/Contents/MacOS/gungun-proxy-helper";
+  const external = "/Volumes/space-x/Projects/gungun/release/mac-arm64" + local.slice("/Applications".length);
+  const failed = `state = spawn scheduled
+    last exit code = 78: EX_CONFIG
+    "Executable" => "${external}"
+    job state = spawn failed`;
+  it("识别磁盘挂载前已登记但无法启动的同一助手，支持迁移到应用目录", () => {
+    expect(failedProxyJob(failed, external)).toBe(true);
+    expect(failedProxyJob(failed, local)).toBe(true);
+  });
+  it("不移除运行中的服务、其他路径的副本或未知错误的登记", () => {
+    expect(failedProxyJob(failed + "\n pid = 123", local)).toBe(false);
+    expect(failedProxyJob(failed.replace(external, "/other/app"), local)).toBe(false);
+    expect(failedProxyJob(failed.replace("78:", "1:"), local)).toBe(false);
+    expect(failedProxyJob(failed.replace("spawn failed", "running"), local)).toBe(false);
   });
 });

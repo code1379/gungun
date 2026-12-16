@@ -180,7 +180,7 @@ export default function Tasks() {
                                 <span className="text-right tabular-nums">{item.httpStatus ?? "—"}</span>
                               </div>)}
                             </div>
-                            <p className="text-xs text-muted-foreground">响应时间为 HTTP 首字节时间（TTFB）；下载速度来自第一阶段 CFST 扫描。</p>
+                            <p className="text-xs text-muted-foreground">响应时间为 HTTP 首字节时间（TTFB）；下载速度来自 Mac 本机直连候选 IP 的 CFST 扫描，与上述接入测试分别测量。</p>
                           </div>;
                         })()}
                         {Boolean(task.output) && (() => {

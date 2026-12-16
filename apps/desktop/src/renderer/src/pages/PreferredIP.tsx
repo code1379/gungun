@@ -1,3 +1,4 @@
+import { SubscriptionExport } from "../components/SubscriptionExport";
 import { isTaskActive, PageTasks } from "../components/PageTasks";
 import { useEffect, useRef, useState } from "react";
 import { Radar } from "lucide-react";
@@ -19,10 +20,11 @@ export default function PreferredIP() {
   const [nodeId, setNodeId] = useState("");
   const [applying, setApplying] = useState<{ address: string; scanId: string } | null>(null);
   const [sort, setSort] = useState<"speed" | "latency">("speed");
+  const [preview, setPreview] = useState(false);
   const [pending, setPending] = useState("");
   const [fillMode, setFillMode] = useState<"append" | "replace" | null>(null);
   const settingsRevision = useRef(0);
-  const tasks = data?.tasks.filter((task) => task.type.includes("扫描 Cloudflare IP")) || [];
+  const tasks = data?.tasks.filter((task) => task.type.includes("扫描 Cloudflare IP") || task.type === "一键自动优选") || [];
   const active = tasks.find(isTaskActive);
   const lastFinished = tasks.findLast((task) => !isTaskActive(task))?.updatedAt;
   const connectionRevision = JSON.stringify(data?.nodes.flatMap((node) => {
@@ -101,7 +103,7 @@ export default function PreferredIP() {
     perform("apply", async () => {
       await call("applyIP", { ...applying, nodeId: target.id });
       setApplying(null);
-    }, "当前节点地址已更新");
+    }, "已固定当前节点入口，原始地址未修改");
   };
   const saved = status?.settings;
   const validNumber = (value: number | null | undefined, max: number) =>
@@ -116,7 +118,7 @@ export default function PreferredIP() {
 
   return (
     <>
-      <PageHeader title="优选 IP" description="用已有节点配置验证候选 IP 的 WS 入口，再由 Mac 直连候选 IP 测下载速度。" />
+      <PageHeader title="优选 IP" description="扫描完成后可一键优选。每个节点实测最多 3 个已验证 IP，应用真延迟最低的入口，保留手动固定的 IP。" />
       <PageTasks tasks={tasks} />
       {draft && (
         <section className="section settings-section">
@@ -126,6 +128,15 @@ export default function PreferredIP() {
               {!active && status?.nextScanAt && draft.autoScanEnabled && <p className="muted">下次自动扫描 · {new Date(status.nextScanAt).toLocaleString()}</p>}
             </div>
             <div className="flex flex-wrap gap-2">
+              <Button disabled={!!active || !!pending || !templates.length || !(status?.latest || status?.pool?.length)}
+                loading={pending === "optimize"} onClick={() => perform("optimize", () => call("autoEntries"), "自动优选已提交")}>
+                一键自动优选
+              </Button>
+              <Button disabled={!!active || !!pending || !data.entries?.length} loading={pending === "restore"}
+                title="取消所有节点的自动优选和手动固定 IP，保留优选 IP 池"
+                onClick={() => perform("restore", () => call("clearEntries"), "已恢复所有节点的原始地址")}>
+                一键使用原始地址
+              </Button>
               <Button disabled={!dirty || !!pending || !validSettings} loading={pending === "save"} onClick={() => perform("save", save, "扫描设置已保存")}>保存设置</Button>
               <Button variant="default" disabled={!!active || !!pending || outdatedScanner || !validSettings} loading={pending === "scan"} onClick={() =>
                   perform("scan", async () => {
@@ -271,6 +282,9 @@ export default function PreferredIP() {
       <section className="section settings-section mt-4" aria-labelledby="preferred-ip-pool-heading">
         <div className="mb-3 flex items-center justify-between gap-2">
           <h2 id="preferred-ip-pool-heading">优选 IP 池</h2>
+          <Button size="sm" disabled={!status?.pool?.length} onClick={() => setPreview(true)}>优选池预览</Button>
+          {preview && <SubscriptionExport request={{ tagId: "all", format: "mihomo", poolOnly: true, groupName: "优选 IP 池" }}
+            close={() => setPreview(false)} onImported={() => setPreview(false)} />}
           <span className="muted text-sm">{status?.pool?.length ?? 0} 个 IP</span>
         </div>
         {status?.pool?.length ? (
@@ -294,7 +308,7 @@ export default function PreferredIP() {
         open={!!applying}
         onClose={() => { if (!pending) setApplying(null); }}
         title="应用候选 IP"
-        description={applying?.address}
+        description={applying?.address+" · 所有引用此节点的组和链路将共用这个入口，保留原始地址。"}
         footer={<>
           <Button disabled={!!pending} onClick={() => setApplying(null)}>取消</Button>
           <Button variant="default" disabled={!target || target.address === applying?.address || !!pending}

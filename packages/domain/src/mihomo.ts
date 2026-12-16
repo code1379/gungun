@@ -30,7 +30,7 @@ export function toMihomo(n: ProxyNode, name = n.name): Record<string, unknown> {
     port: n.port,
     udp: true,
   };
-  if (n.protocol.startsWith("vless") || n.protocol === "tuic")
+  if (n.protocol.startsWith("vless") || n.protocol === "vmess" || n.protocol === "tuic")
     base.uuid = n.uuid;
   else if (n.protocol === "snell") {
     base.psk = n.password;
@@ -47,6 +47,16 @@ export function toMihomo(n: ProxyNode, name = n.name): Record<string, unknown> {
       "skip-cert-verify": n.insecure,
       alpn: n.alpn.length ? n.alpn : undefined,
     });
+  if (n.protocol === "vmess") {
+    const { network, alterId, cipher, serviceName } = n.vmess!;
+    Object.assign(base, { network, alterId, cipher, tls: n.tls,
+      servername: n.sni || n.host || n.address,
+      "client-fingerprint": n.fingerprint || undefined });
+    if (network === "grpc") base["grpc-opts"] = { "grpc-service-name": serviceName };
+    if (network === "ws") base["ws-opts"] = {
+      path: n.path || "/", headers: { Host: n.host || n.sni || n.address },
+    };
+  }
   if (n.protocol.startsWith("vless")) {
     base.tls = n.tls;
     base.servername = n.sni || n.address;

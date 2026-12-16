@@ -8,7 +8,7 @@ export const protocolSchema = z.enum([
   "vless-reality",
 ]);
 export type Protocol = z.infer<typeof protocolSchema>;
-export const nodeProtocolSchema = protocolSchema.or(z.literal("wireguard"));
+export const nodeProtocolSchema = protocolSchema.or(z.enum(["wireguard", "vmess"]));
 const wireGuardKey = z.string().regex(/^[A-Za-z0-9+/]{43}=$/, "WireGuard 密钥应为 32 字节 Base64");
 export const wireGuardSchema = z.object({
   privateKey: wireGuardKey,
@@ -85,6 +85,12 @@ export const nodeSchema = z.object({
 
   alpn: z.array(z.string()).default([]),
   snellMode: z.enum(["default", "unshaped", "unsafe-raw"]).default("default"),
+  vmess: z.object({
+    network: z.enum(["tcp", "ws", "grpc"]),
+    cipher: z.enum(["auto", "aes-128-gcm", "chacha20-poly1305", "none", "zero"]),
+    alterId: z.number().int().min(0).max(65535),
+    serviceName: z.string(),
+  }).optional(),
   wireguard: wireGuardSchema.optional(),
   tagId: z.string().min(1),
   vpsId: z.string().nullable().default(null),
@@ -94,10 +100,12 @@ export const nodeSchema = z.object({
   access: z.enum(["direct", "cdn", "argo"]).default("direct"),
 }).refine((node) => (node.protocol === "wireguard") === !!node.wireguard, {
   path: ["wireguard"], message: "WireGuard 节点需要完整的隧道配置",
+}).refine((n) => n.protocol !== "vmess" || (n.vmess && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(n.uuid)), {
+  message: "VMess 需要有效的 UUID 和传输配置",
 });
 export type ProxyNode = z.infer<typeof nodeSchema>;
 export function preferredIPConnection(node: ProxyNode) {
-  if (node.protocol !== "vless-ws" || node.access === "direct" || node.tagId === preferredIPTag.id)
+  if (node.protocol !== "vless-ws" || node.access === "direct" || node.preferredIPSourceId)
     return null;
   const sni = node.sni || node.host || node.address;
   return {
@@ -119,14 +127,11 @@ export type Chain = z.infer<typeof chainSchema>;
 export const tagSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1).max(80),
-  kind: z.enum(["vps", "manual", "subscription", "aggregate", "preferred-ip"]),
+  kind: z.enum(["vps", "manual", "subscription", "aggregate"]),
   tagIds: z.array(z.string()).default([]),
   url: z.string().default(""),
 });
 export type Tag = z.infer<typeof tagSchema>;
-export const preferredIPTag: Tag = {
-  id: "preferred-ips", name: "优选 IP", kind: "preferred-ip", tagIds: [], url: "",
-};
 export const serviceSchema = z
   .object({
     id: z.string().regex(/^[a-z0-9-]{1,50}$/),
@@ -285,9 +290,13 @@ export interface NodeTestProgress {
     state: "queued" | "running" | "completed";
   }[];
 }
-export type ActiveProxy = { kind: "node" | "chain" | "vpnGate"; id: string };
+export type ActiveProxy = { kind: "node" | "chain" | "vpnGate" | "policy"; id: string };
 export interface Snapshot {
   activeProxy?: ActiveProxy | null;
+  policy?: import("./policy").Policy;
+  policyDraft?: import("./policy").Policy;
+  entries?: import("./policy").Entry[];
+  gatePools?: import("./policy").GateSummary[];
   vps: VPS[];
   nodes: ProxyNode[];
   chains: Chain[];

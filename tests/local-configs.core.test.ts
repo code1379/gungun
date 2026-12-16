@@ -8,7 +8,7 @@ import { randomUUID, randomBytes } from "node:crypto";
 import {
   nodeSchema,
   parseWireGuardConfig,
-  mihomoConfig,
+  mihomoConfig, compilePolicy, defaultPolicy,
   singboxConfig,
   type LocalCore,
   type Protocol,
@@ -110,5 +110,30 @@ AllowedIPs = ::/1, 8000::/1
 Endpoint = 192.0.2.10:51820
 PersistentKeepalive = 15`, "test", "wireguard");
     await check(mihomoConfig([config]), "mihomo", process.env.MIHOMO_BINARY!);
+  });
+});
+
+describe.each(["sing-box","mihomo"] as const)("代理组 · %s", engine=>{
+  it.skipIf(engine==="mihomo"&&!process.env.MIHOMO_BINARY)("多出口规则、拒绝及链式优选通过真实内核校验",async()=>{
+    const plan=defaultPolicy();
+    const nodes=[node("anytls"),node("vless-ws")];
+    const chains=[{id:randomUUID(),name:"chain",nodeIds:nodes.map(n=>n.id)}];
+    plan.groups[0].selected="node:"+nodes[0].id;
+    plan.groups.push({...plan.groups[0],name:"other",id:"other",strategy:"url-test",members:["chain:"+chains[0].id]});
+    plan.rules.push({type:"domain",id:"r",value:"test.example.com",target:"REJECT"},{type:"suffix",id:"s",value:"example.com",target:"other"});
+    const {config}=compilePolicy(plan,{nodes,chains,tags:[]},engine,10808,"https://example.com");
+    await check(config,engine,engine==="mihomo"?process.env.MIHOMO_BINARY:core);
+  });
+});
+
+describe("VMess 客户端", () => {
+  it.each(["tcp", "ws", "grpc"])("%s 传输与 TLS", async (network) => {
+    const vm = nodeSchema.parse({
+      ...node("anytls"), protocol: "vmess", password: "", host: "edge.example.org",
+      vmess: { network, cipher: "auto", alterId: 0, serviceName: "test" },
+    });
+    await check(singboxConfig([vm], undefined, 10808));
+    if (process.env.MIHOMO_BINARY)
+      await check(mihomoConfig([vm]), "mihomo", process.env.MIHOMO_BINARY);
   });
 });

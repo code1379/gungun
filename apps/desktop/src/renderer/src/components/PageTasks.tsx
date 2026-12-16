@@ -65,12 +65,14 @@ export function TaskSteps({ steps }: { steps: Task["steps"] }) {
 export function taskResult(task: Task) {
   if (task.state !== "success" || !task.output || typeof task.output !== "object") return "";
   const result = task.output as Record<string, unknown>;
+  if (task.type === "一键自动优选")
+    return `已应用 ${result.applied} 个节点 · ${result.failed} 个未通过 · ${result.skipped} 个跳过`;
   if (typeof result.tested === "number")
     return `${result.tested} 项已测试 · ${result.passed} 通过 · ${result.failed} 失败`;
   if (typeof result.deployed === "number")
     return `已部署 ${result.deployed} 项服务`;
   if (task.type === "更新外部订阅" && typeof result.imported === "number")
-    return `已同步 ${result.imported} 个节点`;
+    return `已同步 ${result.imported} 个节点` + (result.skipped ? `，已跳过不支持的协议 ${result.skipped}` : "");
   if (typeof result.count === "number")
     return `已同步 ${result.count} 个节点`;
   if (result.kind === "cloudflare-ip-scan" && typeof result.candidateCount === "number")

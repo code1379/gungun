@@ -7,7 +7,7 @@
   "type": "module",
   "main": "out/main/index.js",
   "scripts": {
-    "dev": "electron-vite dev --watch",
+    "dev": "node ../../scripts/cleanup-dev-esbuild.mjs && electron-vite dev --watch",
     "build": "electron-vite build && node ../../scripts/create-icon.mjs",
     "package:mac": "pnpm run build && electron-builder --mac --arm64 --publish never",
     "package:mac:dir": "pnpm run build && electron-builder --mac dir --arm64 --publish never --config.mac.identity=- --config.mac.notarize=false && pnpm run check:mac:bundle",
@@ -75,6 +75,7 @@
     "mac": {
       "category": "public.app-category.developer-tools",
       "hardenedRuntime": true,
+      "extendInfo": { "GungunProxyRegistration": "1" },
       "target": [
         "dmg"
       ],

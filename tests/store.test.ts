@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import {withPreferredAddress} from "../apps/desktop/src/main/preferred-ip-probe";
 import { Store } from "../apps/desktop/src/main/store";
-import { nodeSchema, preferredIPTag, vpsSchema, type Task } from "../packages/domain/src/index";
+import { nodeSchema, vpsSchema, type Task } from "../packages/domain/src/index";
 const stores: Store[] = [];
 const paths: string[] = [];
 function store() {
@@ -72,7 +73,7 @@ describe("SQLite 数据一致性", () => {
     const s = store();
     const v = vps();
     s.saveVps(v);
-    expect(s.all("tags")).toHaveLength(2);
+    expect(s.all("tags")).toHaveLength(1);
     expect(s.snapshot().vps[0]).toEqual(v);
     expect(statSync(join(paths[0], "db.sqlite")).mode & 0o777).toBe(0o600);
     s.saveSettings({ ...s.settings(), cloudflareKey: "private-key" });
@@ -194,7 +195,7 @@ describe("SQLite 数据一致性", () => {
         });
       }),
     ).toThrow("failure");
-    expect(s.all("tags")).toEqual([preferredIPTag]);
+    expect(s.all("tags")).toEqual([]);
   });
   it("单独应用 IPv6 保留原节点的连接参数", () => {
     const s = store();
@@ -203,9 +204,15 @@ describe("SQLite 数据一致性", () => {
       id: "edge", name: "Edge", tagId: "manual", address: "edge.example.com",
       protocol: "vless-ws", access: "cdn", port: 443, path: "/ws", uuid: "uuid",
     });
-    expect(s.applyPreferredIP("edge", "2606:4700::1")).toMatchObject({
+    expect(withPreferredAddress(s.get("nodes","edge"), "2606:4700::1")).toMatchObject({
       address: "2606:4700::1", sni: "edge.example.com", host: "edge.example.com", path: "/ws", uuid: "uuid",
     });
+  });
+  it("删除节点清理独立入口，保留同服务器的其他节点偏好",()=>{
+    const s=store();
+    s.saveLocal("nodeEntries",[{nodeId:"edge"},{nodeId:"other"}]);
+    s.remove("nodes","edge",true);
+    expect(s.local("nodeEntries")).toEqual([{nodeId:"other"}]);
   });
   it("短操作统一写入任务中心并保存结果、耗时和目标 VPS", () => {
     const s = store();
@@ -262,4 +269,41 @@ describe("SQLite 数据一致性", () => {
     expect(all.filter((task) => task.type === "退役 VPS")).toHaveLength(1);
   });
 
+});
+
+it("同地址与 UUID 的 VMess 路径重排后各自保留 ID", () => {
+  const s = store();
+  s.saveTag({ id: "sub", name: "sub", kind: "subscription", url: "https://example.com" });
+  const a = nodeSchema.parse({
+    id: "a", name: "A", protocol: "vmess", address: "localhost", port: 443,
+    uuid: randomUUID(), tagId: "sub", path: "/a",
+    vmess: { network: "ws", cipher: "auto", alterId: 0, serviceName: "" },
+  });
+  const b = { ...a, id: "b", path: "/b" };
+  s.importNodes("sub", [a, b], true);
+  s.importNodes("sub", [b, a].map(n => ({ ...n, id: randomUUID() })), true);
+  expect(s.get<typeof a>("nodes", "a").path).toBe("/a");
+  expect(s.get<typeof a>("nodes", "b").path).toBe("/b");
+});
+
+it("升级时删除旧优选分组和重复副本，保留原节点、优选池及链路引用", () => {
+  const s = store();
+  s.saveTag({ id: "m", name: "manual", kind: "manual" });
+  s.putRaw("tags", { id: "preferred-ips", name: "优选 IP", kind: "preferred-ip", tagIds: [] });
+  const n = nodeSchema.parse({ id: "original", name: "edge", protocol: "vless-ws", access: "cdn",
+    tagId: "m", address: "example.com", port: 443 });
+  s.saveNode(n);
+  for (const id of ["duplicate", "in-use"])
+    s.putRaw("nodes", { ...n, id, preferredIPSourceId: n.id, address: "192.0.2.1", tagId: "preferred-ips" });
+  s.putRaw("chains", { id: "chain", name: "test", nodeIds: ["original", "in-use"] });
+  s.saveLocal("preferredIPPool", [{ address: "192.0.2.1" }]);
+  s.close();
+  stores.pop();
+  const next = new Store(join(paths.at(-1)!, "db.sqlite"));
+  stores.push(next);
+  expect(next.snapshot().tags.map(t => t.id)).not.toContain("preferred-ips");
+  expect(next.snapshot().nodes.map(n => n.id).sort()).toEqual(["in-use", "original"]);
+  expect(next.snapshot().chains).toHaveLength(1);
+  expect(next.local("preferredIPPool")).toEqual([{address: "192.0.2.1"}]);
+  expect(next.get("nodes", "original")).toEqual(n);
 });

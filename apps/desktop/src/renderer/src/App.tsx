@@ -6,6 +6,7 @@ import {
   Rocket,
   Network as NetworkIcon,
   Layers,
+  Route,
   Radar,
   ListTodo,
   Settings as SettingsIcon,
@@ -21,6 +22,7 @@ import Dashboard from "./pages/Dashboard";
 import Vps from "./pages/Vps";
 import Deploy from "./pages/Deploy";
 import Network from "./pages/Network";
+import Proxies from "./pages/Proxies";
 import Nodes from "./pages/Nodes";
 import PreferredIP from "./pages/PreferredIP";
 import Tasks from "./pages/Tasks";
@@ -31,6 +33,7 @@ import Cloudflare from "./pages/Cloudflare";
 import ProxyBar from "./components/ProxyBar";
 const navigation = [
   { id: "dashboard", label: "主控制台", icon: LayoutDashboard },
+  { id: "proxies", label: "代理组", icon: Route },
   { id: "vps", label: "VPS 管理", icon: Server },
   { id: "deploy", label: "部署中心", icon: Rocket },
   { id: "cloudflare", label: "Cloudflare", icon: Cloud },
@@ -131,6 +134,7 @@ export default function App() {
               : item.id === "deploy" ? <Deploy />
               : item.id === "cloudflare" ? <Cloudflare />
               : item.id === "network" ? <Network />
+              : item.id === "proxies" ? <Proxies navigate={navigate} />
               : item.id === "nodes" ? <Nodes />
               : item.id === "preferred-ip" ? <PreferredIP />
               : item.id === "tasks" ? <Tasks />

@@ -16,7 +16,7 @@ export function toSingBox(
     !node.uuid
   )
     throw new Error(`${node.name} 缺少 UUID`);
-  if (!["vless-ws", "vless-reality"].includes(node.protocol) && !node.password)
+  if (!["vmess", "vless-ws", "vless-reality"].includes(node.protocol) && !node.password)
     throw new Error(`${node.name} 缺少密码`);
   const outbound: Record<string, unknown> = {
     type: node.protocol.startsWith("vless") ? "vless" : node.protocol,
@@ -60,6 +60,22 @@ export function toSingBox(
       outbound.psk = node.password;
       outbound.mode = node.snellMode;
       break;
+    case "vmess": {
+      const vm = node.vmess!;
+      outbound.uuid = node.uuid;
+      outbound.security = vm.cipher;
+      outbound.alter_id = vm.alterId;
+      if (node.tls) {
+        if (node.fingerprint) tls.utls = { enabled: true, fingerprint: node.fingerprint };
+        outbound.tls = tls;
+      }
+      if (vm.network === "grpc")
+        outbound.transport = { type: "grpc", service_name: vm.serviceName };
+      if (vm.network === "ws")
+        outbound.transport = { type: "ws", path: node.path || "/",
+          headers: { Host: node.host || node.sni || node.address } };
+      break;
+    }
     case "vless-ws":
       outbound.uuid = node.uuid;
       if (node.tls) outbound.tls = tls;

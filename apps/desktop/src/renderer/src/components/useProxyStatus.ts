@@ -9,6 +9,7 @@ export interface ProxyStatus {
   system: SystemProxyStatus;
   supportsTun?: boolean;
   supportsSystemProxy: boolean;
+  developmentProxy?: boolean;
   registration?: { state: MacProxyServiceStatus; error?: string };
 }
 

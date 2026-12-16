@@ -20,7 +20,7 @@ import {
   LocalRuntime,
   redactLog,
 } from "../apps/desktop/src/main/local-runtime";
-import { nodeSchema, orderVpnGateExport, parseVpnGate, settingsDefaults, toMihomo, vpnGateConfig, type Chain, type LocalCore } from "../packages/domain/src/index";
+import { defaultPolicy,compilePolicy,nodeSchema, orderVpnGateExport, parseVpnGate, settingsDefaults, toMihomo, vpnGateConfig, type Chain, type LocalCore } from "../packages/domain/src/index";
 import { createCoreReadiness } from "../apps/desktop/src/main/core-readiness";
 import { coreCommand } from "../apps/desktop/src/main/local-core";
 import { generateVpnGate } from "../apps/desktop/src/main/vpn-gate-generator";
@@ -41,6 +41,8 @@ const target = createServer((_req, res) => {
 let dir: string;
 let originPort: number;
 let serverPort: number;
+const vmessId = "dc9f4d0a-11de-41fe-ba38-53bcec54e991";
+const vmessPorts = new Map<string, number>();
 let listenPort: number;
 let server: ReturnType<typeof spawn>;
 let probe: Awaited<ReturnType<typeof createCoreReadiness>>;
@@ -77,8 +79,15 @@ beforeAll(async () => {
   originPort = (target.address() as import("node:net").AddressInfo).port;
   serverPort = await availablePort();
   listenPort = await availablePort();
+  for (const net of ["tcp", "ws", "grpc"]) vmessPorts.set(net, await availablePort());
   const config = {
     inbounds: [
+      ...Array.from(vmessPorts, ([network, port]) => ({
+        type: "vmess", tag: "vmess-" + network, listen: "127.0.0.1",
+        listen_port: port, users: [{ uuid: vmessId }],
+        transport: network === "tcp" ? undefined : network === "ws"
+          ? { type: "ws", path: "/test" } : { type: "grpc", service_name: "test" },
+      })),
       {
         type: "snell",
         listen: "127.0.0.1",
@@ -113,7 +122,6 @@ beforeAll(async () => {
     join(dir, "runtime"),
     () => {},
     supervisor,
-    () => `http://127.0.0.1:${originPort}/`,
   );
 });
 afterAll(async () => {
@@ -232,20 +240,19 @@ describe("本机 sing-box 1.14.4 真实进程", () => {
   });
 });
 
-it.skipIf(!process.env.MIHOMO_BINARY)("真实 mihomo 连接现有 sing-box 节点、双跳和本机测速，失败保留当前代理", async () => {
+it.skipIf(!process.env.MIHOMO_BINARY)("真实 mihomo 连接现有 sing-box 节点、双跳和本机测速，手选不等待远端认证", async () => {
   const mihomo = resolve(process.env.MIHOMO_BINARY!);
   const resolveCore = async (engine: LocalCore) => engine === "mihomo" ? mihomo : core;
   const origin = `http://127.0.0.1:${originPort}/`;
   let engine: LocalCore = "sing-box";
-  const runtime = new LocalRuntime(resolveCore, join(dir, "mihomo-runtime"), undefined, supervisor, () => origin, () => engine);
+  const runtime = new LocalRuntime(resolveCore, join(dir, "mihomo-runtime"), undefined, supervisor, () => engine);
   const chain: Chain = { id: "mihomo-chain", name: "Two hops", nodeIds: ["one", "two"] };
   try {
     await runtime.start(active, [node()], undefined, listenPort);
     engine = "mihomo";
-    await expect(runtime.start(active, [{ ...node(), password: "wrong-password" }], undefined, listenPort))
-      .rejects.toThrow("验证失败");
-    expect(runtime.snapshot().core).toBe("sing-box");
-    expect(await proxyRequest(listenPort, "http")).toBe("actual-local-proxy");
+    await runtime.start(active, [{ ...node(), password: "wrong-password" }], undefined, listenPort);
+    expect(runtime.snapshot()).toMatchObject({state:"running",core:"mihomo"});
+    await expect(proxyRequest(listenPort,"http")).rejects.toThrow();
 
     await runtime.start(active, [node()], undefined, listenPort);
     expect(runtime.snapshot()).toMatchObject({ core: "mihomo", version: "1.19.35" });
@@ -392,7 +399,7 @@ it.skipIf(!process.env.MIHOMO_BINARY)("通过指定前置拉取 HTTPS 清单并�
   const csv = [
     "*vpn_servers", "#HostName,IP,CountryShort,Score,Speed,NumVpnSessions,OpenVPN_ConfigData_Base64",
     row("JP", 1, "tcp-client", 300000000, 2), row("KR", 2, "tcp", 180000000, 1),
-    row("JP", 3, "udp", 999000000, 0), "*", "",
+    row("DE", 4, "tcp", 120000000, 1), ...Array.from({length:12},(_,i)=>row("FR",i+10,"tcp",1000000,1).replace("vpn-FR","public-vpn-FR")), row("JP", 3, "udp", 999000000, 0), "*", "",
   ].join("\n");
   let requests = 0;
   const index = createTLSServer({ key: await readFile(key), cert: await readFile(certificate) }, (_req, res) => {
@@ -415,6 +422,9 @@ it.skipIf(!process.env.MIHOMO_BINARY)("通过指定前置拉取 HTTPS 清单并�
     await expect(generateVpnGate({ ...node(), port: await availablePort() }, corePath, helpers, url))
       .rejects.toThrow("获取 VPN Gate 清单失败");
     expect(requests).toBe(1);
+    const all=await generateVpnGate(node(),corePath,helpers,url,true);
+    expect(all.filter(c=>c.country==="FR")).toHaveLength(12);
+    expect(all.filter(c=>c.country!=="FR").map(c=>c.country)).toEqual(["DE","JP","KR"]);
   } finally {
     if (oldBundle === undefined) delete process.env.CURL_CA_BUNDLE;
     else process.env.CURL_CA_BUNDLE = oldBundle;
@@ -424,11 +434,162 @@ it.skipIf(!process.env.MIHOMO_BINARY)("通过指定前置拉取 HTTPS 清单并�
   }
 });
 
+describe.each(["sing-box","mihomo"] as const)("本机分流 · %s",engine=>{
+  it.skipIf(engine==="mihomo"&&!process.env.MIHOMO_BINARY)("同一监听端口，域名拒绝，其他请求经已选代理",async()=>{
+    const plan=defaultPolicy();
+    plan.groups[0].selected="node:one";
+    plan.rules=[{id:"rule1",type:"domain",value:"localhost",target:"REJECT"}];
+    const client=new LocalRuntime(async()=>engine==="mihomo"?process.env.MIHOMO_BINARY!:core,join(dir,"client-"+engine),undefined,supervisor,()=>engine);
+    const port=await availablePort();
+    try {
+      await client.start({kind:"policy",id:"main"},[node()],undefined,port,{
+        build:p=>compilePolicy(plan,{nodes:[node()],chains:[],tags:[]},engine,p,"https://example.com").config
+      });
+      expect(await proxyRequest(port,"socks5h")).toBe("actual-local-proxy");
+      await expect(exec("/usr/bin/curl",["--disable","--silent","--fail","--noproxy","","--proxy",
+        "socks5h://127.0.0.1:"+port,"--max-time","4","http://localhost:"+originPort+"/"])).rejects.toThrow();
+    } finally { await client.stop(); }
+  });
+});
+
+it.skipIf(!process.env.MIHOMO_BINARY)("整链快速探测只请求一次，下载超时仍保留延迟", async () => {
+  let checks = 0;
+  const server = createServer((req, res) => {
+    if (req.url === "/delay") {
+      checks++;
+      setTimeout(()=>res.writeHead(204).end(),25);
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("no port");
+    const base = "http://127.0.0.1:" + addr.port;
+    const bench = new Benchmark(resolve(process.env.MIHOMO_BINARY!), {} as SSH);
+    const result = await bench.measure([node()], undefined, null, {
+      ...settingsDefaults, localCore:"mihomo", latencyUrl:base+"/delay", downloadUrl:base+"/hang",
+    }, true, undefined, {
+      signal: new AbortController().signal, proxyName:"gungun-outbound", downloadTimeoutMs:500, download:(_,run)=>run(),
+    });
+    expect(checks).toBe(1);
+    expect(result.latencyMs).toBeGreaterThan(0);
+    expect(result.error).toMatch(/curl: \(28\)|timed out/i);
+    expect(result.speedMBps).toBeNull();
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+it.skipIf(!process.env.MIHOMO_BINARY)("策略启动和切换各构建一次正式配置，无须临时核心或远端连通", async () => {
+  const ports:number[]=[];
+  let loads=0;
+  const runtime=new LocalRuntime(async()=>{loads++;return process.env.MIHOMO_BINARY!},join(dir,"fast-start"),undefined,supervisor,()=>"mihomo");
+  const route={build:(listen:number)=>{
+    ports.push(listen);
+    return {"mixed-port":listen,"bind-address":"127.0.0.1",mode:"rule",rules:["MATCH,REJECT"]};
+  }};
+  try{
+    for(const n of [1,2]){
+      await runtime.start({kind:"policy",id:"main"},[],undefined,listenPort,route);
+      expect(runtime.snapshot().state).toBe("running");
+      expect(loads).toBe(n);
+      expect(ports).toEqual(Array(n).fill(listenPort));
+    }
+  }finally{await runtime.stop()}
+});
+
+it.skipIf(!process.env.MIHOMO_BINARY)("通过独立 Unix socket 读取 Mihomo 策略的实际出口，停止后清空",async()=>{
+  const runtime=new LocalRuntime(async()=>process.env.MIHOMO_BINARY!,join(dir,"gate-now"),undefined,supervisor,()=>"mihomo");
+  const port=await availablePort();
+  const route={build:(listen:number)=>({
+    "mixed-port":listen,mode:"rule","bind-address":"127.0.0.1",
+    proxies:[{name:"policy-jp-gate-0",type:"openvpn",server:"127.0.0.1",port,proto:"tcp",username:"vpn",password:"vpn",ca:rootCertificates[0],cipher:"AES-128-CBC","data-ciphers":["AES-128-CBC"],auth:"SHA1","dialer-proxy":"DIRECT"}],
+    "proxy-groups":["url-test","fallback"].map((type,i)=>({name:"policy-"+i,type,proxies:["policy-jp-gate-0"],url:"http://127.0.0.1:"+originPort+"/",interval:300,lazy:true})),
+    rules:["MATCH,policy-0"]
+  })};
+  try{
+    await runtime.start({kind:"policy",id:"main"},[],undefined,listenPort,route);
+    await expect.poll(()=>runtime.gateSelections()).toEqual({
+      "0":{address:"127.0.0.1:"+port,routing:"url-test"},
+      "1":{address:"127.0.0.1:"+port,routing:"fallback"},
+    });
+  }finally{await runtime.stop()}
+  expect(await runtime.gateSelections()).toEqual({});
+});
+
+for (const engine of ["sing-box", "mihomo"] as const) {
+  it.skipIf(engine === "mihomo" && !process.env.MIHOMO_BINARY)(
+    engine + " 实际转发 VMess TCP、WS、gRPC 请求", async () => {
+      const client = new LocalRuntime(
+        async () => engine === "mihomo" ? process.env.MIHOMO_BINARY! : core,
+        join(dir, "vmess-" + engine), undefined, supervisor, () => engine,
+      );
+      try {
+        for (const [network, port] of vmessPorts) {
+          const vm = nodeSchema.parse({
+            ...node(network), protocol: "vmess", password: "", uuid: vmessId,
+            port, tls: false, path: "/test",
+            vmess: { network, serviceName: "test", cipher: "auto", alterId: 0 },
+          });
+          await client.start({ kind: "node", id: vm.id }, [vm], undefined, listenPort);
+          expect(await proxyRequest(listenPort, "http"), network).toBe("actual-local-proxy");
+        }
+      } finally {
+        await client.stop();
+      }
+    },
+  );
+}
+
+it.skipIf(!process.env.MIHOMO_BINARY)("Mihomo 实时出口区分视频和默认节点，无需 VPN Gate", async () => {
+  const local = new LocalRuntime(async () => process.env.MIHOMO_BINARY!, join(dir, "live-exits"), undefined, supervisor, () => "mihomo");
+  const upstream = createServer();
+  upstream.on("connect", (_, socket) => {
+    socket.on("error", () => socket.destroy());
+    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    socket.resume();
+  });
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  const port = (upstream.address() as import("node:net").AddressInfo).port;
+  const route = {
+    exitLabels: { "path-0": "美国 · us", "path-1": "香港 · hk" },
+    build: (listen: number) => ({
+      "mixed-port": listen, mode: "rule", "bind-address": "127.0.0.1",
+      proxies: ["path-0", "path-1"].map(name => ({ name, type: "http", server: "127.0.0.1", port })),
+      "proxy-groups": [{ name: "policy-region-HK", type: "select", proxies: ["path-1"] }],
+      rules: ["DOMAIN-SUFFIX,googlevideo.com,policy-region-HK", "MATCH,path-0"],
+    }),
+  };
+  const { connect } = await import("node:net");
+  const clients: import("node:net").Socket[] = [];
+  try {
+    await local.start({ kind: "policy", id: "main" }, [], undefined, listenPort, route);
+    for (const host of ["test.googlevideo.com", "www.youtube.com"]) {
+      const client = connect(listenPort, "127.0.0.1");
+      clients.push(client);
+      client.write(`CONNECT ${host}:443 HTTP/1.1\r\nHost: ${host}:443\r\n\r\n`);
+      await once(client, "data");
+      client.write("local fixture");
+    }
+    await expect.poll(() => local.serviceConnections()).toEqual({
+      state: "running", video: ["香港 · hk"], youtube: ["美国 · us"], ai: [],
+    });
+  } finally {
+    clients.forEach(client => client.destroy());
+    await local.stop();
+    upstream.close();
+  }
+  expect((await local.serviceConnections()).state).toBe("stopped");
+});
+
 it.skipIf(!process.env.MIHOMO_BINARY || process.platform !== "darwin" || process.arch !== "arm64")(
   "TUN 助手失败后恢复真实 Mihomo 本机监听和流量",
   async () => {
     const client = new LocalRuntime(async () => process.env.MIHOMO_BINARY!,
-      join(dir, "tun-rollback"), undefined, supervisor, undefined, () => "mihomo");
+      join(dir, "tun-rollback"), undefined, supervisor, () => "mihomo");
     const helper = join(dir, "unavailable-helper");
     await writeFile(helper, "#!/bin/sh\necho 'TUN: 测试助手不可用' >&2\nexit 1\n", { mode: 0o700 });
     try {

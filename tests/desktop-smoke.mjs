@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
-import { parse as parseYaml } from "yaml";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { desktopSSHFixture } from "./desktop-ssh-fixture.mjs";
 const dir = await mkdtemp(join(tmpdir(), "gungun-smoke-"));
 const scanAddressV4 = "104.16.0.1";
@@ -31,6 +31,10 @@ db.prepare("INSERT INTO local_state VALUES(?, ?)").run("cloudflareIPStatus", JSO
       speedMBps: address === scanAddressV6 ? 8 : 5, colo: address === scanAddressV6 ? "SEA" : "LAX",
     })),
   },
+}));
+db.prepare("INSERT INTO local_state VALUES(?, ?)").run("gateCatalog", JSON.stringify({
+  updatedAt: new Date().toISOString(),
+  candidates: [{ country:"JP", stats:{host:"vpn12345"}, proxy:{ name:"JP-01-vpn12345-1234",server:"127.0.0.1",port:9876 } }],
 }));
 db.close();
 const ssh = await desktopSSHFixture(dir);
@@ -177,13 +181,13 @@ try {
   await searchNodes.fill("127.0.0.1:12345");
   await expect(smokeB).toHaveCount(0);
   await page.getByRole("checkbox", { name: "全选搜索结果" }).check();
-  await page.getByRole("button", { name: "Mihomo", exact: true }).click();
+  await page.getByRole("button", { name: "导出", exact: true }).click();
   const filteredExport = page.getByRole("dialog");
   await expect(filteredExport).toContainText("Smoke A");
   await expect(filteredExport).not.toContainText("Smoke B");
   await page.keyboard.press("Escape");
   await searchNodes.fill("no-results");
-  await expect(page.getByRole("button", { name: "一键测试真连接延迟" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "测延迟", exact:true })).toBeDisabled();
   await page.getByRole("button", { name: "清除搜索" }).click();
   await smokeB.getByRole("checkbox").check();
   await smokeA.getByRole("checkbox").check();
@@ -206,7 +210,7 @@ try {
   await expect(page.getByRole("button", { name: "取消测试" })).toHaveCount(0);
   const releaseBatchTest = ssh.holdNextBenchmark();
   try {
-    await page.getByRole("button", { name: "一键多线程测试延迟和速度" }).click();
+    await page.getByRole("button", { name: "测速", exact:true }).click();
     await expect(page.getByRole("status").filter({ hasText: "已完成 1 / 2" })).toBeVisible();
     await expect(page.getByRole("table").getByText("测试中…", { exact: true })).toHaveCount(2);
     await expect(page.getByRole("table").getByText("3.25 MB/s", { exact: true })).toHaveCount(1);
@@ -229,7 +233,122 @@ try {
   const proxyDiagnostics = page.locator("details").filter({ has: page.getByText("代理诊断", { exact: true }) });
   await expect(proxyDiagnostics).toHaveCount(1);
   await expect(proxyDiagnostics).toHaveJSProperty("open", false);
+  await page.getByRole("button",{name:"代理组",exact:true}).click();
+  const selectedMember = page.locator(".policy-member").filter({hasText:"Smoke A"});
+  await selectedMember.click();
+  const probeB = page.getByRole("button", { name: "测试延迟 · Smoke B", exact: true });
+  await expect(probeB).toBeEnabled();
+  if (process.platform === "darwin" && !process.env.PACKAGED_APP) {
+    await probeB.evaluate(button => {
+      const observer = new MutationObserver(() => {
+        if (button.getAttribute("aria-busy") === "true" && button.disabled) {
+          button.dataset.observedBusy = "true";
+          observer.disconnect();
+        }
+      });
+      observer.observe(button, { attributes: true });
+    });
+    await probeB.click();
+    await expect(probeB).toHaveAttribute("data-observed-busy", "true");
+    await expect(selectedMember).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button",{name:"测试延迟 · Smoke A",exact:true})).toBeEnabled();
+    await expect(probeB).toBeEnabled({timeout:30000});
+    await expect(probeB).toHaveText(/失败|ms/);
+    await expect(selectedMember).toHaveAttribute("aria-pressed","true");
+  }
+  await page.getByRole("button",{name:"新建代理组"}).click();
+  await page.getByLabel("代理组名称").fill("分流测试");
+  await page.getByPlaceholder("例如 香港,HK").fill("Smoke B");
+  await page.getByRole("button",{name:"创建",exact:true}).click();
+  await page.getByRole("button",{name:/分流规则 ·/}).click();
+  await page.getByRole("button",{name:"添加规则"}).click();
+  await page.getByLabel("域名",{exact:true}).fill("example.com");
+  await choose("使用出口","分流测试");
+  await page.getByRole("button",{name:"保存规则"}).click();
+  await page.getByLabel("模拟域名").fill("www.example.com");
+  await expect(page.getByText("命中 · 分流测试")).toBeVisible();
+  await expect(page.getByRole("button",{name:"启用方案"})).toHaveCount(0);
+  await expect(page.getByText("规则 · 默认 Smoke A",{exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"代理选择"}).click();
+  await expect(page.getByRole("button",{name:"应用更改"})).toHaveCount(0);
+  await page.getByRole("button",{name:"编辑 · 分流测试"}).click();
+  await page.getByLabel("代理组名称").fill("改名测试");
+  await expect(page.getByRole("dialog").getByText("修改自动保存",{exact:true})).toBeVisible();
+  await page.getByLabel("代理组名称").fill("分流测试");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button",{name:"编辑 · 分流测试"})).toBeVisible();
+  const snap=await page.evaluate(()=>window.gungun.invoke("snapshot"));
+  const {id:frontId,name:_name,tagId:_tag,source:_source,...identity}=snap.value.nodes.find(n=>n.name==="Smoke A");
+  const fixtureDb=new DatabaseSync(join(dir,"gungun.db"));
+  fixtureDb.prepare("INSERT OR REPLACE INTO local_state VALUES(?,?)").run("gateFronts",JSON.stringify([frontId]));
+  fixtureDb.prepare("INSERT OR REPLACE INTO local_state VALUES(?,?)").run("gatePool:"+frontId,JSON.stringify({
+    revision:createHash("sha256").update(stringifyYaml(identity)).digest("hex"),
+    results:{"JP:residential":{testedAt:new Date().toISOString(),scores:[{address:"127.0.0.1:9876",latencyMs:120,speedMBps:null}]}}
+  }));
+  fixtureDb.close();
+  const engineChange=await page.evaluate(async()=>{
+    const {value}=await window.gungun.invoke("snapshot");
+    return window.gungun.invoke("saveSettings",{...value.settings,localCore:"mihomo"});
+  });
+  expect(engineChange.ok).toBe(true);
+  await page.getByRole("button",{name:"VPN Gate 链式组"}).click();
+  await choose("前置节点",/^Smoke A/);
+  await choose("节点类型",/疑似住宅节点/);
+  await choose("出口国家",/日本/);
+  await page.getByRole("button",{name:"创建",exact:true}).click();
+  await expect(page.getByRole("region",{name:"VPN Gate · JP"})).toBeVisible();
+  const gateRegion=page.getByRole("region",{name:"VPN Gate · JP"});
+  await expect(gateRegion.getByRole("button",{name:"设为默认出口"})).toHaveCount(0);
+  const endpoint=gateRegion.getByRole("button",{name:"127.0.0.1:9876",exact:true});
+  await endpoint.click();
+  await expect(endpoint).toHaveAttribute("aria-pressed","true");
+  await expect(gateRegion.getByText("手动固定")).toBeVisible();
+  const autoChoice=gateRegion.getByRole("button",{name:"自动选择",exact:true});
+  const failoverChoice=gateRegion.getByRole("button",{name:"故障转移",exact:true});
+  await expect(autoChoice).toContainText("候选 · VPN Gate JP 01");
+  await expect(failoverChoice).toContainText("候选 · VPN Gate JP 01");
+  const autoProbe=gateRegion.getByRole("button",{name:"测试延迟 · VPN Gate · JP · 自动选择",exact:true});
+  await expect(autoProbe).toHaveText("120 ms");
+  await autoProbe.click();
+  await expect(autoProbe).toHaveText(/失败|超时/,{timeout:20000});
+  await expect(endpoint).toHaveAttribute("aria-pressed","true");
+  await expect(gateRegion.getByRole("button",{name:"测试延迟 · VPN Gate · JP · 故障转移"})).toHaveText("120 ms");
+  await failoverChoice.click();
+  await expect(failoverChoice).toHaveAttribute("aria-pressed","true");
+  await expect(page.locator("footer.proxy-bar")).toContainText("VPN Gate · JP → 故障转移");
+  await autoChoice.click();
+  await expect(autoChoice).toHaveAttribute("aria-pressed","true");
+  await expect(failoverChoice).toHaveAttribute("aria-pressed","false");
+  await expect(page.locator("footer.proxy-bar")).toContainText("VPN Gate · JP → 自动选择");
+  await expect(page.locator("footer.proxy-bar")).toContainText("本机代理未启动");
+  await expect(endpoint).toHaveAttribute("aria-pressed","false");
+  await endpoint.click();
+  await expect(endpoint).toHaveAttribute("aria-pressed","true");
+  await expect(page.locator("footer.proxy-bar")).toContainText("VPN Gate · JP → 127.0.0.1:9876");
+  const afterSave = await page.evaluate(()=>window.gungun.invoke("snapshot"));
+  expect(afterSave.value.policy.groups.find(g=>g.name==="VPN Gate · JP").gate).toMatchObject({country:"JP",metric:"latency",pinned:"127.0.0.1:9876"});
+  expect(afterSave.value.policyDraft).toBeUndefined();
+  expect(afterSave.value.activeProxy.kind).toBe("policy");
+  const failedSave = await page.evaluate(async () => {
+    const {value:{policy}}=await window.gungun.invoke("snapshot");
+    policy.groups[0].selected="node:missing";
+    const failure=await window.gungun.invoke("savePolicy",policy);
+    const {value}=await window.gungun.invoke("snapshot");
+    return [failure.ok,value.policyDraft?.groups[0].selected,value.policy.groups[0].selected];
+  });
+  expect(failedSave).toEqual([false,undefined,afterSave.value.policy.groups[0].selected]);
+  await page.getByRole("button",{name:"全局",exact:true}).click();
+  await endpoint.click();
+  await expect(page.locator("footer.proxy-bar")).toContainText("全局 · VPN Gate · JP");
+  await selectedMember.click();
+  await expect(page.locator("footer.proxy-bar")).toContainText("全局 · Smoke A");
+  await page.getByRole("button",{name:"直连",exact:true}).click();
+  await expect(page.locator("footer.proxy-bar")).toContainText("直连模式");
+  await selectedMember.click();
+  await expect(page.getByText("规则 · 默认 Smoke A",{exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"设置",exact:true}).click();
   const proxyBar = page.locator('footer[aria-label="本机代理控制栏"]');
+  await expect(proxyBar.getByRole("button", { name: /^(启动|停止)本机代理$/ })).toHaveCount(0);
   const systemProxySwitch = proxyBar.getByRole("switch", { name: "系统代理" });
   await expect(systemProxySwitch).toHaveAttribute("aria-checked", "false");
   await expect(proxyBar.getByRole("button", { name: "核心运行日志" })).toHaveCount(0);
@@ -239,15 +358,19 @@ try {
     await page.getByRole("row", { name: /Smoke HK → US/ }).click({ button: "right" });
     await page.getByRole("button", { name: "设为活动链路" }).click();
     await expect(proxyBar.getByText("Smoke HK → US", { exact: true })).toBeVisible();
-    await page.getByRole("status").filter({ hasText: "活动节点已更新" }).getByRole("button", { name: "关闭提示" }).click();
-    await systemProxySwitch.click();
-    await expect(proxyBar.getByRole("status")).toContainText("开启系统代理需要已签名的 Gungun.app");
+
+    // Never toggle the real host network during a desktop smoke run.
+    await expect(systemProxySwitch).toBeEnabled();
     await expect(systemProxySwitch).toHaveAttribute("aria-checked", "false");
     await expect(page.getByText("不能注册特权辅助程序", { exact: false })).toHaveCount(0);
     await page.getByRole("button", { name: "设置", exact: true }).click();
   }
   await proxyDiagnostics.getByText("代理诊断", { exact: true }).click();
   if (!process.env.PACKAGED_APP) {
+    if (process.platform === "darwin") {
+      await expect(page.getByText("开发模式支持系统代理", { exact: false })).toBeVisible();
+      await expect(proxyDiagnostics.getByText("安装 / 授权系统代理辅助程序")).toHaveCount(0);
+    }
     await expect(proxyDiagnostics.getByRole("button", { name: "启动本机 HTTP / SOCKS 代理", exact: true })).toBeEnabled();
   }
   await proxyDiagnostics.getByRole("button", { name: "核心运行日志", exact: true }).click();
@@ -482,19 +605,20 @@ try {
   ]);
   await page.getByRole("button", { name: "节点与订阅", exact: true }).click();
   await page.getByRole("tab", { name: /所有节点/ }).click();
-  await page.getByRole("button", { name: "Mihomo", exact: true }).click();
+  await page.getByRole("button", { name: "导出", exact: true }).click();
   const regularExport = page.getByRole("dialog", { name: "订阅导出预览" });
   await expect(regularExport.getByText("4 个节点")).toBeVisible();
   await expect(regularExport.getByRole("row").filter({ hasText: "Smoke A" })).toContainText("原地址");
   await expect(regularExport.getByRole("row").filter({ hasText: "Smoke B" })).toContainText("原地址");
   await regularExport.getByRole("button", { name: "取消", exact: true }).click();
-  const addFromPool = page.getByRole("button", { name: "从优选池添加", exact: true });
+  const addFromPool = page.getByRole("button", { name: "优选池预览", exact: true });
   await expect(addFromPool).toHaveCount(0);
-  await page.getByRole("tab", { name: /优选 IP/ }).click();
-  await expect(addFromPool).toHaveCount(2);
+  await expect(page.getByRole("tab", { name: /优选 IP/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "优选 IP", exact: true }).click();
+  await expect(addFromPool).toHaveCount(1);
   await addFromPool.last().click();
   await expect(page.getByRole("spinbutton", { name: "每节点最多下发" })).toHaveValue("1");
-  const exportDialog = page.getByRole("dialog", { name: "从优选池添加" });
+  const exportDialog = page.getByRole("dialog", { name: "优选池预览" });
   await expect(exportDialog.getByRole("combobox", { name: "下发来源" })).toHaveCount(0);
   const expectedNames = ["Second Edge · 洛杉矶 · 5.00 MB/s", "Smoke Edge · 西雅图 · 8.00 MB/s"];
   await expect(exportDialog.getByRole("row").filter({ hasText: expectedNames[1] })).toContainText(scanAddressV6);
@@ -553,21 +677,16 @@ try {
   expect(snapshotAfterFill.value?.nodes.find((node) => node.id === "smoke-edge").address).toBe("edge.example.com");
 
   const importFromPool = async () => {
-    await page.getByRole("tab", { name: /优选 IP/ }).click();
+    await page.getByRole("button", { name: "优选 IP", exact: true }).click();
     await addFromPool.first().click();
     await expect(exportDialog.getByText("1 个节点")).toBeVisible();
-    await exportDialog.getByRole("button", { name: "导入到优选 IP 分组", exact: true }).click();
+    await exportDialog.getByRole("button", { name: "绑定到原节点", exact: true }).click();
     await expect(exportDialog).toBeHidden();
-    await expect(page.getByRole("tab", { name: /优选 IP/ })).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByText(expectedNames[1], { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "一键自动优选" })).toBeVisible();
     const snapshotAfterImport = await page.evaluate(() => window.gungun.invoke("snapshot"));
-    const imported = snapshotAfterImport.value.nodes.filter((node) => node.tagId === "preferred-ips");
-    expect(imported).toHaveLength(1);
-    expect(imported[0]).toMatchObject({
-      name: expectedNames[1], address: scanAddressV6,
-      preferredIPSourceId: "smoke-edge", sni: "edge.example.com", host: "edge.example.com", path: "/ws",
-    });
-    return imported[0].id;
+    expect(snapshotAfterImport.value.nodes.filter(node=>node.preferredIPSourceId)).toHaveLength(0);
+    expect(snapshotAfterImport.value.entries).toMatchObject([{nodeId:"smoke-edge",address:scanAddressV6,mode:"fixed"}]);
+    return snapshotAfterImport.value.entries.length;
   };
   await page.getByRole("button", { name: "节点与订阅", exact: true }).click();
   const importedId = await importFromPool();
@@ -576,14 +695,15 @@ try {
   await page.getByRole("row").filter({ hasText: scanAddressV6 }).getByRole("button", { name: "应用", exact: true }).click();
   await choose("目标节点", /Smoke Edge/);
   await page.getByRole("button", { name: "确认应用", exact: true }).click();
-  await expect(page.getByText("当前节点地址已更新", { exact: true })).toBeVisible();
+  await expect(page.getByText("已固定当前节点入口，原始地址未修改", { exact: true })).toBeVisible();
   const preferred = await page.evaluate(() => window.gungun.invoke("snapshot"));
+  expect(preferred.value.entries).toMatchObject([{nodeId:"smoke-edge",address:scanAddressV6,mode:"fixed"}]);
   expect(preferred.value?.nodes.find((node) => node.id === "smoke-edge")).toMatchObject({
-    address: scanAddressV6, sni: "edge.example.com", host: "edge.example.com", path: "/ws",
+    address: "edge.example.com", path: "/ws",
   });
   await page.getByRole("button", { name: "节点与订阅", exact: true }).click();
   await page.getByRole("tab", { name: /所有节点/ }).click();
-  await page.getByText("Smoke Edge", { exact: true }).click({ button: "right" });
+  await page.getByRole("tabpanel", { name: "所有节点" }).getByText("Smoke Edge", { exact: true }).click({ button: "right" });
   await expect(page.locator(".context-menu")).toBeVisible();
   await expect(page.locator(".context-menu").getByText("优选 IP", { exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
@@ -600,7 +720,8 @@ try {
     }
   }, { firstGroup: template.value.tagId, edge: secondTemplate.value });
   await page.getByRole("tab", { name: /Export Extra/ }).click();
-  await page.getByRole("button", { name: "复制 Base64", exact: true }).click();
+  await page.getByRole("button", { name: "导出", exact: true }).click();
+  await choose("导出格式", "V2Ray Base64");
   const multiExport = page.getByRole("dialog", { name: "订阅导出预览" });
   await expect(multiExport.getByText("1 个节点", { exact: true })).toBeVisible();
   await choose("导出范围", "选择多个分组");
@@ -625,7 +746,7 @@ try {
   await app.evaluate(({ dialog }, path) => {
     dialog.showSaveDialog = async () => ({ canceled: false, filePath: path });
   }, groupsFile);
-  await page.getByRole("button", { name: "Mihomo", exact: true }).click();
+  await page.getByRole("button", { name: "导出", exact: true }).click();
   await choose("导出范围", "选择多个分组");
   await multiExport.getByRole("checkbox", { name: "Export Aggregate", exact: true }).check();
   await choose("下发来源", "使用原节点地址");
@@ -688,6 +809,14 @@ try {
     .poll(() => app.evaluate(({ nativeTheme }) => nativeTheme.themeSource))
     .toBe("light");
   await expect(reopened.locator("html")).toHaveAttribute("data-theme", "light");
+  await reopened.getByRole("button",{name:"代理组",exact:true}).click();
+  const savedGate = reopened.getByRole("region",{name:"VPN Gate · JP"});
+  await expect(savedGate).toBeVisible();
+  await expect(savedGate).toContainText("Smoke A");
+  await expect(savedGate).toContainText("手动固定");
+  await expect(savedGate).toContainText("127.0.0.1:9876");
+  await expect(reopened.getByRole("button",{name:/分流规则 · 1/})).toBeVisible();
+  console.log("VPN Gate group, front and rules survived restart without a second apply.");
   await reopened.getByRole("button", { name: "优选 IP", exact: true }).click();
   await expect(reopened.getByRole("combobox", { name: "地址族", exact: true })).toContainText("IPv4 + IPv6");
   await expect(reopened.getByRole("spinbutton", { name: "保留条数" })).toHaveValue("7");

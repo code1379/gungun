@@ -24,6 +24,17 @@ execFileSync(
   ],
   { stdio: "inherit" },
 );
+execFileSync(
+  "/usr/bin/xcrun",
+  [
+    "swiftc",
+    "-typecheck",
+    "-D",
+    "DEVELOPMENT_PROXY",
+    resolve("native/macos/ProxyHelper.swift"),
+  ],
+  { stdio: "inherit" },
+);
 execFileSync("/usr/bin/xcrun", nativeBuild.registrationArgs(resolve(".")), {
   stdio: "inherit",
 });

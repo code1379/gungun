@@ -3,6 +3,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ClientChannel } from "ssh2";
 import type { VPS } from "@gungun/domain";
+import { MacProxyAdapter } from "./system-proxy";
 import { Store } from "./store";
 import { API } from "./api";
 import { loadRenderer } from "./renderer-load";
@@ -78,7 +79,19 @@ function trusted(event: IpcMainInvokeEvent) {
     throw new Error("无效 IPC 来源");
 }
 app.setName("Gungun");
-if (!app.requestSingleInstanceLock()) {
+// Only the signed app can register its bundled service. This mode never opens
+// the database, starts a core or takes over the running development instance.
+if (app.isPackaged && process.platform === "darwin" && process.argv[1] === "--register-gungun-proxy") {
+  void app.whenReady().then(async () => {
+    try {
+      const binary = join(dirname(app.getPath("exe")), "gungun-proxy-helper");
+      const result = await new MacProxyAdapter(binary).authorize(true);
+      process.stdout.write(JSON.stringify(result) + "\n", () => app.exit(0));
+    } catch (error) {
+      process.stderr.write(String(error) + "\n", () => app.exit(1));
+    }
+  });
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => {
@@ -97,9 +110,11 @@ if (!app.requestSingleInstanceLock()) {
     const resources = app.isPackaged
       ? join(process.resourcesPath, "bin")
       : join(app.getAppPath(), "../../resources/bin");
-    api = new API(store, notify, resources, data, openWindow, app.isPackaged && process.platform === "darwin" ? join(dirname(app.getPath("exe")), "gungun-proxy-helper") : undefined);
+    api = new API(store, notify, resources, data, openWindow, app.isPackaged && process.platform === "darwin" ? join(dirname(app.getPath("exe")), "gungun-proxy-helper") : undefined,
+      !app.isPackaged && process.platform === "darwin" ? join(app.getAppPath(), "../../native/macos/ProxyHelper.swift") : undefined);
     void api.proxy.initialize();
     api.startCloudflareIPScheduler();
+    api.startGateScheduler();
     ipcMain.handle("invoke", async (event, op: unknown, input: unknown) => {
       trusted(event);
       const operation = z.string().max(64).parse(op);

@@ -6,16 +6,17 @@ import { isIP } from "node:net";
 import { stringify } from "yaml";
 import { clipboard, dialog, shell } from "electron";
 import {
-  chainSchema,
+  chainSchema, compilePolicy, defaultPolicy, withRegions, syncDefaultSelection, policySchema, validatePolicy, type Policy, type Entry,
   canonicalNode,
   exportBase64,
   exportMihomo,
   hostSchema,
   localCoreSchema,
   nodeSchema,
+  gateRankKey, gateFilterSchema,
   orderVpnGateExport,
   parseSubscription,
-  preferredIPTag,
+  parseExternalSubscription,
   resolveTag,
   serviceSchema,
   settingsDefaults,
@@ -49,15 +50,21 @@ import { Benchmark } from "./benchmark";
 import { CloudflareResources } from "./cloudflare-resources";
 import { VpsRetirement } from "./vps-retirement";
 import { LocalRuntime, type ActiveProxy } from "./local-runtime";
+import { developmentService, type DevelopmentService } from "./dev-service";
 import { ProxyController, MacProxyAdapter } from "./system-proxy";
 import { readMacProxyServiceStatus } from "./macos-registration";
 import { ensureLocalCore } from "./core-download";
 import { coreReleases } from "./local-core";
+import {GatePools} from "./gate-pools";
 import { generateVpnGate } from "./vpn-gate-generator";
 import { testVpnGateExport } from "./vpn-gate-export";
 import { CloudflareIPOptimizer, comparePreferredIPs, MAX_IP_SOURCE_BYTES, verifiedCandidatesForNode } from "./cloudflare-ip-optimizer";
 import { preferredIPProbeProfile, withPreferredAddress } from "./preferred-ip-probe";
 import { preferredIPName } from "./preferred-ip-name";
+function preferredIPProbeProfileForId(nodes:ProxyNode[],id:string){
+  const node=nodes.find(item=>item.id===id);
+  return node && preferredIPProbeProfile(node)?.key;
+}
 const id = z.string().min(1).max(200);
 const exportSelection = z.object({
   tagId: id,
@@ -93,6 +100,8 @@ export class API {
   private localCore: (core: LocalCore, download?: boolean) => Promise<string>;
   private readonly coreHelpers: string;
   private generatingVpnGate = false;
+  private readonly gates: GatePools;
+  private refreshingGates=false;
   constructor(
     readonly store: Store,
     private notify: () => void,
@@ -100,16 +109,18 @@ export class API {
     dataDir: string,
     private openWindow: (type: string, id: string) => void,
     private readonly helperBinary?: string,
+    private readonly devProxySource?: string,
   ) {
     this.cloudflare = new CloudflareResources(store);
     this.cloudflareIPOptimizer = new CloudflareIPOptimizer(dataDir, store);
     this.localCore = (core, download) => ensureLocalCore(resources, dataDir, download, core);
     this.coreHelpers = join(dirname(resources), "helpers");
+    if (devProxySource) this.devService = developmentService(devProxySource, join(dataDir, "development-proxy"));
     this.proxy = new ProxyController(new LocalRuntime(
       this.localCore, join(dataDir, "local-runtime"), notify,
-      join(this.coreHelpers, "core-supervisor.cjs"), () => store.settings().latencyUrl,
+      join(this.coreHelpers, "core-supervisor.cjs"),
       () => store.settings().localCore,
-    ), new MacProxyAdapter(helperBinary), notify);
+    ), this.devService ?? new MacProxyAdapter(helperBinary), notify);
     this.testGate = new ConcurrencyGate(() => store.settings().concurrency);
     this.ssh = new SSH(store);
     this.retirement = new VpsRetirement(store, this.ssh, notify, (vpsId) => {
@@ -120,6 +131,7 @@ export class API {
         const profile = store.local<VpnGateProfile>("vpnGate");
         return store.all<ProxyNode>("nodes").some((node) => node.id === profile?.frontId && node.vpsId === vpsId);
       }
+      if (active.kind === "policy") return this.policyTarget().nodes.some(node => node.vpsId === vpsId);
       if (active.kind === "node") return store.get<ProxyNode>("nodes", active.id).vpsId === vpsId;
       const chain = store.get<Chain>("chains", active.id);
       return chain.nodeIds.some((nodeId) => store.get<ProxyNode>("nodes", nodeId).vpsId === vpsId);
@@ -136,6 +148,35 @@ export class API {
       this.localCore,
       this.ssh,
     );
+    this.gates=new GatePools(store,id=>this.proxyTarget({kind:"node",id}).nodes[0],()=>this.localCore("mihomo",true),this.coreHelpers,this.benchmark,notify,()=>{
+      const runtime=this.proxy.runtime.snapshot();
+      if(runtime.active?.kind==="policy" && runtime.state==="running") this.policyTarget();
+    });
+    // A subscription sync can write hundreds of nodes in one transaction.
+    // Compare the effective routes once after the synchronous batch commits.
+    let queued = false;
+    store.beforeCatalogChange = () => {
+      if (queued) return;
+      const snapshot = this.proxy.runtime.snapshot();
+      if (snapshot.state !== "running" || snapshot.active?.kind !== "policy") return;
+      let before: string | undefined;
+      try { before = JSON.stringify(this.policyTarget().route.build(0)); }
+      catch { /* A catalog edit can repair an invalid selection. */ }
+      queued = true;
+      queueMicrotask(() => {
+        void this.serializeProxy(async () => {
+          queued = false;
+          const runtime = this.proxy.runtime.snapshot();
+          if (runtime.state !== "running" || runtime.active?.kind !== "policy") return;
+          const next = this.policyTarget();
+          if (before === JSON.stringify(next.route.build(0))) return;
+          await this.proxy.switch(runtime.active, next.nodes, undefined, store.settings().localProxyPort, next.route);
+        }).catch(error => {
+          store.audit("更新代理组成员", "代理组", false, String(error));
+          notify();
+        });
+      });
+    };
   }
   private serializeProxy<T>(run: () => Promise<T>): Promise<T> {
     const job = this.proxyLane.then(run);
@@ -144,7 +185,7 @@ export class API {
   }
   invoke(operation: string, input: unknown): Promise<unknown> {
     const run = () => this.execute(operation, input);
-    const serialized = ["activateProxy", "localProxyAction", "saveSettings", "importData", "remove", "retireVps", "setVpnGateChoice"].includes(operation);
+    const serialized = ["savePolicy", "discardPolicyDraft", "applyPolicy", "importPreferredIPNodes", "applyIP", "clearEntry", "clearEntries", "delete", "activateProxy", "localProxyAction", "saveSettings", "importData", "remove", "retireVps", "setVpnGateChoice"].includes(operation);
     const job = serialized ? this.serializeProxy(run) : run();
     const recorded = new Set([
       "saveVps", "saveNode", "saveTag", "saveChain", "delete", "saveSettings",
@@ -190,7 +231,13 @@ export class API {
     taskId = this.tasks.submit(label, null, async (_step, signal) => {
       this.cloudflareIPOptimizer.markAttempt();
       try {
-        return await this.cloudflareIPOptimizer.scan(signal, (progress) => this.tasks.report(taskId, progress.progress, 100, progress));
+        const scan=await this.cloudflareIPOptimizer.scan(signal, (progress) => this.tasks.report(taskId, progress.progress, 100, progress));
+        for (const entry of this.entries().filter(e=>e.mode==="auto")) {
+          if(signal.aborted)break;
+          try { await this.autoEntry(entry.nodeId, true); }
+          catch { this.store.audit("自动优选入口",entry.nodeId,false,"本轮复验失败，保留原设置"); }
+        }
+        return scan;
       } catch (error) {
         if (!(error instanceof Error && error.name === "AbortError")) this.cloudflareIPOptimizer.markFailure(String(error));
         throw error;
@@ -198,6 +245,51 @@ export class API {
     });
     this.cloudflareIPScanId = taskId;
     return taskId;
+  }
+  private async updateGateRoutes(update:()=>Promise<void>,frontId?:string){
+    const current=()=>{
+      const runtime=this.proxy.runtime.snapshot();
+      if(runtime.active?.kind!=="policy" || runtime.state!=="running") return;
+      const target=this.policyTarget();
+      if(!target.gates.length || (frontId && !target.gates.includes(frontId))) return;
+      return {active:runtime.active,target};
+    };
+    const before=current();
+    try {
+      await update();
+    } finally {
+      // The user can activate a group as soon as the first probe succeeds.
+      // Re-read the active plan after probing so the core receives its backups.
+      await this.serializeProxy(async()=>{
+        const after=current();
+        if(!after) return;
+        const {active,target}=after;
+        if(!before || JSON.stringify(before.target.route.build(0))!==JSON.stringify(target.route.build(0)))
+          await this.proxy.switch(active,target.nodes,undefined,this.store.settings().localProxyPort,target.route);
+      });
+    }
+  }
+  startGateScheduler(){
+    let nextAttempt = 0;
+    setInterval(async()=>{
+      if(this.refreshingGates||this.proxy.runtime.snapshot().active?.kind!=="policy"||this.proxy.runtime.snapshot().state!=="running")return;
+      this.refreshingGates=true;
+      try{
+        const plan=this.store.local<Policy>("policy");
+        if(!plan?.groups.some(group=>group.gate))return;
+        const target=this.policyTarget(plan);
+        const id = target.gates[0];
+        if (!id || Date.now() < nextAttempt) return;
+        const pool = this.gates.get(target.nodes.find(node => node.id === id)!);
+        if (!pool || Date.now() < Date.parse(pool.updatedAt) + 1800000) return;
+        nextAttempt = Date.now() + 300000;
+        const groups = plan.groups.filter(group => group.gate && target.gates.includes(group.gate.frontId));
+        await this.updateGateRoutes(() => this.gates.refresh(id, groups));
+      }catch(error){
+        this.store.audit("VPN Gate 自动刷新","代理组",false,String(error));
+        this.notify();
+      }finally{this.refreshingGates=false}
+    },60000).unref();
   }
   startCloudflareIPScheduler() {
     this.cloudflareIPOptimizer.startScheduler(() => { void this.startCloudflareIPScan("自动扫描 Cloudflare IP 候选池"); });
@@ -229,7 +321,7 @@ export class API {
     const preferred = new Map<string, { ip: PreferredIPPoolEntry; sourceName: string }>();
     const options = selection.options;
     if (options && !isChain) {
-      if (!selection.tagIds && !selection.subjectIds && selection.tagId !== preferredIPTag.id)
+      if (!selection.tagIds && !selection.subjectIds)
         nodes = nodes.filter((node) => !node.preferredIPSourceId);
       if (options.source !== "original") {
         const pool = this.cloudflareIPOptimizer.getPool().sort(comparePreferredIPs);
@@ -246,8 +338,7 @@ export class API {
       }
     }
     const preferredNames = new Map<string, string>();
-    const hasPreferredName = (node: ProxyNode) => preferred.has(node.id) ||
-      (options && node.tagId === preferredIPTag.id && !!node.preferredIPSourceId);
+    const hasPreferredName = (node: ProxyNode) => preferred.has(node.id);
     if (!isChain && nodes.some(hasPreferredName)) {
       const usedNames = new Set(nodes.filter((node) => !hasPreferredName(node))
         .flatMap(({ name, id }) => [name, `${name} [${id}]`]));
@@ -275,6 +366,7 @@ export class API {
     return { nodes, chains, preview, preferredNames };
   }
 
+  private readonly devService?: DevelopmentService;
   private async execute(operation: string, input: unknown): Promise<unknown> {
     const s = this.store;
     let value: unknown;
@@ -285,9 +377,12 @@ export class API {
         const status = {
           runtime: this.proxy.runtime.snapshot(),
           system: this.proxy.snapshot(),
-          supportsTun: process.platform === "darwin" && process.arch === "arm64" && !!this.helperBinary,
-          supportsSystemProxy: !!this.helperBinary,
+          supportsTun: process.platform === "darwin" && process.arch === "arm64" && !!(this.helperBinary || this.devProxySource),
+          supportsSystemProxy: !!this.helperBinary || !!this.devProxySource,
+          developmentProxy: !!this.devProxySource,
         };
+        if (options?.includeRegistration && this.devService)
+          return { ...status, registration: { state: this.devService.state } };
         if (!options?.includeRegistration || !this.helperBinary) return status;
         try {
           return { ...status, registration: { state: readMacProxyServiceStatus(this.helperBinary) } };
@@ -303,6 +398,24 @@ export class API {
         return { core, version: coreReleases[core].version };
       }
       case "acknowledgeProxyConflict": await this.proxy.acknowledge(z.literal(true).parse(input)); return true;
+      case "serviceConnections": return this.proxy.runtime.serviceConnections();
+      case "gateSelections": return this.proxy.runtime.gateSelections();
+      case "probeGateExit": {
+        const q=z.object({groupId:id,address:z.string().min(1).max(300)}).parse(input);
+        const gate=s.local<Policy>("policy")?.groups.find(g=>g.id===q.groupId)?.gate;
+        if(!gate)throw new Error("VPN Gate 代理组已移除");
+        return this.gates.probeExit(gate.frontId,gate.country,q.address,gate.filter);
+      }
+      case "refreshGatePool": {
+        await this.updateGateRoutes(()=>this.gates.refresh(id.optional().parse(input)));
+        return true;
+      }
+      case "cancelGateProbe": this.gates.cancel(id.parse(input)); return true;
+      case "measureGatePool": {
+        const q=z.object({frontId:id,filter:gateFilterSchema.optional(),country:z.string().regex(/^[A-Z]{2}$/),speed:z.boolean(),address:z.string().min(1).max(300).optional()}).parse(input);
+        await this.updateGateRoutes(()=>this.gates.measure(q.frontId,q.country,q.speed,q.address,q.filter),q.frontId);
+        return true;
+      }
       case "vpnGateStatus": {
         const profile = s.local<VpnGateProfile>("vpnGate");
         return profile ? vpnGateSummary(profile) : null;
@@ -320,13 +433,13 @@ export class API {
       }
       case "refreshVpnGate": {
         const frontId = id.parse(input);
-        const front = s.get<ProxyNode>("nodes", frontId);
+        const front = this.proxyTarget({kind:"node",id:frontId}).nodes[0];
         if (this.generatingVpnGate) throw new Error("日韩家宽正在生成，请稍后重试");
         this.generatingVpnGate = true;
         try {
           const candidates = await generateVpnGate(front, () => this.localCore("mihomo", true), this.coreHelpers);
           return await this.serializeProxy(async () => {
-            if (canonicalNode(front) !== canonicalNode(s.get<ProxyNode>("nodes", frontId)))
+            if (canonicalNode(front) !== canonicalNode(this.proxyTarget({kind:"node",id:frontId}).nodes[0]))
               throw new Error("前置节点配置已变化，请重新生成");
             const manual = s.local<VpnGateProfile>("vpnGate")?.manual;
             return this.saveVpnGate({ frontId, updatedAt: new Date().toISOString(), candidates, manual });
@@ -349,13 +462,67 @@ export class API {
         await chmod(result.filePath, 0o600);
         return result.filePath;
       }
+      case "discardPolicyDraft":
+        s.removeLocal("policyDraft");
+        this.notify();
+        return true;
+      case "savePolicy":
+      case "applyPolicy": {
+        const plan = policySchema.parse(input);
+        validatePolicy(plan);
+        const selected = s.local<ActiveProxy>("activeProxy")?.kind === "policy";
+        if (!selected && operation === "savePolicy") {
+          // Editing an inactive plan must not replace the current single-node proxy.
+          s.transaction(() => {
+            s.saveLocal("policy", plan);
+            s.removeLocal("policyDraft");
+          });
+          this.notify();
+          return true;
+        }
+        // Publish only after the core accepts the route. Failed selections must not shadow the working policy.
+        try {
+          const active: ActiveProxy = { kind: "policy", id: "main" };
+          const target = this.policyTarget(plan);
+          const port = s.settings().localProxyPort;
+          let unchanged = false;
+          if (selected) {
+            try {
+              unchanged = JSON.stringify(this.policyTarget().route.build(port)) === JSON.stringify(target.route.build(port));
+            } catch {
+              // An edit may repair a stale reference in the previous policy.
+            }
+          }
+          if (!unchanged) await this.proxy.switch(active, target.nodes, undefined, port, target.route);
+          s.transaction(() => {
+            s.saveLocal("policy", plan);
+            s.saveLocal("activeProxy", active);
+            s.removeLocal("policyDraft");
+          });
+          return true;
+        } catch (error) {
+          throw new Error("切换失败，未保存本次修改。" + (error instanceof Error ? error.message : String(error)));
+        } finally {
+          this.notify();
+        }
+      }
       case "activateProxy": {
         const active = z.object({ kind: z.enum(["node", "chain", "vpnGate"]), id }).parse(input);
         if (active.kind === "vpnGate" && s.settings().localCore !== "mihomo")
           throw new Error("请先在「设置 → 本机代理」选择 mihomo");
-        const target = this.proxyTarget(active);
-        await this.proxy.switch(active, target.nodes, target.chain, s.settings().localProxyPort, target.vpnGate);
-        s.saveLocal("activeProxy", active); this.notify(); return true;
+        const target = this.runtimeTarget(active);
+        await this.proxy.switch(active, target.nodes, target.chain, s.settings().localProxyPort, target.route);
+        s.transaction(() => {
+          s.saveLocal("activeProxy", active);
+          if (active.kind === "vpnGate") return;
+          const plan = s.local<Policy>("policy") ?? defaultPolicy();
+          const next = syncDefaultSelection(plan, active, {
+            nodes: s.all<ProxyNode>("nodes"), tags: s.all<Tag>("tags"), chains: s.all<Chain>("chains"),
+          });
+          if (next !== plan) s.saveLocal("policy", next);
+        });
+        this.notify();
+        return true;
       }
       case "localProxyAction": {
         const q = z.object({ action: z.enum(["start", "stop", "restart", "enableSystem", "disableSystem", "enableTun", "disableTun"]), serviceId: z.string().optional() }).parse(input);
@@ -364,27 +531,31 @@ export class API {
           await this.proxy.disableTun(() => {
             const active = s.local<ActiveProxy>("activeProxy");
             if (!active) throw new Error("未选择活动节点");
-            const target = this.proxyTarget(active);
-            return [active, target.nodes, target.chain, s.settings().localProxyPort, target.vpnGate];
+            const target = this.runtimeTarget(active);
+            return [active, target.nodes, target.chain, s.settings().localProxyPort, target.route];
           });
           return true;
         }
         if (q.action === "disableSystem") { await this.proxy.disable(); return true; }
         const active = s.local<ActiveProxy>("activeProxy");
         if (!active) throw new Error("请先在节点或链路右键菜单中设为活动节点");
-        const target = this.proxyTarget(active);
+        const target = this.runtimeTarget(active);
         if (q.action === "enableTun") {
           if (s.settings().localCore !== "mihomo") throw new Error("请先在「设置 → 本机代理」选择 Mihomo 内核");
-          return this.proxy.enableTun(active, target.nodes, target.chain, s.settings().localProxyPort, target.vpnGate);
+          return this.proxy.enableTun(active, target.nodes, target.chain, s.settings().localProxyPort, target.route);
         }
-        if (q.action === "enableSystem") return this.proxy.enable(active, target.nodes, target.chain, s.settings().localProxyPort, q.serviceId, target.vpnGate);
-        await this.proxy.start(active, target.nodes, target.chain, s.settings().localProxyPort, target.vpnGate);
+        if (q.action === "enableSystem") return this.proxy.enable(active, target.nodes, target.chain, s.settings().localProxyPort, q.serviceId, target.route);
+        await this.proxy.start(active, target.nodes, target.chain, s.settings().localProxyPort, target.route);
         return true;
       }
       case "snapshot": {
         const snapshot = s.snapshot();
         return {
           ...snapshot,
+          policy: withRegions(s.local<Policy>("policy") ?? defaultPolicy(), snapshot),
+          policyDraft: s.local<Policy>("policyDraft"),
+          entries: this.entries().filter(e=>e.profile===preferredIPProbeProfileForId(snapshot.nodes,e.nodeId)),
+          gatePools:this.gates.summaries(this.effectiveNodes()),
           nodeTests: [...this.nodeTests.values()],
           tasks: snapshot.tasks.map((task) => ({
             ...task,
@@ -485,7 +656,7 @@ export class API {
         if (q.kind === "vps") throw new Error("请使用 VPS 退役流程检查并清理关联资源");
         if (this.proxy.runtime.snapshot().state === "running") {
           const active = s.local<ActiveProxy>("activeProxy");
-          const target = active ? this.proxyTarget(active) : null;
+          const target = active ? this.runtimeTarget(active) : null;
           if ((active?.id === q.id) || target?.nodes.some((n) => n.id === q.id || (q.kind === "tags" && n.tagId === q.id) || (q.kind === "vps" && n.vpsId === q.id))) throw new Error("该资源正被本机代理使用，请先停止本机核心再删除");
         }
         value = s.remove(q.kind, q.id, q.confirmAffected);
@@ -840,17 +1011,12 @@ export class API {
               await reader.cancel();
             }
             signal.throwIfAborted();
-            const imported = s.importNodes(
-              tag.id,
-              parseSubscription(
-                Buffer.concat(chunks).toString(),
-                tag.id,
-                randomUUID,
-              ),
-              true,
+            const { nodes, summary } = parseExternalSubscription(
+              Buffer.concat(chunks).toString(), tag.id, randomUUID,
             );
+            const imported = s.importNodes(tag.id, nodes, true);
             this.notify();
-            return { imported };
+            return { imported, skipped: summary };
           }),
         );
       }
@@ -866,8 +1032,14 @@ export class API {
         });
         if (q.previewRevision !== preview.revision) throw new Error("节点或优选 IP 池已更新，请重新预览后导入");
         if (!preview.entries.length) throw new Error("没有可导入的已验证优选入口");
-        value = s.importPreferredIPNodes(nodes);
-        break;
+        if(q.entriesPerNode!==1)throw new Error("每个原始节点只能绑定一个入口");
+        const entries=nodes.map(node=>{
+          const nodeId=node.preferredIPSourceId!;
+          const profile=preferredIPProbeProfile(s.get<ProxyNode>("nodes",nodeId))!.key;
+          return {nodeId,address:node.address,mode:"fixed" as const,profile};
+        });
+        await this.saveEntries(entries.map(e=>e.nodeId),entries);
+        return true;
       }
       case "export": {
         const q = exportSelection.extend({
@@ -915,6 +1087,7 @@ export class API {
           q.tagId === "chains"
             ? s.all("chains")
             : resolveTag(q.tagId, nodes, s.all("tags"));
+        const localNodes = this.effectiveNodes();
         const selected = q.subjectIds
           ? subjects.filter((n) => q.subjectIds!.includes(n.id))
           : subjects;
@@ -956,7 +1129,8 @@ export class API {
                       if (signal.aborted) return null;
                       item.state = "running";
                       this.notify();
-                      return this.benchmark.test(subject, nodes, source, s.settings(), q.speed);
+                      const localSubject = !source && !("nodeIds" in subject) ? localNodes.find(n=>n.id===subject.id)! : subject;
+                      return this.benchmark.test(localSubject, source ? nodes : localNodes, source, s.settings(), q.speed);
                     });
                     if (!result || signal.aborted) return;
                     s.result(result);
@@ -1154,14 +1328,33 @@ export class API {
         );
         return taskId;
       }
+      case "autoEntries": {
+        if (this.cloudflareIPScanId) throw new Error("请等待扫描完成");
+        const running = s.all<Task>("tasks").find(t => t.type === "一键自动优选" &&
+          ["queued", "running", "cancelling"].includes(t.state));
+        if (running) return running.id;
+        const taskId = this.tasks.submit("一键自动优选", null, async (_step, signal) =>
+          this.optimizeEntries(signal, (done, total) => this.tasks.report(taskId, done, total)));
+        return taskId;
+      }
+      case "autoEntry": return this.autoEntry(id.parse(input),false);
       case "applyIP": {
         const q = z.object({ nodeId: id, scanId: id, address: hostSchema }).parse(input);
         const { scan, candidates } = this.cloudflareIPOptimizer.candidatesFor(q.scanId, [q.address]);
         const node = s.get<ProxyNode>("nodes", q.nodeId);
         const [candidate] = verifiedCandidatesForNode(scan, candidates, node);
         if (!candidate) throw new Error("该 IP 未通过当前节点配置的验证，请重新扫描");
-        value = s.applyPreferredIP(q.nodeId, candidate.address);
-        break;
+        await this.saveEntries([node.id], [{nodeId:node.id,address:candidate.address,mode:"fixed",profile:preferredIPProbeProfile(node)!.key}]);
+        return true;
+      }
+      case "clearEntry": {
+        await this.saveEntries([id.parse(input)],[]);
+        return true;
+      }
+      case "clearEntries": {
+        const ids = this.entries().map(entry => entry.nodeId);
+        if (ids.length) await this.saveEntries(ids, []);
+        return ids.length;
       }
       case "backfillPreferredIPs": {
         const q = z.object({
@@ -1237,7 +1430,7 @@ export class API {
     return value;
   }
   private async saveVpnGate(profile: VpnGateProfile, changedChoice?: VpnGateCountry) {
-    const front = this.store.get<ProxyNode>("nodes", profile.frontId);
+    const front = this.proxyTarget({kind:"node",id:profile.frontId}).nodes[0];
     const runtime = this.proxy.runtime.snapshot();
     const summary = vpnGateSummary(profile);
     if (runtime.state === "running" && runtime.active?.kind === "vpnGate" && (!changedChoice || changedChoice === runtime.active.id)) {
@@ -1252,7 +1445,110 @@ export class API {
     this.notify();
     return summary;
   }
-  private proxyTarget(active: ActiveProxy) {
+  private async optimizeEntries(signal: AbortSignal, progress: (done: number, total: number) => void, single?: string, background = false) {
+    const previous = new Map(this.entries().map(e => [e.nodeId, e]));
+    const latest = this.cloudflareIPOptimizer.getStatus().latest;
+    const pool = this.cloudflareIPOptimizer.getPool().sort(comparePreferredIPs);
+    const nodes = this.store.all<ProxyNode>("nodes").filter(n => single ? n.id === single : !!preferredIPProbeProfile(n));
+    const jobs = nodes.flatMap(node => {
+      const profile = preferredIPProbeProfile(node)?.key;
+      const old = previous.get(node.id);
+      if (!profile || (!single && old?.mode === "fixed" && old.profile === profile)) return [];
+      const verified = pool.filter(ip => ip.verifiedProfiles[node.id] === profile);
+      const scanned = latest ? verifiedCandidatesForNode(latest, latest.candidates, node)
+        .filter(c => c.speedMBps > 0).sort(comparePreferredIPs) : [];
+      const candidates = background ? [...scanned, ...verified] : verified.length ? verified : scanned;
+      const addresses = [...new Set([
+        ...(background && old?.profile === profile ? [old.address] : []),
+        ...candidates.map(c => c.address),
+      ])].slice(0, 3);
+      return addresses.length ? [{ node, profile, addresses }] : [];
+    });
+    if (!jobs.length) throw new Error("没有可自动优选的入口，请先扫描并确认节点已通过验证。手动固定的入口将保留。");
+    const updated: Entry[] = [];
+    let kept = false;
+    let done = 0;
+    const total = jobs.reduce((sum, j) => sum + j.addresses.length, 0);
+    const settings = this.store.settings();
+    await pooled(jobs, Math.min(4, settings.concurrency), async ({ node, profile, addresses }) => {
+      let best: { latency: number; address: string } | undefined;
+      for (const address of addresses) {
+        if (signal.aborted) return;
+        const candidate = withPreferredAddress(node, address);
+        const result = await this.testGate.run(() => signal.aborted ? Promise.resolve(null) :
+          this.benchmark.test(candidate, [candidate], null, settings, false)).catch(() => null);
+        progress(++done, total);
+        if (!result || result.error || result.latencyMs == null) continue;
+        if (background && address === previous.get(node.id)?.address) { kept = true; return; }
+        if (!best || result.latencyMs < best.latency) best = { latency: result.latencyMs, address };
+      }
+      if (best) updated.push({ nodeId: node.id, address: best.address, mode: "auto", profile });
+    });
+    signal.throwIfAborted();
+    return this.serializeProxy(async () => {
+      signal.throwIfAborted();
+      const current = new Map(this.store.all<ProxyNode>("nodes").map(n => [n.id, n]));
+      const entries = new Map(this.entries().map(e => [e.nodeId, e]));
+      const valid = updated.filter(e => {
+        const node = current.get(e.nodeId);
+        return node && canonicalNode(node) === canonicalNode(nodes.find(n => n.id === e.nodeId)!) &&
+          JSON.stringify(previous.get(e.nodeId)) === JSON.stringify(entries.get(e.nodeId));
+      });
+      if (valid.length) await this.saveEntries(valid.map(e => e.nodeId), valid);
+      else if (!kept) throw new Error("没有可应用的优选结果，原设置已保留");
+      return { applied: valid.length, failed: jobs.length - valid.length, skipped: nodes.length - jobs.length };
+    });
+  }
+
+  private async autoEntry(nodeId: string, background: boolean) {
+    await this.optimizeEntries(new AbortController().signal, () => {}, nodeId, background);
+    return true;
+  }
+  private entries() {
+    return this.store.local<Entry[]>("nodeEntries") ?? [];
+  }
+  private effectiveNodes(entries = this.entries()) {
+    const byId = new Map(entries.map(entry => [entry.nodeId,entry]));
+    return this.store.all<ProxyNode>("nodes").map(node=>{
+      const entry=byId.get(node.id);
+      if(!entry || entry.profile!==preferredIPProbeProfile(node)?.key) return node;
+      return withPreferredAddress(node,entry.address);
+    });
+  }
+  private async saveEntries(ids:string[],updated:Entry[]) {
+    const changed=new Set(ids);
+    const entries=[...this.entries().filter(item=>!changed.has(item.nodeId)),...updated];
+    const active=this.store.local<ActiveProxy>("activeProxy");
+    if(active && this.proxy.runtime.snapshot().state==="running"){
+      const target=this.runtimeTarget(active,entries);
+      if(target.nodes.some(node=>changed.has(node.id)))
+        await this.proxy.switch(active,target.nodes,target.chain,this.store.settings().localProxyPort,target.route);
+    }
+    this.store.saveLocal("nodeEntries",entries);
+    this.notify();
+  }
+  private policyTarget(plan=this.store.local<Policy>("policy") ?? defaultPolicy(),entries=this.entries()) {
+    const settings=this.store.settings();
+    const data={nodes:this.effectiveNodes(entries),chains:this.store.all<Chain>("chains"),tags:this.store.all<Tag>("tags")};
+    const resolved = withRegions(plan, data);
+    const compile=(port:number)=>compilePolicy(resolved,data,settings.localCore,port,settings.latencyUrl,(front,country,filter)=>{
+      const pool=this.gates.get(front);
+      if(!pool)throw new Error("VPN Gate 国家清单缺失，请先刷新");
+      return {candidates:pool.candidates,scores:pool.results[gateRankKey(country,filter,true)]?.scores??[],latency:pool.results[gateRankKey(country,filter)]?.scores??[]};
+    });
+    const {nodes,gates,secrets,config,exitLabels}=compile(settings.localProxyPort);
+    const build=(port:number)=>settings.localCore==="mihomo"?{...config,"mixed-port":port}:
+      {...config,inbounds:(config.inbounds as object[]).map(item=>({...item,listen_port:port}))};
+    return {nodes,gates,chain:undefined,route:{build,secrets,exitLabels}};
+  }
+  private runtimeTarget(active:ActiveProxy,entries=this.entries()){
+    if(active.kind==="policy")return this.policyTarget(undefined,entries);
+    const target=this.proxyTarget(active,entries);
+    return {...target,route:target.vpnGate};
+  }
+  private proxyTarget(active: ActiveProxy, entries=this.entries()) {
+    const all=this.effectiveNodes(entries);
+    const getNode=(id:string)=>all.find(n=>n.id===id) ?? this.store.get<ProxyNode>("nodes",id);
     if (active.kind === "vpnGate") {
       const profile = this.store.local<VpnGateProfile>("vpnGate");
       if (!profile) throw new Error("请先选一个前置节点生成日韩家宽");
@@ -1260,11 +1556,10 @@ export class API {
       if (exit !== "auto" && !profile.candidates.some((node) => node.country === exit)) throw new Error("该国家暂无可用节点");
       if (exit !== "auto" && profile.manual?.[exit] && !vpnGateSummary(profile)[exit].some((node) => node.id === profile.manual?.[exit]))
         throw new Error("手动指定的节点已离开节点池，请重新选择或切回自动切换");
-      return { nodes: [this.store.get<ProxyNode>("nodes", profile.frontId)], chain: undefined, vpnGate: { profile, exit } };
+      return { nodes: [getNode(profile.frontId)], chain: undefined, vpnGate: { profile, exit } };
     }
-    const all = this.store.all<ProxyNode>("nodes");
     const chain = active.kind === "chain" ? this.store.get<Chain>("chains", active.id) : undefined;
-    const nodes = chain ? all : [this.store.get<ProxyNode>("nodes", active.id)];
+    const nodes = chain ? all.filter(n=>chain.nodeIds.includes(n.id)) : [getNode(active.id)];
     return { nodes, chain, vpnGate: undefined };
   }
   async renewDue() {

@@ -33,12 +33,13 @@ const proxySchema = z.object({
   "comp-lzo": z.literal("no").default("no"),
 }).refine((node) => !!node.cert === !!node.key);
 const statSchema = z.object({
+  host: z.string().optional(),
   name: z.string(), server: hostSchema, port: portSchema,
   speed_mbps: z.number().nonnegative(), sessions: z.number().int().nonnegative(),
   tier: z.enum(["main", "spare"]).optional(),
 });
 type Stats = z.infer<typeof statSchema>;
-type Candidate = { country: "JP" | "KR"; proxy: z.infer<typeof proxySchema>; stats?: Stats };
+export type Candidate = { country: string; proxy: z.infer<typeof proxySchema>; stats?: Stats };
 const candidateId = (proxy: Candidate["proxy"]) => `${proxy.server.toLowerCase()}:${proxy.port}`;
 export type VpnGateProfile = {
   frontId: string;
@@ -49,39 +50,39 @@ export type VpnGateProfile = {
 export type VpnGateRoute = { profile: VpnGateProfile; exit: VpnGateExit };
 export type VpnGateSummary = ReturnType<typeof vpnGateSummary>;
 export const vpnGateMaxBytes = 2 * 1024 * 1024;
-export const vpnGateHealthCheck = { url: "https://1.1.1.1/cdn-cgi/trace", "expected-status": 200, timeout: 6000 };
+export const vpnGateHealthCheck = { url: "https://1.1.1.1/cdn-cgi/trace", "expected-status": 200, timeout: 10000 };
 
-function parseStats(text: string): Map<string, Stats> {
+function parseStats(text: string, limit:number): Map<string, Stats> {
   // The upstream generator writes the candidate report as a JSON array on stderr.
   for (const line of [text.trim(), ...text.split(/\r?\n/).filter((line) => line.startsWith("["))]) {
     let records: unknown;
     try { records = JSON.parse(line); } catch { continue; }
-    const report = z.array(statSchema).max(256).safeParse(records);
+    const report = z.array(statSchema).max(limit).safeParse(records);
     if (report.success) return new Map(report.data.map((entry) => [entry.name, entry]));
   }
   throw new Error("统计文件需要包含 vpngate-auto-sub 输出的节点报告 JSON 数组");
 }
 
-export function parseVpnGate(text: string, report?: string) {
+export function parseVpnGate(text: string, report?: string, allowed:readonly string[]=countries,limit=256) {
   let document: unknown;
   try { document = parse(text, { maxAliasCount: 20 }); } catch { throw new Error("无法读取 VPN Gate YAML"); }
-  const source = z.object({ proxies: z.array(z.unknown()).max(256) }).safeParse(document);
+  const source = z.object({ proxies: z.array(z.unknown()).max(limit) }).safeParse(document);
   if (!source.success) throw new Error("请选择包含 proxies 的 vpngate-auto-sub 节点文件");
-  const stats = report === undefined ? undefined : parseStats(report);
+  const stats = report === undefined ? undefined : parseStats(report,limit);
   const candidates: Candidate[] = [];
   const seen = new Set<string>();
   for (const entry of source.data.proxies) {
     const result = proxySchema.safeParse(entry);
     if (!result.success) continue;
     const proxy = result.data;
-    const country = countries.find((code) => proxy.name.startsWith(`${code}-`));
+    const country = allowed.find((code) => proxy.name.startsWith(`${code}-`));
     const endpoint = candidateId(proxy);
     if (!country || seen.has(endpoint)) continue;
     seen.add(endpoint);
     const details = stats?.get(proxy.name);
     candidates.push({ country, proxy, stats: details?.server === proxy.server && details.port === proxy.port ? details : undefined });
   }
-  if (!candidates.length) throw new Error("未找到可用的日韩 TCP OpenVPN 节点，请使用 --tcp-only 生成文件");
+  if (!candidates.length) throw new Error("未找到可用的 TCP OpenVPN 节点，请使用 --tcp-only 生成文件");
   if (stats && !candidates.some((node) => node.stats)) throw new Error("统计报告与此节点文件不匹配");
   return candidates;
 }

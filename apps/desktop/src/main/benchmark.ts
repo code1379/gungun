@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import net from "node:net";
+import { get as httpGet } from "node:http";
 import { promisify } from "node:util";
 import {
   singboxConfig,
@@ -19,6 +20,28 @@ import { createCoreReadiness } from "./core-readiness";
 import { coreCommand, localCoreConfig } from "./local-core";
 import { redactLog } from "./local-runtime";
 const exec = promisify(execFile);
+// A private Unix socket keeps the temporary core controller off the network.
+// URLTest passes its own deadline to OpenVPN, unlike a normal SOCKS dial.
+function nativeDelay(socketPath:string, proxy:string, url:string, timeout:number, signal:AbortSignal){
+  return new Promise<number>((resolve,reject)=>{
+    const params=new URLSearchParams({url,timeout:String(timeout)});
+    const request=httpGet({socketPath,path:"/proxies/"+encodeURIComponent(proxy)+"/delay?"+params,signal:AbortSignal.any([signal,AbortSignal.timeout(timeout+1000)])},res=>{
+      let body="";
+      res.setEncoding("utf8");
+      res.on("data",chunk=>body+=chunk);
+      res.on("error",reject);
+      res.on("end",()=>{
+        if(res.statusCode===504)return reject(new Error("整链探测超时"));
+        try{
+          const {delay,message}=JSON.parse(body);
+          if(res.statusCode!==200 || !Number.isFinite(delay) || delay<=0)throw new Error(message||"整链未返回有效延迟");
+          resolve(delay);
+        }catch(error){reject(error);}
+      });
+    });
+    request.on("error",err=>reject(request.destroyed && !signal.aborted && err.name==="AbortError"?new Error("整链探测超时"):err));
+  });
+}
 export interface Measurement {
   latencyMs: number;
   speedMBps: number | null;
@@ -275,6 +298,13 @@ export class Benchmark {
     source: VPS | null,
     settings: Settings,
     speed: boolean,
+    customConfig?: (port:number)=>Record<string,unknown>,
+    probe?: {
+      signal: AbortSignal;
+      proxyName?: string;
+      downloadTimeoutMs: number;
+      download: (latencyMs:number, run:()=>Promise<number>)=>Promise<number>;
+    },
   ): Promise<Measurement> {
     const downloadURL = new URL(settings.downloadUrl);
     if (
@@ -312,12 +342,14 @@ export class Benchmark {
     }
     const engine = settings.localCore;
     const path = typeof this.corePath === "string" ? this.corePath : await this.corePath(engine);
-    const config: Record<string, unknown> = localCoreConfig[engine](nodes, chain, port);
+    const config: Record<string, unknown> = customConfig ? customConfig(port) : localCoreConfig[engine](nodes, chain, port);
     if (snellNode || process.env.GUNGUN_CORE_DEBUG) {
       if (engine === "mihomo") config["log-level"] = "debug";
       else config.log = { level: "debug", timestamp: true };
     }
-    const dir = await mkdtemp(join(tmpdir(), "gungun-bench-"));
+    const dir = await mkdtemp(join(probe?.proxyName ? "/tmp" : tmpdir(), "gungun-bench-"));
+    const controller = join(dir,"delay.sock");
+    if(probe?.proxyName) config["external-controller-unix"]=controller;
     let child: ReturnType<typeof spawn> | undefined;
     let runtimeLog = "";
     let readiness: Awaited<ReturnType<typeof createCoreReadiness>> | undefined;
@@ -342,47 +374,55 @@ export class Benchmark {
         processError = e;
         exited = true;
       });
-      await readiness.wait(() => exited);
+      await readiness.wait(() => exited || !!probe?.signal.aborted);
+      probe?.signal.throwIfAborted();
       if (processError) throw processError;
-      // Match v2rayN's real-delay method: two requests over one reusable
-      // proxy connection, 100 ms apart, and report the faster successful sample.
-      const latencyCommon = [
-        "--silent",
-        "--show-error",
-        "--location",
-        "--max-redirs",
-        "5",
-        "--proxy",
-        `socks5h://127.0.0.1:${port}`,
-        "--noproxy",
-        "",
-        "--max-time",
-        String(settings.timeoutMs / 1000),
-        "--output",
-        "/dev/null",
-        "--write-out",
-        "%{http_code} %{time_total}\\n",
-      ];
-      const { stdout: latencyOutput } = await exec(
-        "/usr/bin/curl",
-        [...latencyCommon, "--", settings.latencyUrl, settings.latencyUrl],
-        {
-          timeout: settings.timeoutMs * 2 + 2000,
-          env: {
-            ...process.env,
-            HTTP_PROXY: "",
-            HTTPS_PROXY: "",
-            ALL_PROXY: "",
-            http_proxy: "",
-            https_proxy: "",
-            all_proxy: "",
+      let latencyMs:number;
+      if(probe?.proxyName){
+        latencyMs=await nativeDelay(controller,probe.proxyName,settings.latencyUrl,settings.timeoutMs,probe.signal);
+      }else{
+        // Match v2rayN's real-delay method: two requests over one reusable
+        // proxy connection, 100 ms apart, and report the faster successful sample.
+        const latencyCommon = [
+          "--silent",
+          "--show-error",
+          "--location",
+          "--max-redirs",
+          "5",
+          "--proxy",
+          `socks5h://127.0.0.1:${port}`,
+          "--noproxy",
+          "",
+          "--max-time",
+          String(settings.timeoutMs / 1000),
+          "--output",
+          "/dev/null",
+          "--write-out",
+          "%{http_code} %{time_total}\\n",
+        ];
+        const { stdout: latencyOutput } = await exec(
+          "/usr/bin/curl",
+          [...latencyCommon, "--", settings.latencyUrl, ...(probe ? [] : [settings.latencyUrl])],
+          {
+            signal: probe?.signal,
+            timeout: settings.timeoutMs * (probe ? 1 : 2) + 2000,
+            env: {
+              ...process.env,
+              HTTP_PROXY: "",
+              HTTPS_PROXY: "",
+              ALL_PROXY: "",
+              http_proxy: "",
+              https_proxy: "",
+              all_proxy: "",
+            },
           },
-        },
-      );
-      const latencySamples = parseCurlLatencySamples(latencyOutput);
-      if (!latencySamples.length)
-        throw new Error(`延迟测试未获得有效 HTTP 响应：${latencyOutput.trim() || "无响应"}`);
-      const latencyMs = Math.min(...latencySamples);
+        );
+        const latencySamples = parseCurlLatencySamples(latencyOutput);
+        if (!latencySamples.length)
+          throw new Error(`延迟测试未获得有效 HTTP 响应：${latencyOutput.trim() || "无响应"}`);
+        latencyMs = Math.min(...latencySamples);
+      }
+      const downloadTimeout = probe?.downloadTimeoutMs ?? settings.timeoutMs;
       const common = [
         "--silent",
         "--show-error",
@@ -393,7 +433,7 @@ export class Benchmark {
         "--noproxy",
         "",
         "--max-time",
-        String(settings.timeoutMs / 1000),
+        String(downloadTimeout / 1000),
         "--output",
         "/dev/null",
         "--write-out",
@@ -402,34 +442,38 @@ export class Benchmark {
       let speedMBps: number | null = null;
       if (speed) {
         try {
-          const { stdout: out } = await exec(
-            "/usr/bin/curl",
-            [
-              ...common,
-              "--max-filesize",
-              String(settings.downloadBytes),
-              "--range",
-              `0-${settings.downloadBytes - 1}`,
-              "--",
-              downloadURL.toString(),
-            ],
-            {
-              timeout: settings.timeoutMs + 2000,
-              env: {
-                ...process.env,
-                HTTP_PROXY: "",
-                HTTPS_PROXY: "",
-                ALL_PROXY: "",
-                http_proxy: "",
-                https_proxy: "",
-                all_proxy: "",
+          const download = async () => {
+            const { stdout: out } = await exec(
+              "/usr/bin/curl",
+              [
+                ...common,
+                "--max-filesize",
+                String(settings.downloadBytes),
+                "--range",
+                `0-${settings.downloadBytes - 1}`,
+                "--",
+                downloadURL.toString(),
+              ],
+              {
+                signal: probe?.signal,
+                timeout: downloadTimeout + 2000,
+                env: {
+                  ...process.env,
+                  HTTP_PROXY: "",
+                  HTTPS_PROXY: "",
+                  ALL_PROXY: "",
+                  http_proxy: "",
+                  https_proxy: "",
+                  all_proxy: "",
+                },
               },
-            },
-          );
-          const [status, duration, size] = out.trim().split(" ").map(Number);
-          if (status < 200 || status >= 300 || size < 100000)
-            throw new Error("下载数据量不足或响应异常");
-          speedMBps = size / duration / 1000000;
+            );
+            const [status, duration, size] = out.trim().split(" ").map(Number);
+            if (status < 200 || status >= 300 || size < 100000)
+              throw new Error("下载数据量不足或响应异常");
+            return size / duration / 1000000;
+          };
+          speedMBps = await (probe ? probe.download(latencyMs,download) : download());
         } catch (downloadError) {
           const detail = downloadError && typeof downloadError === "object"
             ? String((downloadError as { stderr?: string }).stderr || (downloadError as Error).message || downloadError)

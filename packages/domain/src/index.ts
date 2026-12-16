@@ -6,3 +6,5 @@ export * from "./chains";
 export * from "./singbox";
 export * from "./vpn-gate";
 export * from "./wireguard";
+export * from "./policy";
+export * from "./regions";

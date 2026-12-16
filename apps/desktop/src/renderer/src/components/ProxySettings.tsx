@@ -71,7 +71,15 @@ export default function ProxySettings({
           />
         </Field>
       </div>
-      <p className="hint">开启系统代理时会自动启动本机核心，并使用 macOS 当前的主网络服务。</p>
+      {status?.developmentProxy ? (
+        <p className="hint">开发版复用签名版 Gungun.app 的后台助手。首次开启时请允许后台运行，后续开关会复用授权。请保留已登记的应用。</p>
+      ) : status?.supportsSystemProxy === false ? (
+        <p className="hint">
+          当前平台只支持本机监听，不会更改 macOS 系统代理。启动后可在应用中配置 HTTP 或 SOCKS5 代理
+          {" "}<code>127.0.0.1:{running ? status.runtime.port : data?.settings.localProxyPort ?? settingsDefaults.localProxyPort}</code>。
+
+        </p>
+      ) : <p className="hint">开启系统代理时会自动启动本机核心，并使用 macOS 当前的主网络服务。</p>}
       <details onToggle={(event) => {
         if (event.target !== event.currentTarget) return;
         const open = event.currentTarget.open;
@@ -80,7 +88,7 @@ export default function ProxySettings({
       }}>
         <summary>代理诊断</summary>
         <div className="toolbar wrap">
-          {(running || status?.supportsSystemProxy === false) && <Button type="button" disabled={coreBusy || (!running && !data?.activeProxy)}
+          {status && !status.system.enabled && !status.system.conflict && <Button type="button" disabled={coreBusy || (!running && !data?.activeProxy)}
             loading={busyAction === "start" || busyAction === "stop"}
             onClick={() => {
               const action = running ? "stop" : "start";
@@ -135,7 +143,7 @@ export default function ProxySettings({
         {status?.supportsSystemProxy === false
           ? <p className="hint">
               {running && <>本机代理正在监听 <code>127.0.0.1:{status.runtime.port}</code>。请在需要使用代理的应用中手动填写这个地址。{" "}</>}
-              开启 macOS 系统代理需要已签名的 Gungun.app。
+              当前平台不支持自动设置系统代理。
             </p>
           : status?.system.error && <p role="alert" className="error-text">{status.system.error}</p>}
         {network.loading && <p role="status" className="hint">正在读取网络服务…</p>}

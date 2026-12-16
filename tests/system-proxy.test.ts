@@ -146,6 +146,20 @@ describe("系统代理事务编排（模拟辅助程序，不能替代 macOS 实
     );
     expect(f.controller.snapshot().enabled).toBe(false);
   });
+  it("首次查询主网络为空时等到主服务出现再启动", async () => {
+    const f = fixture();
+    const request = f.adapter.request.bind(f.adapter);
+    let attempts = 0;
+    f.adapter.request = async <T>(action: string, input?: Record<string, unknown>) => {
+      if (action === "services" && ++attempts === 1)
+        return [{ id: "usb", name: "USB", active: false, proxies: {} }] as T;
+      return request<T>(action, input);
+    };
+    await expect(f.controller.enable(active, [], undefined, 10808)).resolves.toBe("enabled");
+    expect(attempts).toBe(2);
+    expect(f.runtime.start).toHaveBeenCalledTimes(1);
+    await f.controller.disable();
+  });
   it("未找到主网络服务时不启动核心或写入系统代理", async () => {
     const f = fixture();
     const request = f.adapter.request.bind(f.adapter);

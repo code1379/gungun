@@ -33,12 +33,13 @@ pnpm test:desktop
 ## 功能
 
 - 公网 / NAT VPS、密码首次登录后安装 SSH 主密钥、跳板机与 Tailscale 地址；独立 SSH config。
+- VMess 客户端支持 TCP、WebSocket、gRPC 和可选 TLS，跟随本机选择的 Mihomo 或 sing-box。可导入导出 VMess v2 分享链接、Base64 订阅和 Mihomo YAML。外部订阅更新会汇总跳过的未知协议，没有可用节点时保留原分组。
 - fq 管理 sing-box 六协议，协议独立 DIRECT / WARP 出站；Caddy 网站反向代理。
 - Cloudflare Global API Key 留在 Mac；部署时选择 Zone，管理 DNS、CDN 回源端口与每 VPS 固定 Tunnel。
 - VPS 保留证书私钥，Mac 处理 Let's Encrypt DNS-01、部署和续期。
 - VPS SSH 手动同步、外部订阅、手动节点、动态 Tag 聚合。
 - 按原节点 ID 引用的多跳链式代理、逐跳诊断、完整链路测速与 Mihomo 导出。
-- 当前 Tag 的多主机真实延迟 / 速度测试；优选 IP 只修改本机节点 Address。
+- 当前 Tag 的多主机真实延迟 / 速度测试；优选 IP 绑定到具体节点的本机入口，保留原始地址。
 - 持久化任务、远程配置备份 / 预检查 / 应用 / 验证 / 失败回滚。
 - 字段级帮助、官方文档快捷入口与应用内帮助中心。
 
@@ -58,7 +59,7 @@ Cloudflare、真实 VPS、NAT 映射、Apple 签名与公证等外部条件及�
 
 - 一级 Cloudflare 导航：账号 / Zone、DNS 查询与增删改、固定 Tunnel 与 VPS 映射和路由管理、Edge 证书查询 / 覆盖检查、Origin Rules 增删改、启停及排序。外部资源修改需要额外确认，陈旧快照拒绝覆盖；部署和资源页面共用规则与写入队列。
 - 底栏显示活动节点或链路，并提供系统代理开关。开启时按需启动 sing-box，默认监听 `127.0.0.1:16666`。核心日志位于「设置 → 本机代理 → 代理诊断」。
-- macOS 系统代理：SMAppService 特权辅助程序、受代码签名及代码哈希校验的 XPC、完整网络代理快照、写前恢复日志、心跳看护和外部修改冲突保护。开发模式可以运行本机核心并只读查看网络服务；系统代理辅助程序需要位于已签名的 `.app` 中，并在 macOS 后台项目中获准运行。用户已确认基本授权、开启、重复开关及关闭恢复通过，异常退出 / 重启 / 多网络服务 / PAC 场景仍待专项验证。
+- macOS 系统代理：SMAppService 特权辅助程序、受代码签名及代码哈希校验的 XPC、完整网络代理快照、写前恢复日志、心跳看护和外部修改冲突保护。开发模式复用已签名的 Gungun.app 后台助手。首次使用前运行 `pnpm package:mac:dir`，将 `release/mac-arm64/Gungun.app` 复制到内置磁盘的 `~/Applications`，避免外接盘未挂载或重新打包时后台助手无法启动，在开发版中开启系统代理并按提示允许后台运行。之后切换和重启均复用已批准的助手。旧版遗留的代理恢复记录仍由原 Swift 进程处理，可能需要一次网络授权。打包版使用已签名的应用中的辅助程序，需在 macOS 后台项目中获准运行。用户已确认基本授权、开启、重复开关及关闭恢复通过，异常退出 / 重启 / 多网络服务 / PAC 场景仍待专项验证。
 
 新增检查命令：
 
@@ -74,3 +75,15 @@ pnpm test:macos-bundle       # 在 Mac 检查最终 .app 与原生产物签名�
 可用 `pnpm package:mac:dir` 自动完成生产构建、资源完整性检查、本地 ad-hoc 签名及最终应用签名校验；此命令不生成 DMG、不上传资产，不提交 Apple 公证。若本机 pnpm 提示包管理器记录过期，运行 `pnpm setup:install --no-frozen-lockfile` 同步锁文件（保留安装脚本的代理处理）。`test:macos-helper` 同时检查 Swift 助手和 Objective-C++ 注册模块；注册由 Electron 主进程调用 SMAppService，打包时把模块、助手和 LaunchDaemon 放入同一个 app 并纳入签名。用户已在 Mac 本地构建应用并确认注册 / 批准和系统代理基本流程可用；未生成 DMG 或启动 GitHub Actions。完整实测状态、真机步骤和已知限制见[测试报告](docs/测试报告.md)。
 
 本地 `.app` 重建前先用 ⌘Q 退出旧实例；`pnpm dev` 的输出不等于完整生产构建。`pnpm test:desktop-build` 可独立检查打包前资源，Mac 实际启动仍需单独验收。
+
+## 参考项目与致谢
+
+| 项目（GitHub 地址） | 参考内容 | 当前状态 |
+| --- | --- | --- |
+| [byJoey/dun](https://github.com/byJoey/dun) | Go 远程管理、多协议部署、伪装网站、证书管理 | 早期主要参考 |
+| [yonggekkk/argosbx](https://github.com/yonggekkk/argosbx) | sing-box 部署、Argo Tunnel、Cloudflare CDN、WARP 出站 | 早期主要参考 |
+| [XIU2/CloudflareSpeedTest](https://github.com/XIU2/CloudflareSpeedTest) | Cloudflare 优选 IP、延迟及下载速度测试 | 已集成 CFST 工具 |
+| [xmwengxing/CFPilot](https://github.com/xmwengxing/CFPilot) | Cloudflare 真连接优选、WebSocket 握手验证与测速方案 | 优选 IP 设计参考 |
+| [KJGX66F/HomeGuardian](https://github.com/KJGX66F/HomeGuardian) | VPN Gate 多源清单、按主机名推测节点类型、并发验证并优先提供首个可用出口 | 已在 VPN Gate 链式组中参考实现 |
+
+VPN Gate 的清单回退和候选验证分别参考 HomeGuardian 的 [core.go](https://github.com/KJGX66F/HomeGuardian/blob/f42794a224eba0d156fd7eb843db13355ba05125/core.go#L21-L108) 和 [guardian.go](https://github.com/KJGX66F/HomeGuardian/blob/f42794a224eba0d156fd7eb843db13355ba05125/guardian.go#L1941-L2030)。备用数据来自 [GeorgeXie2333/vpngate-list-mirror](https://github.com/GeorgeXie2333/vpngate-list-mirror)，本地清单转换脚本改编自 [erick-hj010/vpngate-auto-sub](https://github.com/erick-hj010/vpngate-auto-sub/tree/389459a989b88833c107774815bc1dc923b56984)。详见[链式组使用说明](docs/使用说明.md#vpn-gate-链式组)和[优选 IP 设计对照](docs/代理组与智能分流设计方案.md#611-与-cfpilot-的对照)。

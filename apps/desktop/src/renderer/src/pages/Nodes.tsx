@@ -4,12 +4,15 @@ import { SubscriptionExport, type SubscriptionExportRequest } from "../component
 import VpnGate from "../components/VpnGate";
 import { useEffect, useState } from "react";
 import { randomUUID } from "../utils";
-import { Plus, MoreHorizontal, ArrowUp, ArrowDown, Download, Upload, RefreshCw, Gauge, Activity, Workflow, Search, Pencil, Trash2, Layers, Tag as TagIcon, Rss, Server } from "lucide-react";
-import { validateChain, formatWireGuardConfig, nodeSchema, parseWireGuardConfig, preferredIPTag, resolveTag, type Chain, type ProxyNode, type Tag, type TestResult } from "@gungun/domain";
+import { Plus, MoreHorizontal, ArrowUp, ArrowDown, ArrowUpDown, Download, Upload, RefreshCw, Gauge, Activity, Workflow, Search, Pencil, Trash2, Layers, Tag as TagIcon, Rss, Server } from "lucide-react";
+import { validateChain, formatWireGuardConfig, nodeSchema, parseWireGuardConfig, preferredIPConnection, resolveTag, type Chain, type ProxyNode, type Tag, type TestResult } from "@gungun/domain";
+import { subscriptionURL } from "./subscription-url";
+import { nodeComparator, type NodeSort } from "./node-sort";
 import { useApp } from "../api";
 import { Badge, Button, Confirm, Empty, Field, Modal, PageHeader, protocolLabels, Checkbox, Select, Input, Table, TableHeader, TableRow, TableHead, TableBody, TableCell, Textarea } from "../components/ui";
+const clientLabels: Record<string, string> = { ...protocolLabels, vmess: "VMess" };
 const nodeProtocolLabel = (protocol: ProxyNode["protocol"]) =>
-  protocol === "wireguard" ? "WireGuard" : protocolLabels[protocol];
+  protocol === "wireguard" ? "WireGuard" : clientLabels[protocol];
 
 export default function Nodes() {
   const { data, call, run } = useApp();
@@ -27,7 +30,7 @@ export default function Nodes() {
     changeGroup(id);
     updateSearch("");
   };
-  const [sort, setSort] = useState<"name" | "latency" | "speed">("name");
+  const [sort, setSort] = useState<NodeSort>("name");
   const [editing, setEditing] = useState<ProxyNode | null>(null);
   const [wireGuardConfig, setWireGuardConfig] = useState("");
   const closeNodeEditor = () => {
@@ -73,6 +76,9 @@ export default function Nodes() {
   }, [menu]);
 
   if (!data) return null;
+  const subscription = subscriptionURL(importText ?? "");
+  const existingSubscription = subscription && data.tags.find(t =>
+    t.kind === "subscription" && subscriptionURL(t.url)?.href === subscription.href);
   const isChain = tagId === "chains";
   let nodes: ProxyNode[] = [];
   try {
@@ -81,13 +87,25 @@ export default function Nodes() {
     nodes = [];
   }
   const subjects: (ProxyNode | Chain)[] = isChain ? data.chains : nodes;
-  const result = (id: string): TestResult | undefined =>
-    data.results.find(
-      (r) =>
-        r.subjectId === id &&
-        r.kind === (isChain ? "chain" : "node") &&
-        r.sourceId === displaySource,
+  const results = new Map<string, TestResult>();
+  for (const r of data.results) {
+    if (r.kind === (isChain ? "chain" : "node") && r.sourceId === displaySource && !results.has(r.subjectId))
+      results.set(r.subjectId, r);
+  }
+  function sortHeader(label: string, asc: NodeSort, desc: NodeSort, first: NodeSort) {
+    const order = sort === asc ? "ascending" : sort === desc ? "descending" : "none";
+    const Icon = sort === asc ? ArrowUp : sort === desc ? ArrowDown : ArrowUpDown;
+    const next = sort === asc ? desc : sort === desc ? asc : first;
+    return (
+      <TableHead aria-sort={order}>
+        <button type="button" className={`inline-flex cursor-pointer items-center gap-1 hover:text-primary ${order === "none" ? "" : "text-primary"}`}
+          title={label + (next === asc ? "从低到高" : "从高到低")}
+          onClick={() => setSort(next)}>
+          {label}<Icon size={13} aria-hidden />
+        </button>
+      </TableHead>
     );
+  }
   const query = search.trim().toLowerCase();
   const nodeById = new Map(data.nodes.map((node) => [node.id, node]));
   const matchesNode = (node: ProxyNode) =>
@@ -102,16 +120,8 @@ export default function Nodes() {
         return node && matchesNode(node);
       });
     })
-    .sort((a, b) =>
-      sort === "name"
-        ? a.name.localeCompare(b.name)
-        : sort === "latency"
-          ? (result(a.id)?.latencyMs ?? Infinity) -
-            (result(b.id)?.latencyMs ?? Infinity)
-          : (result(b.id)?.speedMBps ?? -1) - (result(a.id)?.speedMBps ?? -1),
-    );
+    .sort(nodeComparator(sort, results));
   const currentTag = data.tags.find((t) => t.id === tagId);
-  const isPreferredIPGroup = tagId === preferredIPTag.id;
   const visibleIds = new Set(visible.map((subject) => subject.id));
   const checkedIds = selectedIds.filter((id) => visibleIds.has(id));
   const selectedCount = checkedIds.length;
@@ -127,14 +137,6 @@ export default function Nodes() {
       groupName: batchSubjectIds ? scopeLabel : groupName,
     });
   };
-  const addFromPreferredIPPool = (
-    <Button disabled={pendingAction !== null} onClick={() => setExportRequest({
-      tagId: "all", format: "mihomo", poolOnly: true, groupName: preferredIPTag.name,
-    })}>
-      <Plus size={14} />
-      从优选池添加
-    </Button>
-  );
   const activeTests = (data.nodeTests ?? []).flatMap((progress) => {
     const task = data.tasks.find((task) => task.id === progress.taskId);
     return task && isTaskActive(task) ? [{ progress, task }] : [];
@@ -160,7 +162,7 @@ export default function Nodes() {
   };
   const addNode = () => {
     let target = currentTag;
-    if (!target || target.kind === "aggregate" || target.kind === "preferred-ip")
+    if (!target || target.kind === "aggregate")
       target = data.tags.find((t) => t.kind === "manual");
     runAction("add-node", async () => {
       if (!target) {
@@ -213,7 +215,7 @@ export default function Nodes() {
     <>
       <PageHeader
         title="节点与订阅"
-        description="点击「选用」或双击行切换节点，底栏控制本机代理和系统代理。"
+        description="管理原始节点与订阅。选用单节点或链路会退出代理组分流。"
         actions={
           <>
             <VpnGate />
@@ -306,14 +308,16 @@ export default function Nodes() {
           />
         </div>
         <Select
-          className="inline-select"
+          className="inline-select w-auto min-w-32"
           value={sort}
           onValueChange={(value) => setSort(value as typeof sort)}
           aria-label="排序"
         >
           <option value="name">按名称</option>
-          <option value="latency">延迟从低到高</option>
+          <option value="latency">真延迟从低到高</option>
+          <option value="latency-desc">真延迟从高到低</option>
           <option value="speed">速度从高到低</option>
+          <option value="speed-asc">速度从低到高</option>
         </Select>
         <span className="grow" />
         {currentTag?.kind === "subscription" && (
@@ -331,25 +335,13 @@ export default function Nodes() {
             更新订阅
           </Button>
         )}
-        {currentTag && currentTag.kind !== "vps" && currentTag.kind !== "preferred-ip" && (
+        {currentTag && currentTag.kind !== "vps" && (
           <Button variant="ghost" onClick={() => setTag(currentTag)}>
             <Pencil size={14} />
             分组设置
           </Button>
         )}
-        {!isChain && (
-          <Button onClick={() => setImportText("")}>
-            <Upload size={14} />
-            导入
-          </Button>
-        )}
-        {isPreferredIPGroup && addFromPreferredIPPool}
-        <Button variant="ghost" size="sm" disabled={!visible.length || pendingAction !== null} onClick={openExport}>
-          <Download size={14} />导出
-        </Button>
-      </div>
-      <div className="test-toolbar">
-        <div className="actions">
+        <div className="flex items-center gap-1">
           <Button size="sm" variant="ghost"
             onClick={() => {
               void test(false, batchSubjectIds);
@@ -370,7 +362,18 @@ export default function Nodes() {
             <Gauge size={15} />
             测速
           </Button>
+          {!isChain && (
+            <Button onClick={() => setImportText("")}>
+              <Upload size={14} />
+              导入
+            </Button>
+          )}
+          <Button variant="ghost" size="sm" disabled={!visible.length || pendingAction !== null} onClick={openExport}>
+            <Download size={14} />导出
+          </Button>
         </div>
+      </div>
+      <div className="test-toolbar">
         <div className="actions">
           <span className="muted text-xs">{scopeLabel} · 并发 {data.settings.concurrency}</span>
           {selectedCount > 0 && <>
@@ -418,7 +421,7 @@ export default function Nodes() {
         <span className="grow" />
         <span className="muted">显示来源</span>
         <Select
-          className="inline-select"
+          className="inline-select w-auto min-w-32"
           aria-label="显示来源"
           value={displaySource}
           onValueChange={(value) => setDisplaySource(value)}
@@ -433,10 +436,10 @@ export default function Nodes() {
       </div>}
       {exportRequest && <SubscriptionExport request={exportRequest} close={() => setExportRequest(null)} onImported={() => {
         setExportRequest(null);
-        setTagId(preferredIPTag.id);
+        setTagId("all");
       }} />}
       {visible.length ? (
-        <div className="table-wrap">
+        <div className="table-wrap [&>[data-slot=table-container]]:overflow-visible">
           <Table className="node-table">
             <TableHeader>
               <TableRow>
@@ -453,14 +456,15 @@ export default function Nodes() {
                 <TableHead>当前选择</TableHead>
                 <TableHead>{isChain ? "链路名称" : "节点名称"}</TableHead>
                 <TableHead>{isChain ? "连接顺序" : "协议 / 地址"}</TableHead>
-                <TableHead>真连接延迟</TableHead>
-                <TableHead>下载速度</TableHead>
+                {sortHeader("真连接延迟", "latency", "latency-desc", "latency")}
+                {sortHeader("下载速度", "speed-asc", "speed", "speed")}
                 <TableHead aria-label="操作" />
               </TableRow>
             </TableHeader>
             <TableBody>
               {visible.map((n) => {
-                const r = result(n.id);
+                const r = results.get(n.id);
+                const entry = data.entries?.find(e => e.nodeId === n.id);
                 const testing = rowTests.get(n.id);
                 const checked = selectedIds.includes(n.id);
                 const active = activeId === n.id;
@@ -470,7 +474,7 @@ export default function Nodes() {
                     key={n.id}
                     data-state={checked ? "selected" : undefined}
                     aria-current={active || undefined}
-                    onDoubleClick={() => activate(n.id)}
+                    onDoubleClick={() => setDetails(n.id)}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       setMenu({
@@ -531,8 +535,23 @@ export default function Nodes() {
                       ) : (
                         <>
                           <span>{nodeProtocolLabel(n.protocol)}</span>
+                          {entry?.mode === "fixed" && <Badge tone="blue">固定 IP</Badge>}
+                          {preferredIPConnection(n) && (
+                            <span className="ml-2 inline-flex rounded-md bg-muted p-0.5" onDoubleClick={e => e.stopPropagation()}>
+                              {(["自动优选", "原始地址"] as const).map((label, index) => {
+                                const selected = index === 0 ? entry?.mode === "auto" : !entry;
+                                return <button key={label} type="button" aria-pressed={selected}
+                                  aria-label={label + " · " + n.name} disabled={!!pendingAction || (index === 1 && !entry)}
+                                  className="cursor-pointer rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:text-primary aria-pressed:bg-background aria-pressed:text-primary aria-pressed:shadow-sm"
+                                  onClick={() => runAction("entry:" + n.id, () => call(index ? "clearEntry" : "autoEntry", n.id),
+                                    index ? "已恢复原始地址" : "已应用实测延迟最低的入口")}>
+                                  {pendingAction === "entry:" + n.id && !index ? "测试中…" : label}
+                                </button>;
+                              })}
+                            </span>
+                          )}
                           <small className="address">
-                            {n.address}:{n.port}
+                            {entry?.address ?? n.address}:{n.port}
                           </small>
                         </>
                       )}
@@ -555,7 +574,7 @@ export default function Nodes() {
                     <TableCell>
                       {testing?.speed ? (
                         <span className="text-primary">{testing.label}</span>
-                      ) : r?.speedMBps != null ? (
+                      ) : !r?.error && r?.speedMBps != null ? (
                         `${r.speedMBps.toFixed(2)} MB/s`
                       ) : (
                         <span className="muted">—</span>
@@ -607,12 +626,9 @@ export default function Nodes() {
           试试其他名称、地址或协议。
         </Empty>
       ) : (
-        <Empty title={isChain ? "创建第一条代理链" : "这个分组还没有节点"}
-          action={isPreferredIPGroup && subjects.length === 0 ? addFromPreferredIPPool : undefined}>
+        <Empty title={isChain ? "创建第一条代理链" : "这个分组还没有节点"}>
           {isChain
             ? "选择已有节点作为第一跳和最终出口，可以调整连接顺序。"
-            : isPreferredIPGroup
-            ? "预览已验证的优选入口，再选择导入或导出。"
             : "从 VPS 手动同步、更新外部订阅，或导入节点分享链接。"}
         </Empty>
       )}
@@ -838,12 +854,12 @@ export default function Nodes() {
                   if (f.key === "uuid")
                     return (
                       editing.protocol.startsWith("vless") ||
-                      editing.protocol === "tuic"
+                      editing.protocol === "tuic" || editing.protocol === "vmess"
                     );
                   if (f.key === "password")
-                    return !editing.protocol.startsWith("vless");
+                    return !editing.protocol.startsWith("vless") && !editing.vmess;
                   if (f.key === "host" || f.key === "path")
-                    return editing.protocol === "vless-ws";
+                    return editing.protocol === "vless-ws" || editing.vmess?.network === "ws";
                   return editing.protocol === "vless-reality";
                 })
                 .map((f) => (
@@ -874,19 +890,51 @@ export default function Nodes() {
                       setEditing({
                         ...editing,
                         protocol: value as ProxyNode["protocol"],
+                        vmess: value === "vmess" ? {
+                          network: "tcp", cipher: "auto", alterId: 0, serviceName: "",
+                        } : undefined,
                         access:
                           value === "vless-ws"
                             ? editing.access
                             : "direct",
                       })}
                   >
-                    {Object.entries(protocolLabels).map(([id, label]) => (
+                    {Object.entries(clientLabels).map(([id, label]) => (
                       <option key={id} value={id}>
                         {label}
                       </option>
                     ))}
                   </Select>
                 </Field>
+              )}
+              {editing.vmess && (
+                <>
+                  <Field label="传输方式">
+                    <Select value={editing.vmess.network} onValueChange={(network) =>
+                      setEditing({ ...editing, vmess: { ...editing.vmess!, network: network as "tcp" | "ws" | "grpc" } })}>
+                      <option value="tcp">TCP</option>
+                      <option value="ws">WebSocket</option>
+                      <option value="grpc">gRPC</option>
+                    </Select>
+                  </Field>
+                  {editing.vmess.network === "grpc" && (
+                    <Field label="gRPC 服务名">
+                      <Input value={editing.vmess.serviceName} onChange={(e) =>
+                        setEditing({ ...editing, vmess: { ...editing.vmess!, serviceName: e.target.value } })} />
+                    </Field>
+                  )}
+                  <Field label="加密方式">
+                    <Select value={editing.vmess.cipher} onValueChange={(cipher) =>
+                      setEditing({ ...editing, vmess: { ...editing.vmess!, cipher: cipher as NonNullable<ProxyNode["vmess"]>["cipher"] } })}>
+                      {["auto", "aes-128-gcm", "chacha20-poly1305", "none", "zero"].map((c) =>
+                        <option key={c} value={c}>{c}</option>)}
+                    </Select>
+                  </Field>
+                  <Field label="Alter ID">
+                    <Input type="number" min={0} max={65535} value={editing.vmess.alterId} onChange={(e) =>
+                      setEditing({ ...editing, vmess: { ...editing.vmess!, alterId: Number(e.target.value) } })} />
+                  </Field>
+                </>
               )}
               {editing.protocol === "vless-ws" && (
                 <Field
@@ -995,7 +1043,7 @@ export default function Nodes() {
                     setEditing({ ...editing, tagId: value })}
                 >
                   {data.tags
-                    .filter((t) => t.kind !== "aggregate" && (t.id !== preferredIPTag.id || editing.tagId === t.id))
+                    .filter((t) => t.kind !== "aggregate")
                     .map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.name}
@@ -1104,7 +1152,8 @@ export default function Nodes() {
                   type="url"
                   required
                   value={tag.url}
-                  onChange={(e) => setTag({ ...tag, url: e.target.value })}
+                  placeholder="HTTPS 地址或其 Base64 编码"
+                  onChange={(e) => setTag({ ...tag, url: subscriptionURL(e.target.value)?.href ?? e.target.value })}
                 />
               </Field>
             )}
@@ -1141,11 +1190,11 @@ export default function Nodes() {
         open={importText !== null}
         onClose={() => setImportText(null)}
         title="导入节点"
-        description="支持 WireGuard .conf、分享链接、V2Ray Base64 和 Mihomo YAML。"
+        description="支持订阅地址及其 Base64 编码、分享链接、V2Ray Base64、Mihomo YAML 和 WireGuard .conf。"
         footer={
           <>
             <Button type="button" loading={pendingAction === "import-file"} disabled={pendingAction !== null} onClick={() => runAction("import-file", async () => { const text = await call<string | null>("importFile"); if (text) setImportText(text); })}>从文件读取</Button>
-            <Button form="nodes-import-form" type="submit" variant="default" loading={pendingAction === "import"} disabled={pendingAction !== null}>{pendingAction === "import" ? "导入中…" : "导入"}</Button>
+            <Button form="nodes-import-form" type="submit" variant="default" loading={pendingAction === "import"} disabled={pendingAction !== null}>{pendingAction === "import" ? "导入中…" : subscription ? (existingSubscription ? "更新订阅" : "添加订阅") : "导入"}</Button>
           </>
         }
       >
@@ -1154,9 +1203,22 @@ export default function Nodes() {
             id="nodes-import-form"
             onSubmit={(e) => {
               e.preventDefault();
+              if (subscription) {
+                runAction("import", async () => {
+                  const target = existingSubscription ?? {
+                    id: randomUUID(), kind: "subscription", tagIds: [],
+                    name: subscription.hostname.slice(0, 80), url: subscription.href,
+                  };
+                  if (!existingSubscription) await call("saveTag", target);
+                  await pageTasks.submit("updateSubscription", target.id);
+                  setTagId(target.id);
+                  setImportText(null);
+                }, "订阅更新任务已加入队列");
+                return;
+              }
               runAction("import", async () => {
                 let target = currentTag;
-                if (!target || target.kind === "aggregate" || target.kind === "preferred-ip") {
+                if (!target || target.kind === "aggregate") {
                   target = data.tags.find((t) => t.kind === "manual");
                   if (!target) {
                     target = {
@@ -1185,11 +1247,17 @@ export default function Nodes() {
                 rows={10}
                 value={importText}
                 onChange={(e) => setImportText(e.target.value)}
-                placeholder="粘贴 WireGuard 配置、节点分享链接或订阅内容"
+                placeholder="粘贴订阅地址、Base64、节点分享链接或配置"
                 spellCheck={false}
                 autoComplete="off"
               />
             </Field>
+            {subscription && (
+              <p role="status" className="mt-2 break-all text-xs text-muted-foreground">
+                已识别订阅地址 {subscription.origin}。
+                {existingSubscription ? "将更新已有订阅分组。" : "将新建独立分组并下载节点。"}
+              </p>
+            )}
           </form>
         )}
       </Modal>

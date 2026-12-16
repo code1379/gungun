@@ -10,12 +10,14 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { createServer, createConnection, type AddressInfo } from "node:net";
-import { settingsDefaults, vpnGateConfig, type ActiveProxy, type Chain, type LocalCore, type ProxyNode, type VpnGateRoute } from "@gungun/domain";
+import { settingsDefaults, vpnGateConfig, type ActiveProxy, type Chain, type LocalCore, type ProxyNode, type VpnGateRoute, type ServiceConnections } from "@gungun/domain";
 import { tunConfig, verifyTun } from "./tun";
+import { gateController } from "./gate-controller";
 import { createCoreReadiness } from "./core-readiness";
 import { checkCoreVersion, coreCommand, localCoreConfig } from "./local-core";
 const exec = promisify(execFile);
 export type { ActiveProxy } from "@gungun/domain";
+export type RuntimeRoute = VpnGateRoute | { build: (port: number) => Record<string,unknown>; secrets?: string[]; exitLabels?: Record<string,string> };
 export interface RuntimeStatus {
   tun?: boolean;
   state: "stopped" | "starting" | "running" | "switching" | "error";
@@ -60,6 +62,8 @@ interface Running {
   active: ActiveProxy;
   port: number;
   secrets: string[];
+  exitLabels?: Record<string,string>;
+  controller?: Awaited<ReturnType<typeof gateController>>;
   intentional: boolean;
   exited: Promise<void>;
 }
@@ -82,9 +86,25 @@ export class LocalRuntime {
     private directory: string,
     private notify = () => {},
     private supervisor?: string,
-    private verifyURL?: () => string,
     private selectedCore: () => LocalCore = () => "sing-box",
   ) {}
+  async serviceConnections(): Promise<ServiceConnections> {
+    const run = this.running;
+    const empty = { video: [], youtube: [], ai: [] };
+    if (!run || this.status.state !== "running") return {state:"stopped", ...empty};
+    if (!run.controller || !run.exitLabels) return {state:"unsupported", ...empty};
+    try {
+      const current = await run.controller.connections(run.exitLabels);
+      if (run === this.running && this.status.state === "running") return current;
+    } catch { /* Do not expose controller responses or stale results. */ }
+    return {state:"unavailable", ...empty};
+  }
+  async gateSelections() {
+    const run = this.running;
+    if (!run?.controller || this.status.state !== "running") return {};
+    const selections = await run.controller.read();
+    return run===this.running ? selections : {};
+  }
   snapshot(): RuntimeStatus {
     return { ...this.status, tun: !!this.running?.tunHelper, logs: [...this.status.logs] };
   }
@@ -98,11 +118,11 @@ export class LocalRuntime {
     nodes: ProxyNode[],
     chain: Chain | undefined,
     port: number,
-    vpnGate?: VpnGateRoute,
+    route?: RuntimeRoute,
   ) {
-    return this.exclusive(() => this.switch(active, nodes, chain, port, vpnGate, this.running?.tunHelper));
+    return this.exclusive(() => this.switch(active, nodes, chain, port, route, this.running?.tunHelper));
   }
-  setTun(active: ActiveProxy, nodes: ProxyNode[], chain: Chain | undefined, port: number, route: VpnGateRoute | undefined, helper?: string) {
+  setTun(active: ActiveProxy, nodes: ProxyNode[], chain: Chain | undefined, port: number, route: RuntimeRoute | undefined, helper?: string) {
     return this.exclusive(() => this.switch(active, nodes, chain, port, route, helper));
   }
   private emit() {
@@ -129,6 +149,7 @@ export class LocalRuntime {
     active: ActiveProxy,
     port: number,
     secrets: string[],
+    exitLabels?: Record<string,string>,
     tunHelper?: string,
   ) {
     await this.initialize();
@@ -138,8 +159,10 @@ export class LocalRuntime {
     await chmod(this.directory, 0o700);
     const dir = await mkdtemp(join(this.directory, "run-"));
     let probe: Awaited<ReturnType<typeof createCoreReadiness>> | undefined;
+    let controller: Running["controller"];
     try {
       const runtimeConfig: Record<string, unknown> = structuredClone(tunHelper ? tunConfig(config) : config);
+      if(engine==="mihomo" && active.kind==="policy") controller=await gateController(runtimeConfig);
       probe = await createCoreReadiness(runtimeConfig, engine);
       const command = coreCommand(engine, dir);
       // JSON is a YAML subset and keeps configuration serialization identical across engines.
@@ -160,14 +183,17 @@ export class LocalRuntime {
         command,
         dir,
         config,
+        exitLabels,
         tunHelper,
-        stopProbe: probe.close,
+        controller,
+        stopProbe: async () => {await Promise.all([probe?.close(),controller?.close()]);},
         waitReady: probe.wait,
         active,
         port,
         secrets,
       };
     } catch (error) {
+      await controller?.close();
       await probe?.close();
       await rm(dir, { recursive: true, force: true });
       throw error;
@@ -263,30 +289,6 @@ export class LocalRuntime {
         }
         await new Promise((r) => setTimeout(r, 30));
       }
-      if (this.verifyURL) {
-        const checkingPool = prepared.active.kind === "vpnGate";
-        await exec(
-          "/usr/bin/curl",
-          [
-            "--silent",
-            "--fail",
-            "--max-time",
-            checkingPool ? "5" : "15",
-            ...(checkingPool ? ["--retry", "3", "--retry-all-errors", "--retry-delay", "1", "--retry-max-time", "15"] : []),
-            "--noproxy",
-            "",
-            "--proxy",
-            `socks5h://127.0.0.1:${prepared.port}`,
-            "--output",
-            "/dev/null",
-            "--",
-            this.verifyURL(),
-          ],
-          { timeout: checkingPool ? 21000 : 17000, maxBuffer: 8192 },
-        ).catch(() => {
-          throw new Error("节点真实代理连接验证失败");
-        });
-      }
       if (exited) throw new Error("核心在启动验证期间退出");
       return run;
     } catch (error) {
@@ -326,17 +328,17 @@ export class LocalRuntime {
     nodes: ProxyNode[],
     chain: Chain | undefined,
     port: number,
-    vpnGate?: VpnGateRoute,
+    route?: RuntimeRoute,
     tunHelper?: string,
   ) {
     const engine = this.selectedCore();
     if (tunHelper && (engine !== "mihomo" || process.platform !== "darwin" || process.arch !== "arm64"))
       throw new Error("TUN 模式需要 Apple Silicon macOS 和 Mihomo");
+    const vpnGate = route && "profile" in route ? route : undefined;
     if (vpnGate && engine !== "mihomo") throw new Error("请先在「设置 → 本机代理」选择 mihomo");
-    const config = (listenPort: number) => vpnGate
-      ? vpnGateConfig(vpnGate.profile, nodes[0], vpnGate.exit, listenPort)
-      : localCoreConfig[engine](nodes, chain, listenPort);
-    const base = config(port);
+    const base = route && "build" in route ? route.build(port) : vpnGate
+      ? vpnGateConfig(vpnGate.profile, nodes[0], vpnGate.exit, port)
+      : localCoreConfig[engine](nodes, chain, port);
     const secrets = nodes.flatMap((n) => [
       n.password,
       n.uuid,
@@ -345,28 +347,17 @@ export class LocalRuntime {
       n.wireguard?.privateKey ?? "",
       n.wireguard?.preSharedKey ?? "",
     ]);
+    if (route && "build" in route && route.secrets) secrets.push(...route.secrets);
     if (vpnGate) secrets.push(...vpnGate.profile.candidates.flatMap(({ proxy }) => proxy.key?.split(/\r?\n/) ?? []));
     const old = this.running;
     this.status.state = old ? "switching" : "starting";
     this.status.error = "";
     this.emit();
     let candidate: Awaited<ReturnType<LocalRuntime["prepare"]>> | undefined;
-    let trial: Running | undefined;
     try {
-      // Validate and exercise a candidate on a separate port before interrupting the working core.
-      const trialPort = await availablePort();
-      trial = await this.launch(
-        await this.prepare(
-          engine,
-          config(trialPort),
-          active,
-          trialPort,
-          secrets,
-        ),
-      );
-      await this.dispose(trial);
-      trial = undefined;
-      candidate = await this.prepare(engine, base, active, port, secrets, tunHelper);
+      // Check the final config before stopping the old core. Only local readiness
+      // gates startup. Remote reachability belongs to explicit probes and groups.
+      candidate = await this.prepare(engine, base, active, port, secrets, route && "build" in route ? route.exitLabels : undefined, tunHelper);
       if (!old || old.port !== port) await availablePort(port);
       if (old) {
         old.intentional = true;
@@ -389,7 +380,6 @@ export class LocalRuntime {
       this.emit();
       return this.snapshot();
     } catch (error) {
-      if (trial) await this.dispose(trial);
       if (candidate) {
         await candidate.stopProbe();
         await rm(candidate.dir, { recursive: true, force: true });
@@ -407,6 +397,7 @@ export class LocalRuntime {
               old.active,
               old.port,
               old.secrets,
+              old.exitLabels,
               old.tunHelper,
             ),
           );

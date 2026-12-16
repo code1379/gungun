@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { preferredIPTag, type SubscriptionExportOptions, type SubscriptionExportPreview } from "@gungun/domain";
+import { type SubscriptionExportOptions, type SubscriptionExportPreview } from "@gungun/domain";
 import { useApp } from "../api";
 import {
   Button, Checkbox, Field, Input, Modal, Select, Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
@@ -20,7 +20,7 @@ export function SubscriptionExport({ request, close, onImported }: {
 }) {
   const { call, data, run } = useApp();
   const [source, setSource] = useState<SubscriptionExportOptions["source"]>(
-    request.tagId === "chains" || request.tagId === preferredIPTag.id ? "original" : "preferred",
+    request.tagId === "chains" ? "original" : "preferred",
   );
   const [limit, setLimit] = useState("1");
   const [format, setFormat] = useState(request.format);
@@ -80,21 +80,22 @@ export function SubscriptionExport({ request, close, onImported }: {
       } finally {
         setSubmitting(null);
       }
-    }, action === "import" ? "已导入到「优选 IP」分组" :
+    }, action === "import" ? "已绑定到原始节点，未生成副本" :
       format === "base64" ? "已复制 V2Ray Base64 订阅到剪贴板" : "");
   };
 
   return (
-    <Modal open title={poolOnly ? "从优选池添加" : "订阅导出预览"} description={groupScope ? undefined : groupName} onClose={() => { if (!submitting) close(); }}
+    <Modal open title={poolOnly ? "优选池预览" : "订阅导出预览"} description={groupScope ? undefined : groupName} onClose={() => { if (!submitting) close(); }}
       footer={<>
         <Button disabled={!!submitting} onClick={close}>取消</Button>
-        {poolOnly && <Button disabled={!count || !!submitting} loading={submitting === "import"} onClick={() => submit("import")}>
-          导入到优选 IP 分组
+        {poolOnly && <Button disabled={!count || !!submitting || entriesPerNode!==1} loading={submitting === "import"} onClick={() => submit("import")}>
+          绑定到原节点
         </Button>}
         <Button variant="default" loading={submitting === "export"} disabled={!count || !!submitting} onClick={() => submit("export")}>
           {format === "mihomo" ? "导出 Mihomo" : "复制 Base64"}
         </Button>
       </>}>
+      {poolOnly && <p className="hint">绑定将替换预览中每个节点的入口偏好，保留原始地址。每节点多个入口仅支持导出。</p>}
       {!poolOnly && !isChain && (
         <div className="mb-4 grid gap-2">
           <Field label="导出范围">
