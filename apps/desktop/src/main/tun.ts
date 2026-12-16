@@ -20,6 +20,18 @@ export function tunConfig(base: Record<string, unknown>) {
   return {
     ...base,
     ipv6: true,
+    // Cached browser addresses and encrypted DNS can bypass Fake-IP.
+    // Recover the hostname for both rule matching and the upstream dial.
+    sniffer: {
+      enable: true,
+      "parse-pure-ip": true,
+      "override-destination": true,
+      sniff: { TLS: { ports: [443] }, QUIC: { ports: [443] } },
+      "skip-dst-address": [
+        "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+        "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10",
+      ],
+    },
     tun: {
       enable: true,
       stack: "gvisor",

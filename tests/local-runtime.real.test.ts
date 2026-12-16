@@ -603,3 +603,41 @@ it.skipIf(!process.env.MIHOMO_BINARY || process.platform !== "darwin" || process
     }
   },
 );
+
+it.skipIf(!process.env.MIHOMO_BINARY)("TUN 规则从缓存 IP 的 TLS 请求恢复 ChatGPT 域名并命中美国组", async () => {
+  const { tunConfig } = await import("../apps/desktop/src/main/tun");
+  const runtime = new LocalRuntime(async () => process.env.MIHOMO_BINARY!,
+    join(dir, "tun-host"), undefined, supervisor, () => "mihomo");
+  const upstream = createServer();
+  const targets: string[] = [];
+  upstream.on("connect", (req, socket) => {
+    targets.push(req.url ?? "");
+    socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+  });
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  const port = (upstream.address() as import("node:net").AddressInfo).port;
+  try {
+    await runtime.start({ kind: "policy", id: "main" }, [], undefined, listenPort, {
+      build: listen => {
+        // Feed an IP-only connection via SOCKS5 without changing the host routes.
+        const config: Record<string, unknown> = tunConfig({
+          "mixed-port": listen, "bind-address": "127.0.0.1", mode: "rule",
+          proxies: [{ name: "us", type: "http", server: "127.0.0.1", port }],
+          "proxy-groups": [{ name: "policy-region-US", type: "select", proxies: ["us"] }],
+          rules: ["DOMAIN-SUFFIX,chatgpt.com,policy-region-US", "MATCH,REJECT"],
+        });
+        delete config.tun;
+        return config;
+      },
+    });
+    await expect(exec("/usr/bin/curl", [
+      "--noproxy", "", "--proxy", "socks5://127.0.0.1:" + listenPort,
+      "--resolve", "chatgpt.com:443:192.0.2.1", "--max-time", "4", "https://chatgpt.com/",
+    ])).rejects.toThrow();
+    expect(targets).toContain("chatgpt.com:443");
+  } finally {
+    await runtime.stop();
+    upstream.close();
+  }
+});
