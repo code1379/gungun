@@ -156,8 +156,15 @@ private final class Tunnel {
         guard ifIndex > 0 else { try fail("utun 未就绪") }
         try networkCommand("/sbin/ifconfig", [device, "inet", "198.18.0.1", "198.18.0.2", "netmask", "255.255.255.252", "mtu", "1500", "up"])
         try networkCommand("/sbin/ifconfig", [device, "inet6", "fdfe:dcba:9876::1", "prefixlen", "126", "alias"])
-        // Never replace a default route. Interface-scoped routes disappear with the fd.
-        for prefix in ["0.0.0.0/1", "128.0.0.0/1"] {
+        // Darwin falls back to a lookup of 0.0.0.0 for interface-bound
+        // sockets. A 0/1 route shadows that lookup and breaks the core's
+        // physical IPv4 egress. Cover unicast without 0/8 or loopback.
+        for prefix in [
+            "1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/5",
+            "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/3", "96.0.0.0/4",
+            "112.0.0.0/5", "120.0.0.0/6", "124.0.0.0/7", "126.0.0.0/8",
+            "128.0.0.0/2", "192.0.0.0/3",
+        ] {
             try networkCommand("/sbin/route", ["-n", "add", "-net", prefix, "-interface", device])
         }
         try networkCommand("/sbin/route", ["-n", "add", "-inet6", "2000::/3", "-interface", device])
