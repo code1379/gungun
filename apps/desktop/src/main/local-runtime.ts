@@ -11,11 +11,13 @@ import {
 import { join } from "node:path";
 import { createServer, createConnection, type AddressInfo } from "node:net";
 import { settingsDefaults, vpnGateConfig, type ActiveProxy, type Chain, type LocalCore, type ProxyNode, type VpnGateRoute } from "@gungun/domain";
+import { tunConfig, verifyTun } from "./tun";
 import { createCoreReadiness } from "./core-readiness";
 import { checkCoreVersion, coreCommand, localCoreConfig } from "./local-core";
 const exec = promisify(execFile);
 export type { ActiveProxy } from "@gungun/domain";
 export interface RuntimeStatus {
+  tun?: boolean;
   state: "stopped" | "starting" | "running" | "switching" | "error";
   port: number;
   active: ActiveProxy | null;
@@ -49,6 +51,7 @@ export function redactLog(line: string, secrets: string[] = []) {
     );
 }
 interface Running {
+  tunHelper?: string;
   engine: LocalCore;
   child: ChildProcess;
   dir: string;
@@ -83,7 +86,7 @@ export class LocalRuntime {
     private selectedCore: () => LocalCore = () => "sing-box",
   ) {}
   snapshot(): RuntimeStatus {
-    return { ...this.status, logs: [...this.status.logs] };
+    return { ...this.status, tun: !!this.running?.tunHelper, logs: [...this.status.logs] };
   }
   exclusive<T>(job: () => Promise<T>): Promise<T> {
     const task = this.queue.then(job);
@@ -97,7 +100,10 @@ export class LocalRuntime {
     port: number,
     vpnGate?: VpnGateRoute,
   ) {
-    return this.exclusive(() => this.switch(active, nodes, chain, port, vpnGate));
+    return this.exclusive(() => this.switch(active, nodes, chain, port, vpnGate, this.running?.tunHelper));
+  }
+  setTun(active: ActiveProxy, nodes: ProxyNode[], chain: Chain | undefined, port: number, route: VpnGateRoute | undefined, helper?: string) {
+    return this.exclusive(() => this.switch(active, nodes, chain, port, route, helper));
   }
   private emit() {
     this.notify();
@@ -123,6 +129,7 @@ export class LocalRuntime {
     active: ActiveProxy,
     port: number,
     secrets: string[],
+    tunHelper?: string,
   ) {
     await this.initialize();
     const core = await this.core(engine);
@@ -132,7 +139,7 @@ export class LocalRuntime {
     const dir = await mkdtemp(join(this.directory, "run-"));
     let probe: Awaited<ReturnType<typeof createCoreReadiness>> | undefined;
     try {
-      const runtimeConfig = structuredClone(config);
+      const runtimeConfig: Record<string, unknown> = structuredClone(tunHelper ? tunConfig(config) : config);
       probe = await createCoreReadiness(runtimeConfig, engine);
       const command = coreCommand(engine, dir);
       // JSON is a YAML subset and keeps configuration serialization identical across engines.
@@ -153,6 +160,7 @@ export class LocalRuntime {
         command,
         dir,
         config,
+        tunHelper,
         stopProbe: probe.close,
         waitReady: probe.wait,
         active,
@@ -167,12 +175,14 @@ export class LocalRuntime {
   }
   private async launch(prepared: Awaited<ReturnType<LocalRuntime["prepare"]>>) {
     const { start: args, env } = prepared.command;
+    const executable = prepared.tunHelper ?? prepared.core;
+    const parameters = prepared.tunHelper ? ["tun", prepared.core, ...args] : args;
     const child = this.supervisor
-      ? spawn(process.execPath, [this.supervisor, prepared.core, ...args], {
+      ? spawn(process.execPath, [this.supervisor, executable, ...parameters], {
           env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
           stdio: ["pipe", "pipe", "pipe"],
         })
-      : spawn(prepared.core, args, { env, stdio: ["pipe", "pipe", "pipe"] });
+      : spawn(executable, parameters, { env, stdio: ["pipe", "pipe", "pipe"] });
     const run: Running = {
       ...prepared,
       child,
@@ -190,6 +200,7 @@ export class LocalRuntime {
         resolve();
       });
     });
+    let tunnelError: string | undefined;
     for (const stream of [child.stdout, child.stderr]) {
       let pending = "";
       stream?.on("data", (b: Buffer) => {
@@ -198,6 +209,10 @@ export class LocalRuntime {
         pending = lines.pop() || "";
         // Core logs are line-based; keep fragments together so split credentials are redacted.
         if (lines.length) {
+          if (prepared.tunHelper && stream === child.stderr) {
+            const message = lines.find(line => line.startsWith("TUN: "));
+            if (message) tunnelError = redactLog(message, prepared.secrets);
+          }
           this.status.logs = [
             ...this.status.logs,
             ...lines.map((line) => redactLog(line + "\n", prepared.secrets)),
@@ -234,6 +249,7 @@ export class LocalRuntime {
     });
     try {
       await prepared.waitReady(() => exited);
+      if (prepared.tunHelper) await verifyTun();
       // The private direct probe checks routing independently from an unreachable node.
       const deadline = Date.now() + 5000;
       while (true) {
@@ -275,6 +291,7 @@ export class LocalRuntime {
       return run;
     } catch (error) {
       await this.dispose(run);
+      if (tunnelError) throw new Error(tunnelError);
       throw error;
     }
   }
@@ -310,8 +327,11 @@ export class LocalRuntime {
     chain: Chain | undefined,
     port: number,
     vpnGate?: VpnGateRoute,
+    tunHelper?: string,
   ) {
     const engine = this.selectedCore();
+    if (tunHelper && (engine !== "mihomo" || process.platform !== "darwin" || process.arch !== "arm64"))
+      throw new Error("TUN 模式需要 Apple Silicon macOS 和 Mihomo");
     if (vpnGate && engine !== "mihomo") throw new Error("请先在「设置 → 本机代理」选择 mihomo");
     const config = (listenPort: number) => vpnGate
       ? vpnGateConfig(vpnGate.profile, nodes[0], vpnGate.exit, listenPort)
@@ -346,7 +366,7 @@ export class LocalRuntime {
       );
       await this.dispose(trial);
       trial = undefined;
-      candidate = await this.prepare(engine, base, active, port, secrets);
+      candidate = await this.prepare(engine, base, active, port, secrets, tunHelper);
       if (!old || old.port !== port) await availablePort(port);
       if (old) {
         old.intentional = true;
@@ -387,6 +407,7 @@ export class LocalRuntime {
               old.active,
               old.port,
               old.secrets,
+              old.tunHelper,
             ),
           );
           this.running = restored;

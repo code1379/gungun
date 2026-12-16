@@ -175,7 +175,7 @@ export default function ProxySettings({
         </Button>
       </details>
       <Modal open={logsOpen} onClose={() => setLogsOpen(false)} wide title="本机核心日志">
-        {running && <p className="hint">正在运行 {status.runtime.core} {status.runtime.version}</p>}
+        {running && <p className="hint">正在运行 {status.runtime.tun && "TUN · "}{status.runtime.core} {status.runtime.version}</p>}
         <pre className="output max-h-96 overflow-auto">{status?.runtime.logs.join("") || "暂无运行日志"}</pre>
         <p className="hint">日志保留本次应用会话的最近内容，节点凭据会被脱敏。</p>
       </Modal>

@@ -2,11 +2,13 @@ import Foundation
 import SystemConfiguration
 import Security
 import Darwin
+import CryptoKit
 
 // One binary serves as the signed XPC client and the root launch daemon.
 let serviceName = "io.gungun.proxy-helper"
 @objc protocol ProxyProtocol {
     func request(_ data: Data, withReply reply: @escaping (Data) -> Void)
+    func openTunnel(withReply reply: @escaping (FileHandle?, String) -> Void)
 }
 struct ProxyError: Error, CustomStringConvertible {
     let description: String
@@ -65,7 +67,91 @@ struct Journal {
     var error: String = ""
     var json: [String: Any] { ["uid": uid, "service": service, "original": original, "applied": applied, "port": port, "conflict": conflict, "error": error] }
 }
+#if !DEVELOPMENT_PROXY
+// Only a kernel-allocated interface and fixed routes cross the privilege boundary.
+// No user-supplied path, binary or configuration is executed by the daemon.
+private func networkCommand(_ path: String, _ arguments: [String]) throws {
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: path)
+    task.arguments = arguments
+    task.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+    task.standardInput = FileHandle.nullDevice
+    task.standardOutput = FileHandle.nullDevice
+    task.standardError = FileHandle.nullDevice
+    try task.run()
+    task.waitUntilExit()
+    guard task.terminationStatus == 0 else { try fail("TUN 网络配置失败，请检查其他 VPN 或冲突路由") }
+}
+
+private final class Tunnel {
+    private var index: UInt32 = 0
+    var active: Bool { index != 0 }
+    private var name = ""
+    private var dns: SCDynamicStore?
+
+    func reap() {
+        if index != 0 && if_nametoindex(name) != index {
+            dns = nil // temporary DNS entry is tied to this store session
+            index = 0
+        }
+    }
+
+    func openFor(_ uid: uid_t) throws -> FileHandle {
+        var console: uid_t = 0
+        _ = SCDynamicStoreCopyConsoleUser(nil, &console, nil)
+        guard geteuid() == 0, uid != 0, uid == console else { try fail("仅当前登录用户可启用 TUN") }
+        reap()
+        guard index == 0 else { try fail("已有 Gungun TUN 正在运行") }
+        let fd = socket(AF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL)
+        guard fd >= 0 else { try fail("无法打开 utun 控制接口") }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        var info = ctl_info()
+        withUnsafeMutableBytes(of: &info.ctl_name) { buffer in
+            buffer.copyBytes(from: UTUN_CONTROL_NAME.utf8CString.map { UInt8(bitPattern: $0) })
+        }
+        // CTLIOCGINFO = _IOWR('N', 3, struct ctl_info), unavailable as a Swift macro.
+        let request = UInt(0xc0004e03) | UInt(MemoryLayout<ctl_info>.size << 16)
+        guard ioctl(fd, request, &info) == 0 else { try fail("无法读取 utun 控制信息") }
+        var address = sockaddr_ctl()
+        address.sc_len = UInt8(MemoryLayout<sockaddr_ctl>.size)
+        address.sc_family = UInt8(AF_SYSTEM)
+        address.ss_sysaddr = UInt16(AF_SYS_CONTROL)
+        address.sc_id = info.ctl_id
+        let connected = withUnsafePointer(to: &address) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_ctl>.size))
+            }
+        }
+        var bytes = [CChar](repeating: 0, count: Int(IFNAMSIZ))
+        var length = socklen_t(bytes.count)
+        guard connected == 0, getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_IFNAME, &bytes, &length) == 0 else { try fail("无法创建 utun 虚拟网卡") }
+        let device = String(cString: bytes)
+        guard device.hasPrefix("utun"), UInt32(device.dropFirst(4)) != nil else { try fail("utun 名称无效") }
+        let ifIndex = if_nametoindex(device)
+        guard ifIndex > 0 else { try fail("utun 未就绪") }
+        try networkCommand("/sbin/ifconfig", [device, "inet", "198.18.0.1", "198.18.0.2", "netmask", "255.255.255.252", "mtu", "1500", "up"])
+        try networkCommand("/sbin/ifconfig", [device, "inet6", "fdfe:dcba:9876::1", "prefixlen", "126", "alias"])
+        // Never replace a default route. Interface-scoped routes disappear with the fd.
+        for prefix in ["0.0.0.0/1", "128.0.0.0/1"] {
+            try networkCommand("/sbin/route", ["-n", "add", "-net", prefix, "-interface", device])
+        }
+        try networkCommand("/sbin/route", ["-n", "add", "-inet6", "2000::/3", "-interface", device])
+        let key = "State:/Network/Service/io.gungun.tun/DNS" as CFString
+        let values: [String: Any] = ["ServerAddresses": ["198.18.0.2"], "SupplementalMatchDomains": [""], "SupplementalMatchOrders": [1]]
+        guard let store = SCDynamicStoreCreate(nil, serviceName as CFString, nil, nil),
+              SCDynamicStoreAddTemporaryValue(store, key, values as CFDictionary) else { try fail("无法设置临时 TUN DNS") }
+        dns = store
+        index = ifIndex
+        name = device
+        return handle
+    }
+}
+#endif
 final class Engine {
+    #if !DEVELOPMENT_PROXY
+    fileprivate let tunnel = Tunnel()
+    #endif
     let queue = DispatchQueue(label: serviceName)
     let root = "/var/db/io.gungun.proxy-helper"
     var journals: [uid_t: Journal] = [:]
@@ -118,6 +204,9 @@ final class Engine {
         try clear(uid)
     }
     func watchdog() {
+        #if !DEVELOPMENT_PROXY
+        tunnel.reap()
+        #endif
         for uid in Array(journals.keys) {
             guard let journal = journals[uid], !journal.conflict else { continue }
             do {
@@ -138,6 +227,9 @@ final class Engine {
     func execute(_ input: [String: Any], uid: uid_t) throws -> Any {
         guard recoveryError.isEmpty else { try fail("恢复状态不可读取：\(recoveryError)") }
         guard let action = input["action"] as? String else { try fail("缺少操作") }
+        #if !DEVELOPMENT_PROXY
+        if action == "tunSupport" { return true }
+        #endif
         if action == "status" { return ["enabled": journals[uid] != nil && journals[uid]?.conflict == false, "conflict": journals[uid]?.conflict ?? false, "serviceId": journals[uid]?.service ?? "", "port": journals[uid]?.port ?? 0, "error": journals[uid]?.error ?? ""] as [String: Any] }
         if action == "lease" {
             guard journals[uid] != nil, journals[uid]?.conflict == false else { try fail("系统代理租约失效或设置已被修改") }
@@ -169,6 +261,12 @@ final class Engine {
                 return ["id": id, "name": name, "active": id == primary, "proxies": try config(try proxyProtocol(item))]
             }
         }
+        #if !DEVELOPMENT_PROXY
+        if action == "enable" {
+            tunnel.reap()
+            guard !tunnel.active else { try fail("请先关闭 TUN 模式") }
+        }
+        #endif
         guard action == "enable", let id = input["serviceId"] as? String, let port = input["port"] as? Int, (1024...65535).contains(port) else { try fail("无效的系统代理请求") }
         var consoleUID: uid_t = 0; var consoleGID: gid_t = 0
         _ = SCDynamicStoreCopyConsoleUser(nil, &consoleUID, &consoleGID)
@@ -203,6 +301,14 @@ final class Engine {
 final class Session: NSObject, ProxyProtocol {
     let engine: Engine; let uid: uid_t
     init(_ engine: Engine, _ uid: uid_t) { self.engine = engine; self.uid = uid }
+    func openTunnel(withReply reply: @escaping (FileHandle?, String) -> Void) {
+        engine.queue.async {
+            do {
+                guard self.engine.journals.isEmpty else { try fail("请先关闭系统代理") }
+                reply(try self.engine.tunnel.openFor(self.uid), "")
+            } catch { reply(nil, String(describing: error)) }
+        }
+    }
     func request(_ data: Data, withReply reply: @escaping (Data) -> Void) {
         engine.queue.async {
             do {
@@ -248,7 +354,7 @@ final class Listener: NSObject, NSXPCListenerDelegate {
         if mode == "register" || mode == "authorization" {
             try fail("请在 Gungun.app 设置中授权；SMAppService 必须由应用主进程调用")
         }
-        let input = FileHandle.standardInput.readDataToEndOfFile()
+        let input = mode == "tun" ? Data() : FileHandle.standardInput.readDataToEndOfFile()
         guard input.count <= 65536 else { try fail("请求过大") }
         let connection = NSXPCConnection(machServiceName: serviceName, options: .privileged)
         connection.remoteObjectInterface = NSXPCInterface(with: ProxyProtocol.self)
@@ -258,11 +364,35 @@ final class Listener: NSObject, NSXPCListenerDelegate {
         connection.invalidationHandler = { semaphore.signal() }
         connection.resume()
         let remote = connection.remoteObjectProxyWithErrorHandler { _ in semaphore.signal() } as? ProxyProtocol
+        if mode == "tun" {
+            // The unprivileged bridge becomes Mihomo; supervision and signals keep the same PID.
+            let args = Array(CommandLine.arguments.dropFirst(2))
+            guard getuid() != 0, geteuid() == getuid(), args.count == 5,
+                  args[1] == "-d", args[3] == "-f", args[4] == args[2] + "/config.yaml",
+                  args[0].hasSuffix("/mihomo-darwin-arm64") else { try fail("TUN 核心启动参数无效") }
+            // Match the arm64 v1.19.35 executable pinned by local-core.ts.
+            let core = URL(fileURLWithPath: args[0])
+            let digest = SHA256.hash(data: try Data(contentsOf: core, options: .mappedIfSafe))
+            guard digest.map({ String(format: "%02x", $0) }).joined() == "059cdc6ea7b10b4fdbf61be6541160a833a095f53ba1618aec3363a8c37c0f05"
+            else { try fail("TUN 需要官方 Mihomo 1.19.35 arm64 内核") }
+            var descriptor: FileHandle?
+            var reason = "无法连接 TUN 助手，请更新已安装的 Gungun.app"
+            remote?.openTunnel { file, message in descriptor = file; reason = message; semaphore.signal() }
+            guard semaphore.wait(timeout: .now() + 10) == .success, let file = descriptor else { try fail(reason) }
+            connection.invalidate()
+            var argv = args.map { strdup($0) } + [nil]
+            guard dup2(file.fileDescriptor, 99) == 99, fcntl(99, F_SETFD, 0) == 0 else { try fail("无法传递 TUN 接口") }
+            execv(args[0], &argv)
+            try fail("无法启动 TUN 核心")
+        }
         remote?.request(input) { data in result = data; semaphore.signal() }
         _ = semaphore.wait(timeout: .now() + 15)
         connection.invalidate()
         print(String(data: result, encoding: .utf8)!)
-    } catch { print(String(data: encode(["ok": false, "error": String(describing: error)]), encoding: .utf8)!) }
+    } catch {
+        if mode == "tun" { fputs("TUN: \(error)\n", stderr); exit(1) }
+        print(String(data: encode(["ok": false, "error": String(describing: error)]), encoding: .utf8)!)
+    }
 }
 if CommandLine.arguments.contains("daemon") {
     guard geteuid() == 0 else { exit(1) }

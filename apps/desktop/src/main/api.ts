@@ -285,6 +285,7 @@ export class API {
         const status = {
           runtime: this.proxy.runtime.snapshot(),
           system: this.proxy.snapshot(),
+          supportsTun: process.platform === "darwin" && process.arch === "arm64" && !!this.helperBinary,
           supportsSystemProxy: !!this.helperBinary,
         };
         if (!options?.includeRegistration || !this.helperBinary) return status;
@@ -357,12 +358,25 @@ export class API {
         s.saveLocal("activeProxy", active); this.notify(); return true;
       }
       case "localProxyAction": {
-        const q = z.object({ action: z.enum(["start", "stop", "restart", "enableSystem", "disableSystem"]), serviceId: z.string().optional() }).parse(input);
+        const q = z.object({ action: z.enum(["start", "stop", "restart", "enableSystem", "disableSystem", "enableTun", "disableTun"]), serviceId: z.string().optional() }).parse(input);
         if (q.action === "stop") { await this.proxy.stop(); return true; }
+        if (q.action === "disableTun") {
+          await this.proxy.disableTun(() => {
+            const active = s.local<ActiveProxy>("activeProxy");
+            if (!active) throw new Error("未选择活动节点");
+            const target = this.proxyTarget(active);
+            return [active, target.nodes, target.chain, s.settings().localProxyPort, target.vpnGate];
+          });
+          return true;
+        }
         if (q.action === "disableSystem") { await this.proxy.disable(); return true; }
         const active = s.local<ActiveProxy>("activeProxy");
         if (!active) throw new Error("请先在节点或链路右键菜单中设为活动节点");
         const target = this.proxyTarget(active);
+        if (q.action === "enableTun") {
+          if (s.settings().localCore !== "mihomo") throw new Error("请先在「设置 → 本机代理」选择 Mihomo 内核");
+          return this.proxy.enableTun(active, target.nodes, target.chain, s.settings().localProxyPort, target.vpnGate);
+        }
         if (q.action === "enableSystem") return this.proxy.enable(active, target.nodes, target.chain, s.settings().localProxyPort, q.serviceId, target.vpnGate);
         await this.proxy.start(active, target.nodes, target.chain, s.settings().localProxyPort, target.vpnGate);
         return true;

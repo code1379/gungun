@@ -12,11 +12,13 @@ import type {
 function fixture() {
   const calls: string[] = [];
   let state: RuntimeStatus["state"] = "stopped";
+  let tun = false;
   const runtime = {
+    setTun: vi.fn(async (...args: unknown[]) => { tun = !!args[5]; state = "running"; }),
     initialize: async () => {},
     onUnexpected: async () => {},
     snapshot: () => ({
-      state,
+      state, tun,
       port: 10808,
       active: { kind: "node", id: "node" },
     }),
@@ -25,6 +27,7 @@ function fixture() {
       state = "running";
     }),
     stop: vi.fn(async () => {
+      tun = false;
       calls.push("core-stop");
       state = "stopped";
     }),
@@ -37,6 +40,7 @@ function fixture() {
     error: "",
   };
   const adapter: ProxyAdapter = {
+    tunBinary: () => "/test/helper",
     authorize: async () => ({ status: "enabled", bundlePath: "/test/Gungun.app", plistPath: "/test/daemon.plist" }),
     request: async <T>(action: string) => {
       calls.push(action);
@@ -219,5 +223,40 @@ describe("系统代理事务编排（模拟辅助程序，不能替代 macOS 实
       f.controller.enable(active, [], undefined, 10808, "wifi"),
     ).rejects.toThrow();
     expect(f.runtime.start).not.toHaveBeenCalled();
+  });
+});
+
+describe("TUN 与系统代理", () => {
+  it("互斥，关闭 TUN 时释放随模式启动的核心", async () => {
+    const { controller, runtime } = fixture();
+    await controller.enableTun(active, [], undefined, 10808);
+    expect(runtime.setTun).toHaveBeenCalledWith(active, [], undefined, 10808, undefined, "/test/helper");
+    await expect(controller.enable(active, [], undefined, 10808)).rejects.toThrow("请先关闭 TUN");
+    await controller.disableTun(() => { throw new Error("无需目标"); });
+    expect(runtime.stop).toHaveBeenCalledOnce();
+    await controller.enable(active, [], undefined, 10808);
+    await expect(controller.enableTun(active, [], undefined, 10808)).rejects.toThrow("请先关闭系统代理");
+    await controller.disable();
+  });
+  it("保留独立监听，目标失效时也能关闭 TUN", async () => {
+    const { controller, runtime } = fixture();
+    await controller.start(active, [], undefined, 10808);
+    await controller.enableTun(active, [], undefined, 10808);
+    await controller.disableTun(() => [active, [], undefined, 10808]);
+    expect(runtime.snapshot()).toMatchObject({ state: "running", tun: false });
+    await controller.enableTun(active, [], undefined, 10808);
+    await expect(controller.disableTun(() => { throw new Error("目标已删除"); })).rejects.toThrow("已关闭 TUN");
+    expect(runtime.snapshot()).toMatchObject({ state: "stopped", tun: false });
+  });
+  it("助手过旧或等待批准时不打断已有核心", async () => {
+    const { controller, runtime, adapter } = fixture();
+    await controller.start(active, [], undefined, 10808);
+    adapter.tunBinary = undefined;
+    await expect(controller.enableTun(active, [], undefined, 10808)).rejects.toThrow("更新");
+    adapter.request = async () => { throw new ProxyHelperUnavailable(); };
+    adapter.authorize = async () => ({ status: "requiresApproval", bundlePath: "/test", plistPath: "/test" });
+    expect(await controller.enableTun(active, [], undefined, 10808)).toBe("requiresApproval");
+    expect(runtime.setTun).not.toHaveBeenCalled();
+    expect(runtime.stop).not.toHaveBeenCalled();
   });
 });

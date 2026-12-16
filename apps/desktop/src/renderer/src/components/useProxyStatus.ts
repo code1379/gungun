@@ -7,6 +7,7 @@ import { useApp } from "../api";
 export interface ProxyStatus {
   runtime: RuntimeStatus;
   system: SystemProxyStatus;
+  supportsTun?: boolean;
   supportsSystemProxy: boolean;
   registration?: { state: MacProxyServiceStatus; error?: string };
 }

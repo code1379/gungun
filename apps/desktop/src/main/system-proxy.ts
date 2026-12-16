@@ -33,6 +33,7 @@ const networkServiceSchema = z.object({
   proxies: z.record(z.string(), z.unknown()),
 });
 export interface ProxyAdapter {
+  tunBinary?(): string | undefined;
   request<T>(action: string, input?: Record<string, unknown>): Promise<T>;
   authorize(repairIfUnloaded?: boolean): Promise<MacProxyRegistration>;
 }
@@ -45,6 +46,7 @@ export class MacProxyAdapter implements ProxyAdapter {
       NetworkService[]
     > = readMacNetworkServices,
   ) {}
+  tunBinary() { return this.binary; }
   private call<T>(mode: string, input?: unknown): Promise<T> {
     if (process.platform !== "darwin")
       return Promise.reject(
@@ -239,6 +241,46 @@ export class ProxyController {
     }
     this.notify();
   }
+  private authorizedStatus() {
+      return this.readStatus().catch(async (error: unknown) => {
+        if (!(error instanceof ProxyHelperUnavailable)) throw error;
+        const registration = await this.adapter.authorize(true);
+        if (registration.status === "requiresApproval") return null;
+        try {
+          return await this.readStatus();
+        } catch (error) {
+          if (!(error instanceof ProxyHelperUnavailable)) throw error;
+          throw new Error("macOS 已允许辅助程序，但仍无法连接。请确认登记的 Gungun.app 所在磁盘已挂载，再到设置中修复辅助程序。", { cause: error });
+        }
+      });
+  }
+  enableTun(active: ActiveProxy, nodes: ProxyNode[], chain: Chain | undefined, port: number, route?: VpnGateRoute) {
+    return this.exclusive(async (): Promise<"enabled" | "requiresApproval"> => {
+      if (this.runtime.snapshot().tun) return "enabled";
+      const current = await this.authorizedStatus();
+      if (!current) return "requiresApproval";
+      this.status = current;
+      if (current.conflict || current.enabled) throw new Error("请先关闭系统代理并处理代理冲突");
+      const helper = this.adapter.tunBinary?.();
+      if (!helper || await this.adapter.request("tunSupport").catch(() => false) !== true)
+        throw new Error("后台助手不支持 TUN，请更新已安装的 Gungun.app 并重新启动后台助手");
+      await this.runtime.setTun(active, nodes, chain, port, route, helper);
+      return "enabled";
+    });
+  }
+  disableTun(target: () => [ActiveProxy, ProxyNode[], Chain | undefined, number, VpnGateRoute?]) {
+    return this.exclusive(async () => {
+      if (!this.runtime.snapshot().tun) return;
+      if (!this.independent) return this.runtime.stop();
+      try {
+        await this.runtime.setTun(...target());
+      } catch (error) {
+        this.independent = false;
+        await this.runtime.stop();
+        throw new Error("已关闭 TUN，无法恢复本机监听：" + String(error));
+      }
+    });
+  }
   enable(
     active: ActiveProxy,
     nodes: ProxyNode[],
@@ -248,17 +290,8 @@ export class ProxyController {
     vpnGate?: VpnGateRoute,
   ) {
     return this.exclusive(async (): Promise<"enabled" | "requiresApproval"> => {
-      const current = await this.readStatus().catch(async (error: unknown) => {
-        if (!(error instanceof ProxyHelperUnavailable)) throw error;
-        const registration = await this.adapter.authorize(true);
-        if (registration.status === "requiresApproval") return null;
-        try {
-          return await this.readStatus();
-        } catch (error) {
-          if (!(error instanceof ProxyHelperUnavailable)) throw error;
-          throw new Error("macOS 已允许辅助程序，但仍无法连接。请完全退出其他 Gungun 窗口，再重试系统代理。", { cause: error });
-        }
-      });
+      if (this.runtime.snapshot().tun) throw new Error("请先关闭 TUN 模式");
+      const current = await this.authorizedStatus();
       if (!current) return "requiresApproval";
       this.status = current;
       if (current.conflict)
@@ -313,6 +346,7 @@ export class ProxyController {
   }
   disable() {
     return this.exclusive(async () => {
+      if (this.runtime.snapshot().tun) return;
       await this.restore();
       if (!this.independent) await this.runtime.stop();
     });

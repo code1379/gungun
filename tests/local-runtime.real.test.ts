@@ -423,3 +423,22 @@ it.skipIf(!process.env.MIHOMO_BINARY)("通过指定前置拉取 HTTPS 清单并�
     await new Promise<void>((done) => index.close(() => done()));
   }
 });
+
+it.skipIf(!process.env.MIHOMO_BINARY || process.platform !== "darwin" || process.arch !== "arm64")(
+  "TUN 助手失败后恢复真实 Mihomo 本机监听和流量",
+  async () => {
+    const client = new LocalRuntime(async () => process.env.MIHOMO_BINARY!,
+      join(dir, "tun-rollback"), undefined, supervisor, undefined, () => "mihomo");
+    const helper = join(dir, "unavailable-helper");
+    await writeFile(helper, "#!/bin/sh\necho 'TUN: 测试助手不可用' >&2\nexit 1\n", { mode: 0o700 });
+    try {
+      await client.start(active, [node()], undefined, listenPort);
+      await expect(client.setTun(active, [node()], undefined, listenPort, undefined, helper))
+        .rejects.toThrow("测试助手不可用");
+      expect(client.snapshot()).toMatchObject({ state: "running", tun: false });
+      expect(await proxyRequest(listenPort, "http")).toBe("actual-local-proxy");
+    } finally {
+      await client.stop();
+    }
+  },
+);
