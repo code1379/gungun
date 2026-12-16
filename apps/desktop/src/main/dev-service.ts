@@ -93,16 +93,27 @@ export class DevelopmentService implements ProxyAdapter {
     }
     this.recovery?.close?.();
     this.recovery = undefined;
-    try {
-      this.pending ??= this.connect();
-      this.active = await this.pending;
-      return await this.active.request<T>(action, input);
-    } catch (error) {
-      if (!this.active || error instanceof ProxyHelperUnavailable) {
-        this.pending = undefined;
-        this.active = undefined;
+    // After an upgrade, probe the signed clients again once. Never replay
+    // network changes, registration or lease operations.
+    let retry = action === "status" && !!this.active;
+    for (;;) {
+      const connection = this.pending ??= this.connect();
+      try {
+        this.active = await connection;
+        return await this.active.request<T>(action, input);
+      } catch (error) {
+        const unavailable = error instanceof ProxyHelperUnavailable;
+        if (this.pending === connection && (!this.active || unavailable)) {
+          if (this.active) {
+            this.active.close?.();
+            this.selectedBundle = undefined;
+          }
+          this.pending = undefined;
+          this.active = undefined;
+        }
+        if (!retry || !unavailable) throw error;
+        retry = false;
       }
-      throw error;
     }
   }
 

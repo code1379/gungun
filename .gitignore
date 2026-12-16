@@ -11,3 +11,5 @@ playwright-report/
 apps/desktop/build/icon.png
 
 .tools/
+
+.DS_Store

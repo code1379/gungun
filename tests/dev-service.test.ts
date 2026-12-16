@@ -97,3 +97,41 @@ it.runIf(process.env.GUNGUN_CHECK_ACTIVE_SERVICE === "1")("本机已登记助手
     service.close();
   }
 });
+
+it("升级常驻助手后重新发现匹配的签名客户端，并用它判断 TUN 能力", async () => {
+  let upgraded = false;
+  const enroll = vi.fn();
+  const service = new DevelopmentService(
+    () => ["/old", "/new"],
+    { pending: () => false, adapter: {} as ProxyAdapter },
+    async () => {},
+    bundle => ({
+      tunBinary: () => bundle + "/helper",
+      request: async <T>(action: string) => {
+        if (upgraded !== (bundle === "/new")) throw new ProxyHelperUnavailable();
+        return (action === "status" || upgraded) as T;
+      },
+      authorize: enroll,
+    }), enroll, async () => false,
+  );
+  await service.request("status");
+  expect(service.tunBinary()).toBe("/old/helper");
+  upgraded = true;
+  await service.request("status");
+  expect(await service.request("tunSupport")).toBe(true);
+  expect(service.tunBinary()).toBe("/new/helper");
+  expect(enroll).not.toHaveBeenCalled();
+});
+
+it.runIf(process.env.GUNGUN_CHECK_TUN_SERVICE === "1")("开发版通过已登记的签名客户端读取 TUN 能力", async () => {
+  const { developmentService } = await import("../apps/desktop/src/main/dev-service");
+  const { resolve } = await import("node:path");
+  const service = developmentService(resolve("native/macos/ProxyHelper.swift"), "/dev/null");
+  try {
+    await service.request("status");
+    expect(await service.request("tunSupport")).toBe(true);
+    expect(service.tunBinary()).toMatch(/\/Contents\/MacOS\/gungun-proxy-helper$/);
+  } finally {
+    service.close();
+  }
+});
