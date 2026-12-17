@@ -679,3 +679,39 @@ it.skipIf(!process.env.MIHOMO_BINARY)("TUN 的 VPS IPv6 管理端口在默认拒
     endpoint.close();
   }
 });
+
+it.skipIf(!process.env.MIHOMO_BINARY)("Mihomo 中国大陆规则匹配域名和双栈地址，保留自定义优先级", async () => {
+  const { chinaProviders } = await import("../packages/domain/src/china");
+  const client = new LocalRuntime(async () => process.env.MIHOMO_BINARY!,
+    join(dir, "cn-rules"), undefined, supervisor, () => "mihomo");
+  const upstream = createServer();
+  upstream.on("connect", (_req, socket) => {
+    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    socket.once("data", () => socket.end("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nmatched-cn"));
+  });
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  const port = (upstream.address() as import("node:net").AddressInfo).port;
+  try {
+    await client.start({ kind: "policy", id: "main" }, [], undefined, listenPort, {
+      build: listen => ({
+        "mixed-port": listen, "bind-address": "127.0.0.1", mode: "rule", ipv6: true,
+        proxies: [{ name: "cn", type: "http", server: "127.0.0.1", port }],
+        "rule-providers": chinaProviders(),
+        rules: ["DOMAIN,override.baidu.com,REJECT", "RULE-SET,cn-domain,cn",
+          "RULE-SET,cn-ip,cn,no-resolve", "MATCH,REJECT"],
+      }),
+    });
+    const request = (host: string) => exec("/usr/bin/curl", [
+      "--disable", "--silent", "--fail", "--noproxy", "", "--proxy",
+      "socks5h://127.0.0.1:" + listenPort, "--max-time", "3", "http://" + host + "/",
+    ]);
+    for (const host of ["www.baidu.com", "223.5.5.5", "[2400:3200::1]"])
+      expect((await request(host)).stdout).toBe("matched-cn");
+    for (const host of ["override.baidu.com", "example.org", "8.8.8.8"])
+      await expect(request(host)).rejects.toThrow();
+  } finally {
+    await client.stop();
+    upstream.close();
+  }
+});

@@ -8,3 +8,5 @@ export * from "./vpn-gate";
 export * from "./wireguard";
 export * from "./policy";
 export * from "./regions";
+
+export * from "./china";

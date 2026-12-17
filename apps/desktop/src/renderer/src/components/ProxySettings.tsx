@@ -25,6 +25,7 @@ export default function ProxySettings({
   onPortChange: (port: number | "") => void;
 }) {
   const { data, call, run } = useApp();
+  const geo = data?.geoFiles;
   const network = useNetworkServices();
   const services = network.services;
   const [busy, setBusy] = useState(false);
@@ -71,6 +72,26 @@ export default function ProxySettings({
           />
         </Field>
       </div>
+      {geo && <div className="my-4 flex flex-wrap items-center gap-2 border-y py-3">
+        <div className="min-w-0 flex-1">
+          <strong>GeoFiles · 中国大陆</strong>
+          <p className="hint">
+            {geo.updatedAt ? "更新于 " + new Date(geo.updatedAt).toLocaleString() : "应用内置"}
+            {" · "}{geo.domains.toLocaleString()} 个域名 · {geo.ipv4.toLocaleString()} 个 IPv4 网段 · {geo.ipv6.toLocaleString()} 个 IPv6 网段
+          </p>
+          <p className="hint">来源为 MetaCubeX。更新后自动应用，使用该规则时连接可能短暂中断。</p>
+        </div>
+        {(["check", "update"] as const).map(action => (
+          <Button key={action} type="button" size="sm" disabled={coreBusy}
+            loading={busyAction === "geo-" + action}
+            onClick={() => execute("geo-" + action, async () => {
+              setResult(await call<string>("updateGeoFiles", action === "update"));
+            })}>
+            {action === "check" ? "仅检查" : "检查并更新"}
+          </Button>
+        ))}
+      </div>}
+      {result && <p role="status" className="hint py-2">{result}</p>}
       {status?.developmentProxy ? (
         <p className="hint">开发版复用签名版 Gungun.app 的后台助手。首次开启时请允许后台运行，后续开关会复用授权。请保留已登记的应用。</p>
       ) : status?.supportsSystemProxy === false ? (
@@ -134,11 +155,6 @@ export default function ProxySettings({
         </div>
         {registration?.state === "requiresApproval" &&
           <p className="hint">请在 macOS「系统设置 → 通用 → 登录项与扩展」中允许 Gungun 的后台辅助程序。</p>}
-        {result && (
-          <p role="status" className="hint py-2">
-            {result}
-          </p>
-        )}
         {status?.runtime.error && <p role="alert" className="error-text">{status.runtime.error}</p>}
         {status?.supportsSystemProxy === false
           ? <p className="hint">

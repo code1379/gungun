@@ -45,3 +45,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+
+## China routing data
+
+The offline domain suffixes and IP prefixes in packages/domain/src/china.json
+are a JSON repackaging of the two lists below, in their original order.
+- https://github.com/MetaCubeX/meta-rules-dat/blob/meta/geo/geosite/cn.list
+- https://github.com/MetaCubeX/meta-rules-dat/blob/meta/geo/geoip/cn.list
+- Project and source: https://github.com/MetaCubeX/meta-rules-dat
+- GNU General Public License v3.0, see meta-rules-LICENSE.txt.

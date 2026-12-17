@@ -339,6 +339,20 @@ export default function Proxies({
   const [filter, setFilter] = useState("");
   const [rule, setRule] = useState<PolicyRule & { preset?: (typeof serviceKeys)[number] }>();
   const [host, setHost] = useState("");
+  const [geoPreview, setGeoPreview] = useState<{ key: string; match?: boolean }>();
+  const previewHost = host.trim().toLowerCase().replace(/\.$/, "");
+  const previewKey = data?.geoFiles?.updatedAt && previewHost
+    ? data.geoFiles.digest + ":" + previewHost : "";
+  useEffect(() => {
+    if (!previewKey) return;
+    let current = true;
+    void call<boolean>("matchGeoFiles", previewHost).then(match => {
+      if (current) setGeoPreview({ key: previewKey, match });
+    }).catch(() => {
+      if (current) setGeoPreview({ key: previewKey });
+    });
+    return () => { current = false; };
+  }, [call, previewKey, previewHost]);
   const [pending, setPending] = useState<string[]>([]);
   const [gateAction, setGateAction] = useState("");
   const [busy, setBusy] = useState(false);
@@ -373,7 +387,7 @@ export default function Proxies({
     items.get(id)?.name ?? (id ? "成员失效" : "尚未选择");
   const targetName = (id: string) =>
     id === "REJECT" ? "拒绝" : id === "DIRECT" ? "直连" : label("group:" + id);
-  const matched = policyMatch(plan, host);
+  const matched = policyMatch(plan, host, previewKey ? geoPreview?.match : undefined);
   const matchedGroup = plan.groups.find(g => g.id === matched);
   const matchedEmpty = matchedGroup?.region && !members(matchedGroup, data).length;
   const results = new Map(
@@ -1297,13 +1311,14 @@ export default function Proxies({
           <div className="mb-4 flex items-center gap-3">
             <Input
               className="max-w-72"
-              placeholder="输入域名模拟匹配"
+              maxLength={255}
+              placeholder="输入域名或 IP 模拟匹配"
               aria-label="模拟域名"
               value={host}
               onChange={(e) => setHost(e.target.value)}
             />
             <span className="text-sm">
-              {host
+              {previewKey && geoPreview?.key !== previewKey ? "正在匹配…" : previewKey && geoPreview?.match === undefined ? "规则预览失败" : host
                 ? "命中 · " + targetName(matched) + (matchedEmpty ? " · 暂用默认代理" : "")
                 : plan.mode === "rule"
                   ? "从上到下首次匹配，未匹配时使用默认代理"
@@ -1315,7 +1330,7 @@ export default function Proxies({
               {serviceKeys.map(key => {
                 const service = services[key];
                 const preset = presets[key];
-                const domains = preset.domains ?? service.domains;
+                const domains = ("domains" in preset && preset.domains) || service.domains;
                 const target = plan.groups.find(g => g.id === preset.target);
                 const empty = target?.region && !members(target, data).length;
                 const change = (patch: Partial<typeof preset>) => save({ ...plan,
@@ -1328,26 +1343,27 @@ export default function Proxies({
                     <span className="ml-2 text-xs text-muted-foreground">
                       {!preset.enabled ? "已关闭" : plan.mode !== "rule" ? "当前模式跳过规则" : "规则出口 → " + targetName(preset.target)}
                     </span>
+                    {key === "cn" ? <p className="mt-1 text-xs text-muted-foreground">大陆域名及 IPv4、IPv6 网段 · 在其他网站规则之后匹配</p> :
                     <details className="mt-1 text-xs text-muted-foreground">
-                      <summary className="cursor-pointer">{domains.length} 个域名后缀 · {preset.domains ? "已自定义" : key === "youtube" ? "网页、视频和缩略图" : "ChatGPT、Claude、Gemini 等"}</summary>
+                      <summary className="cursor-pointer">{domains.length} 个域名后缀 · {"domains" in preset && preset.domains ? "已自定义" : key === "youtube" ? "网页、视频和缩略图" : "ChatGPT、Claude、Gemini 等"}</summary>
                       <p className="mt-2 break-words leading-6">{domains.join("、")}</p>
-                    </details>
+                    </details>}
                     {empty && preset.enabled && <small>该地区暂无节点，暂用默认代理</small>}
                   </div>
-                  <Button size="sm" disabled={busy} aria-label={service.name + "编辑规则"}
+                  {key !== "cn" && <Button size="sm" disabled={busy} aria-label={service.name + "编辑规则"}
                     onClick={() => {
                       setError("");
                       setRule({ id: key, preset: key, type: "suffix", target: preset.target, value: domains.join("\n") });
                     }}>
                     <Pencil size={14} /> 编辑
-                  </Button>
+                  </Button>}
                   <Select aria-label={service.name + "出口"} className="w-48" value={preset.target}
-                    disabled={busy} onValueChange={target => change({ target })}>{targets}</Select>
+                    disabled={busy} onValueChange={target => change({ target })}>{key === "cn" && <option value="DIRECT">直连</option>}{targets}</Select>
                   <Button size="sm" disabled={busy} aria-label={service.name + "添加多出口"}
                     onClick={() => openEditor({
                       ...defaultPolicy().groups[0], id: randomUUID(), source: "", favorite: false,
                       name: service.name + " · 多出口", strategy: data.settings.localCore === "mihomo" ? "fallback" : "url-test",
-                      members: ["group:" + preset.target],
+                      members: [preset.target === "DIRECT" ? "DIRECT" : "group:" + preset.target],
                     }, key)}>
                     <Plus size={14} /> 多出口
                   </Button>

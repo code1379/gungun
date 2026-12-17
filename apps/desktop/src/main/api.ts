@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GeoFiles } from "./geo-files";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
 import { readFile, writeFile, chmod } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -6,6 +7,7 @@ import { isIP } from "node:net";
 import { stringify } from "yaml";
 import { clipboard, dialog, shell } from "electron";
 import {
+  matchesChina, type ChinaRules,
   chainSchema, compilePolicy, defaultPolicy, withRegions, syncDefaultSelection, policySchema, validatePolicy, type Policy, type Entry,
   canonicalNode,
   exportBase64,
@@ -97,6 +99,7 @@ export class API {
   readonly retirement: VpsRetirement;
   readonly cloudflareIPOptimizer: CloudflareIPOptimizer;
   readonly proxy: ProxyController;
+  private readonly geoFiles: GeoFiles;
   private localCore: (core: LocalCore, download?: boolean) => Promise<string>;
   private readonly coreHelpers: string;
   private generatingVpnGate = false;
@@ -111,6 +114,7 @@ export class API {
     private readonly helperBinary?: string,
     private readonly devProxySource?: string,
   ) {
+    this.geoFiles = new GeoFiles(store);
     this.cloudflare = new CloudflareResources(store);
     this.cloudflareIPOptimizer = new CloudflareIPOptimizer(dataDir, store);
     this.localCore = (core, download) => ensureLocalCore(resources, dataDir, download, core);
@@ -393,6 +397,29 @@ export class API {
       }
       case "networkServices": return this.proxy.services();
       case "authorizeProxy": return this.proxy.authorize();
+      case "matchGeoFiles":
+        return matchesChina(z.string().max(255).parse(input), this.geoFiles.rules);
+      case "updateGeoFiles":
+        return this.geoFiles.update(z.boolean().parse(input), (rules, save) =>
+          this.serializeProxy(async () => {
+            const runtime = this.proxy.runtime.snapshot();
+            const plan = s.local<Policy>("policy") ?? defaultPolicy();
+            const active = runtime.active;
+            const reload = async (china: ChinaRules) => {
+              if (runtime.state !== "running" || active?.kind !== "policy" ||
+                  plan.mode !== "rule" || plan.presets?.cn?.enabled === false) return;
+              const target = this.policyTarget(plan, this.entries(), china);
+              await this.proxy.switch(active, target.nodes, undefined, runtime.port, target.route);
+            };
+            await reload(rules);
+            try {
+              save();
+            } catch (error) {
+              await reload(this.geoFiles.rules);
+              throw error;
+            }
+            this.notify();
+          }));
       case "downloadLocalCore": {
         const core = localCoreSchema.optional().parse(input) ?? s.settings().localCore;
         await this.localCore(core, true);
@@ -553,6 +580,7 @@ export class API {
         const snapshot = s.snapshot();
         return {
           ...snapshot,
+          geoFiles: this.geoFiles.status,
           policy: withRegions(s.local<Policy>("policy") ?? defaultPolicy(), snapshot),
           policyDraft: s.local<Policy>("policyDraft"),
           entries: this.entries().filter(e=>e.profile===preferredIPProbeProfileForId(snapshot.nodes,e.nodeId)),
@@ -1528,7 +1556,7 @@ export class API {
     this.store.saveLocal("nodeEntries",entries);
     this.notify();
   }
-  private policyTarget(plan=this.store.local<Policy>("policy") ?? defaultPolicy(),entries=this.entries()) {
+  private policyTarget(plan=this.store.local<Policy>("policy") ?? defaultPolicy(),entries=this.entries(),china=this.geoFiles.rules) {
     const settings=this.store.settings();
     const data={nodes:this.effectiveNodes(entries),chains:this.store.all<Chain>("chains"),tags:this.store.all<Tag>("tags")};
     const resolved = withRegions(plan, data);
@@ -1536,7 +1564,7 @@ export class API {
       const pool=this.gates.get(front);
       if(!pool)throw new Error("VPN Gate 国家清单缺失，请先刷新");
       return {candidates:pool.candidates,scores:pool.results[gateRankKey(country,filter,true)]?.scores??[],latency:pool.results[gateRankKey(country,filter)]?.scores??[]};
-    });
+    },china);
     const {nodes,gates,secrets,config,exitLabels}=compile(settings.localProxyPort);
     const build=(port:number)=>settings.localCore==="mihomo"?{...config,"mixed-port":port}:
       {...config,inbounds:(config.inbounds as object[]).map(item=>({...item,listen_port:port}))};

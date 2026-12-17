@@ -1,3 +1,4 @@
+import { chinaProviders, chinaSingBoxRules, matchesChina, type ChinaRules } from "./china";
 import { policyRules, regionalMembers, serviceKeys, regionOf, regionNames } from "./regions";
 import { z } from "zod";
 import {
@@ -88,7 +89,7 @@ const preset = z.object({
     .max(500, "最多支持 500 个域名").optional(),
 });
 export const policySchema = z.object({
-  presets: z.object({ youtube: preset, ai: preset }).optional(),
+  presets: z.object({ youtube: preset, ai: preset, cn: preset.omit({ domains: true }).default({ enabled: true, target: "DIRECT" }) }).optional(),
   mode: z.enum(["rule", "global", "direct"]),
   groups: z.array(policyGroupSchema).min(1).max(100),
   global: key,
@@ -237,7 +238,7 @@ export function syncDefaultSelection(plan: Policy, active: ActiveProxy | null | 
   return { ...plan, groups: plan.groups.map(g => g === root ? { ...g, selected } : g) };
 }
 
-export function policyMatch(plan: Policy, host: string) {
+export function policyMatch(plan: Policy, host: string, chinaMatch?: boolean) {
   if (plan.mode === "direct") return "DIRECT";
   if (plan.mode === "global") return plan.global;
   const name = host.trim().toLowerCase().replace(/\.$/, "");
@@ -246,7 +247,7 @@ export function policyMatch(plan: Policy, host: string) {
       (r) =>
         name === r.value ||
         (r.type === "suffix" && name.endsWith("." + r.value)),
-    )?.target ?? "default"
+    )?.target ?? (plan.presets?.cn?.enabled && (chinaMatch ?? matchesChina(name)) ? plan.presets.cn.target : "default")
   );
 }
 export function validatePolicy(plan: Policy) {
@@ -276,7 +277,11 @@ export function validatePolicy(plan: Policy) {
   }
   for (const g of plan.groups) visit(g.id, []);
   visit(plan.global, []);
-  if (plan.presets) for (const key of serviceKeys) visit(plan.presets[key].target, []);
+  if (plan.presets) for (const key of serviceKeys) {
+    const target = plan.presets[key]?.target;
+    if (key === "cn" && (!target || target === "DIRECT")) continue;
+    visit(target, []);
+  }
   const seen = new Set<string>();
   for (const r of plan.rules) {
     if (!["DIRECT", "REJECT"].includes(r.target)) visit(r.target, []);
@@ -330,6 +335,7 @@ export function compilePolicy(
   port: number,
   url: string,
   gateSource?: GateSource,
+  china?: ChinaRules,
 ) {
   validatePolicy(plan);
   const mihomo = engine === "mihomo";
@@ -502,6 +508,8 @@ export function compilePolicy(
     plan.mode === "rule"
       ? policyRules(plan).map((r) => ({ ...r, target: group(r.target) }))
       : [];
+  const cn = plan.mode === "rule" && plan.presets?.cn?.enabled
+    ? group(plan.presets.cn.target) : undefined;
   const config: Record<string, unknown> = mihomo
     ? {
         "mixed-port": port,
@@ -517,6 +525,7 @@ export function compilePolicy(
           : {}),
         proxies,
         "proxy-groups": groups,
+        ...(cn ? { "rule-providers": chinaProviders(china) } : {}),
         rules: [
           ...rules.map((r) =>
             [
@@ -525,6 +534,7 @@ export function compilePolicy(
               r.target,
             ].join(","),
           ),
+          ...(cn ? [`RULE-SET,cn-domain,${cn}`, `RULE-SET,cn-ip,${cn},no-resolve`] : []),
           "MATCH," + last,
         ],
       }
@@ -543,12 +553,12 @@ export function compilePolicy(
         route: {
           default_domain_resolver: "local",
           final: last,
-          rules: rules.map((r) => ({
+          rules: [...rules.map((r) => ({
             [r.type === "domain" ? "domain" : "domain_suffix"]: [r.value],
             ...(r.target === "REJECT"
               ? { action: "reject" }
               : { action: "route", outbound: r.target }),
-          })),
+          })), ...(cn ? chinaSingBoxRules(cn, china) : [])],
         },
       };
   return {

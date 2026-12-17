@@ -116,6 +116,11 @@ PersistentKeepalive = 15`, "test", "wireguard");
 describe.each(["sing-box","mihomo"] as const)("代理组 · %s", engine=>{
   it.skipIf(engine==="mihomo"&&!process.env.MIHOMO_BINARY)("多出口规则、拒绝及链式优选通过真实内核校验",async()=>{
     const plan=defaultPolicy();
+    plan.presets = {
+      youtube: { enabled: false, target: "default" },
+      ai: { enabled: false, target: "default" },
+      cn: { enabled: true, target: "DIRECT" },
+    };
     const nodes=[node("anytls"),node("vless-ws")];
     const chains=[{id:randomUUID(),name:"chain",nodeIds:nodes.map(n=>n.id)}];
     plan.groups[0].selected="node:"+nodes[0].id;

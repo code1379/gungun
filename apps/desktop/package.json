@@ -64,6 +64,10 @@
         ]
       },
       {
+        "from": "../../resources/meta-rules-LICENSE.txt",
+        "to": "meta-rules-LICENSE.txt"
+      },
+      {
         "from": "../../resources/THIRD_PARTY_NOTICES.md",
         "to": "THIRD_PARTY_NOTICES.md"
       },

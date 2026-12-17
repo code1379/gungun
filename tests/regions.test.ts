@@ -195,3 +195,28 @@ it("自建规则可修改名称、域名列表、匹配方式和出口，并优�
   plan.rules[0].additionalDomains = ["work.example"];
   expect(build).toThrow("重复规则");
 });
+
+it("中国大陆默认直连，支持域名、双栈 IP、自定义覆盖和切换出口", () => {
+  const { plan, build } = fixture();
+  const legacy = JSON.parse(JSON.stringify(plan));
+  delete legacy.presets.cn;
+  expect(policySchema.parse(legacy).presets?.cn).toEqual({ enabled: true, target: "DIRECT" });
+  for (const host of ["www.baidu.com", "example.cn", "223.5.5.5", "2400:3200::1"])
+    expect(policyMatch(plan, host)).toBe("DIRECT");
+  for (const host of ["baidu.com.example.org", "8.8.8.8", "2001:db8::1"])
+    expect(policyMatch(plan, host)).toBe("default");
+  plan.rules.push({ type: "domain", id: "override", value: "www.baidu.com", target: "REJECT" });
+  expect(policyMatch(plan, "www.baidu.com")).toBe("REJECT");
+  expect((build().rules as string[]).slice(-3)).toEqual([
+    "RULE-SET,cn-domain,DIRECT", "RULE-SET,cn-ip,DIRECT,no-resolve", expect.stringMatching(/^MATCH,/),
+  ]);
+  plan.presets!.cn.target = "region-JP";
+  expect(policyMatch(plan, "qq.com")).toBe("region-JP");
+  expect(build().rules).toContain("RULE-SET,cn-domain,policy-region-JP");
+  plan.presets!.cn.enabled = false;
+  expect(build()).not.toHaveProperty("rule-providers");
+  expect(policyMatch(plan, "qq.com")).toBe("default");
+  plan.presets!.cn.enabled = true;
+  plan.mode = "global";
+  expect(build()).not.toHaveProperty("rule-providers");
+});

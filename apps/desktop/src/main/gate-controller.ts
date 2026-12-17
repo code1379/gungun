@@ -65,7 +65,7 @@ export async function gateController(config: Record<string, unknown>) {
 export function summarizeConnections(
   payload: unknown,
   labels: Record<string, string>,
-  presets?: Policy["presets"],
+  presets?: Pick<NonNullable<Policy["presets"]>, "youtube" | "ai">,
 ): ServiceConnections {
   const rows = (payload as { connections?: unknown })?.connections;
   if (rows !== null && !Array.isArray(rows)) throw new Error("连接状态不可用");

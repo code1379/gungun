@@ -265,6 +265,9 @@ try {
   await page.getByLabel("域名",{exact:true}).fill("example.com");
   await choose("使用出口","分流测试");
   await page.getByRole("button",{name:"保存规则"}).click();
+  await expect(page.getByLabel("启用 中国大陆")).toBeChecked();
+  await page.getByLabel("模拟域名").fill("2400:3200::1");
+  await expect(page.getByText("命中 · 直连", { exact: true })).toBeVisible();
   await page.getByLabel("模拟域名").fill("www.example.com");
   await expect(page.getByText("命中 · 分流测试")).toBeVisible();
   await expect(page.getByRole("button",{name:"启用方案"})).toHaveCount(0);
@@ -815,7 +818,7 @@ try {
   await expect(savedGate).toContainText("Smoke A");
   await expect(savedGate).toContainText("手动固定");
   await expect(savedGate).toContainText("127.0.0.1:9876");
-  await expect(reopened.getByRole("button",{name:/分流规则 · 1/})).toBeVisible();
+  await expect(reopened.getByRole("button",{name:/分流规则 · 4/})).toBeVisible();
   console.log("VPN Gate group, front and rules survived restart without a second apply.");
   await reopened.getByRole("button", { name: "优选 IP", exact: true }).click();
   await expect(reopened.getByRole("combobox", { name: "地址族", exact: true })).toContainText("IPv4 + IPv6");

@@ -43,6 +43,7 @@ export const services = {
       "poe.com",
     ],
   },
+  cn: { name: "中国大陆", domains: [] },
 } as const;
 export const serviceKeys = Object.keys(services) as (keyof typeof services)[];
 const regions = [
@@ -122,9 +123,10 @@ export function regionalMembers(group: PolicyGroup, data: Catalog) {
 }
 
 export function withRegions(plan: Policy, data: Catalog): Policy {
-  const presets = plan.presets ?? {
-    youtube: { enabled: true, target: "region-HK" },
-    ai: { enabled: true, target: "region-US" },
+  const presets = {
+    youtube: plan.presets?.youtube ?? { enabled: true, target: "region-HK" },
+    ai: plan.presets?.ai ?? { enabled: true, target: "region-US" },
+    cn: plan.presets?.cn ?? { enabled: true, target: "DIRECT" },
   };
   const found = new Set(data.nodes.map((n) => regionOf(n, data)));
   const groups = [...plan.groups];
@@ -190,6 +192,7 @@ export function policyRules(plan: Policy): PolicyRule[] {
   ]);
   const rules: PolicyRule[] = [...custom];
   for (const key of serviceKeys) {
+    if (key === "cn") continue;
     const preset = plan.presets?.[key];
     if (!preset?.enabled) continue;
     for (const value of preset.domains ?? services[key].domains) {

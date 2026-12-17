@@ -292,6 +292,7 @@ export interface NodeTestProgress {
 }
 export type ActiveProxy = { kind: "node" | "chain" | "vpnGate" | "policy"; id: string };
 export interface Snapshot {
+  geoFiles?: import("./china").GeoFilesStatus;
   activeProxy?: ActiveProxy | null;
   policy?: import("./policy").Policy;
   policyDraft?: import("./policy").Policy;
