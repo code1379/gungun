@@ -42,6 +42,12 @@ async function listen(forward: boolean) {
           session.on("exec", (accept, _reject, info) => {
             const stream = accept();
             if (info.command === "hang") return;
+            if (info.command === "/usr/local/bin/fq export --json") {
+              stream.write(JSON.stringify({ text: "节点".repeat(9000) }));
+              stream.exit(0);
+              stream.end();
+              return;
+            }
             stream.write(`executed:${info.command}\n`);
             stream.exit(0);
             stream.end();
@@ -212,6 +218,10 @@ describe("真实 SSH 握手与跳板通道", () => {
   it("信任指纹后完成真实 SSH 命令", async () => {
     store.trust(`${target.address}:${target.sshPort}`, fingerprint);
     expect(await ssh.run(target, "uname -s")).toBe("executed:uname -s\n");
+  });
+  it("大于 16 KB 的 fq 导出仍为完整 JSON", async () => {
+    store.trust(`${target.address}:${target.sshPort}`, fingerprint);
+    expect(await ssh.fq(target, "export")).toEqual({ text: "节点".repeat(9000) });
   });
   it("取消正在执行的 SSH 命令会关闭通道并返回 AbortError", async () => {
     const controller = new AbortController();

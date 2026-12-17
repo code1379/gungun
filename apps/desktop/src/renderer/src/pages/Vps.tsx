@@ -1,3 +1,4 @@
+import type { RecoveryPreview } from "../../../main/vps-recovery";
 import { isTaskActive, PageTasks, usePageTasks } from "../components/PageTasks";
 import { VpsServiceStatus } from "../components/VpsServiceStatus";
 import { useEffect, useRef, useState } from "react";
@@ -22,6 +23,9 @@ type TestResult =
       latencyMs: number;
       output: string;
       jumpSummary: string;
+      recovery?: RecoveryPreview | null;
+      warning?: string;
+      draft: VPS;
     }
   | { status: "failed"; message: string }
   | { status: "host-key"; challenge: HostKeyChallenge };
@@ -86,6 +90,11 @@ export default function Vps({ visible }: { visible: boolean }) {
     keyPath: authMethod === "privateKey" ? vps.keyPath : "",
     password: authMethod === "password" ? vps.password : "",
   });
+  const recovery = testResult?.status === "success" && editing &&
+    !data.vps.some(v => v.id === editing.id) &&
+    JSON.stringify(testResult.draft) === JSON.stringify(connectionDraft(editing))
+    ? testResult.recovery : null;
+  const needsRetest = testResult?.status === "success" && !!testResult.recovery && !recovery;
   const set = <K extends keyof VPS>(k: K, v: VPS[K]) =>
     setEditing((old) => (old ? { ...old, [k]: v } : old));
   const runAction = (id: string, action: () => Promise<unknown>, success = "") => {
@@ -136,7 +145,7 @@ export default function Vps({ visible }: { visible: boolean }) {
         setConnectionStatus((old) => ({ ...old, [jump.id]: "connected" }));
         jumpSummary = `跳板机 ${jump.name} ${jumpResult.latencyMs} ms`;
       }
-      const result = await call<{ latencyMs: number; output: string }>("sshTest", target);
+      const result = await call<{ latencyMs: number; output: string; recovery?: RecoveryPreview | null; warning?: string }>("sshTest", target);
       if (activeTest.current !== timer) return;
       setConnectionStatus((old) => ({ ...old, [target.id]: "connected" }));
       setTestResult({
@@ -144,6 +153,7 @@ export default function Vps({ visible }: { visible: boolean }) {
         latencyMs: result.latencyMs,
         output: result.output,
         jumpSummary,
+        draft: target, recovery: result.recovery, warning: result.warning,
       });
     } catch (error) {
       if (activeTest.current !== timer) return;
@@ -518,12 +528,13 @@ export default function Vps({ visible }: { visible: boolean }) {
             >
               {testing ? "测试中…" : "测试连接"}
             </Button>
+            {recovery && <span className="text-xs">发现 {recovery.name} · {recovery.serviceCount} 个服务</span>}
             <span className="grow" />
             <Button type="button" disabled={pendingAction !== null} onClick={testing ? stopWaiting : () => setEditing(null)}>
               {testing ? "停止等待" : "取消"}
             </Button>
-            <Button form="vps-edit-form" type="submit" variant="default" loading={pendingAction === "save-vps"} disabled={pendingAction !== null || testing || !canTestOrSave}>
-              {pendingAction === "save-vps" ? "保存中…" : "保存 VPS"}
+            <Button form="vps-edit-form" type="submit" variant="default" loading={pendingAction === "save-vps"} disabled={pendingAction !== null || testing || needsRetest || !canTestOrSave}>
+              {pendingAction === "save-vps" ? (recovery ? "恢复中…" : "保存中…") : needsRetest ? "请重新测试" : recovery ? "恢复主机及节点" : "保存 VPS"}
             </Button>
           </>
         }
@@ -533,16 +544,23 @@ export default function Vps({ visible }: { visible: boolean }) {
             id="vps-edit-form"
             onSubmit={(e) => {
               e.preventDefault();
-              if (testing || !canTestOrSave) return;
+              if (testing || needsRetest || !canTestOrSave) return;
               void run(async () => {
                 setPendingAction("save-vps");
                 try {
-                  await call("saveVps", connectionDraft(editing));
+                  if (recovery) {
+                    const result = await call<{ id: string }>("recoverVps", {
+                      draft: connectionDraft(editing), expected: recovery,
+                    });
+                    setSelected(result.id);
+                  } else {
+                    await call("saveVps", connectionDraft(editing));
+                  }
                   setEditing(null);
                 } finally {
                   setPendingAction(null);
                 }
-              }, "VPS 已保存");
+              }, recovery ? "已恢复 VPS 和节点" : "VPS 已保存");
             }}
           >
             <div className="form-grid">
@@ -785,6 +803,14 @@ export default function Vps({ visible }: { visible: boolean }) {
                             .filter(Boolean)
                             .join(" · ")}
                         </span>
+                        {testResult.warning && <span>{testResult.warning}</span>}
+                        {testResult.recovery && !recovery && <span>表单已变更，请重新测试后恢复。</span>}
+                        {recovery && <>
+                          <strong>发现已有主机 · {recovery.name}</strong>
+                          <code className="mono break-all">{recovery.hostId}</code>
+                          <span>已部署 {recovery.serviceCount} 个服务 · 域名空间 {recovery.namespace}</span>
+                          <span>恢复将沿用服务器上的主机信息，仅写入本地，不会重新部署。</span>
+                        </>}
                         {testResult.output && (
                           <details>
                             <summary>查看系统信息</summary>

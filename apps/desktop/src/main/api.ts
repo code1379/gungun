@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { inspectVps, recoverVps, type RecoveryPreview } from "./vps-recovery";
 import { GeoFiles } from "./geo-files";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
 import { readFile, writeFile, chmod } from "node:fs/promises";
@@ -752,9 +753,21 @@ export class API {
         this.notify();
         return { path: candidate.path, updatedHosts };
       }
+      case "recoverVps": {
+        const q = z.object({ draft: vpsSchema, expected: z.custom<RecoveryPreview>(v => !!v && typeof v === "object") }).parse(input);
+        const result = await recoverVps(s, this.ssh, q.draft, q.expected);
+        this.notify();
+        return result;
+      }
       case "sshTest": {
         const v = vpsSchema.parse(input);
-        return this.ssh.test(v);
+        const result = await this.ssh.test(v);
+        if (s.all<VPS>("vps").some(host => host.id === v.id)) return result;
+        try {
+          return { ...result, recovery: await inspectVps(this.ssh, v) };
+        } catch {
+          return { ...result, warning: "无法读取 fq 配置，请检查版本和权限后重试。保存新主机不会恢复旧配置。" };
+        }
       }
       case "installSSHKey": {
         const q = z.object({ vpsId: id }).parse(input);

@@ -234,6 +234,7 @@ export class SSH {
     timeoutMs = 120000,
     maxBytes = 16 * 1024 * 1024,
     signal?: AbortSignal,
+    structuredOutput = false,
   ) {
     if (signal?.aborted) throw Object.assign(new Error("任务已取消"), { name: "AbortError" });
     const c = await this.connect(vps);
@@ -241,6 +242,7 @@ export class SSH {
       return await new Promise<string>((resolve, reject) => {
         let streamRef: ClientChannel | undefined;
         let output = "";
+        const chunks: Buffer[] = [];
         let err = "";
         let size = 0;
         let exitCode: number | null | undefined;
@@ -281,7 +283,8 @@ export class SSH {
               stream.close();
               return;
             }
-            output = (output + b.toString()).slice(-16000);
+            if (structuredOutput) chunks.push(b);
+            else output = (output + b.toString()).slice(-16000);
           });
           stream.stderr.on("data", (b: Buffer) => {
             err = (err + b.toString()).slice(-16000);
@@ -294,7 +297,7 @@ export class SSH {
             if (code !== undefined && code !== null) exitCode = code;
             if (signal) exitSignal = signal;
             if (exitCode === 0) {
-              finish(undefined, output);
+              finish(undefined, structuredOutput ? Buffer.concat(chunks).toString() : output);
               return;
             }
             const detail = [
@@ -304,7 +307,7 @@ export class SSH {
                 : `退出码：${exitCode}`,
               exitSignal ? `终止信号：${exitSignal}` : "",
               err.trim() ? `stderr：\\n${err.trim()}` : "",
-              output.trim() ? `stdout：\\n${output.trim()}` : "",
+              !structuredOutput && output.trim() ? `stdout：\\n${output.trim()}` : "",
               exitCode == null && !exitSignal && !err.trim() && !output.trim()
                 ? "可能原因：远程进程被系统终止、SSH 连接中断，或服务器关闭了会话"
                 : "",
@@ -339,8 +342,10 @@ export class SSH {
       timeoutMs,
       16 * 1024 * 1024,
       signal,
+      true,
     );
-    return JSON.parse(output) as T;
+    try { return JSON.parse(output) as T; }
+    catch { throw new Error("fq 返回的数据不是有效 JSON"); }
   }
 
   async upload(

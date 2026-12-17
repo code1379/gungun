@@ -51,6 +51,7 @@ function executeFixtureCommand(command, authorizedKeysPath) {
     return "Linux x86_64\n";
   }
 
+  if (command.startsWith("if [ -x /usr/local/bin/fq ];")) return "null";
   throw new Error(`Unsupported command in SSH fixture: ${command}`);
 }
 
