@@ -57,3 +57,21 @@ it("只有虚拟对端返回匹配的 Fake-IP 应答才通过验证", async () =
     vi.restoreAllMocks();
   }
 });
+
+it("TUN 仅对本机直连的 VPS 管理地址和 TCP 端口优先直连", () => {
+  const base = { rules: ["MATCH,Proxy"] };
+  const host = { address: "2001:db8::42", sshPort: 2222, jumpId: null };
+  const config = tunConfig(base, [
+    host, host,
+    { ...host, address: "192.0.2.3" },
+    { ...host, address: "jump.example.org", sshPort: 22 },
+    { ...host, address: "via-jump.example.org", jumpId: "jump" },
+  ]);
+  expect(config.rules).toEqual([
+    "AND,((NETWORK,TCP),(DST-PORT,2222),(IP-CIDR6,2001:db8::42/128,no-resolve)),DIRECT",
+    "AND,((NETWORK,TCP),(DST-PORT,2222),(IP-CIDR,192.0.2.3/32,no-resolve)),DIRECT",
+    "AND,((NETWORK,TCP),(DST-PORT,22),(DOMAIN,jump.example.org)),DIRECT",
+    "MATCH,Proxy",
+  ]);
+  expect(base.rules).toEqual(["MATCH,Proxy"]);
+});

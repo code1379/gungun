@@ -1,10 +1,28 @@
+import { isIP } from "node:net";
+import type { VPS } from "@gungun/domain";
 import { networkInterfaces } from "node:os";
 import { createSocket } from "node:dgram";
 import { randomBytes } from "node:crypto";
 
+export type TunSSHHost = Pick<VPS, "address" | "sshPort" | "jumpId">;
+
+function sshDirectRules(hosts: TunSSHHost[]) {
+  const rules = new Set<string>();
+  for (const { address, sshPort, jumpId } of hosts) {
+    // Only the first hop is dialed locally. Keep other ports on the same IP routed.
+    if (jumpId) continue;
+    const family = isIP(address);
+    const destination = family
+      ? `IP-CIDR${family === 6 ? "6" : ""},${address}/${family === 6 ? 128 : 32},no-resolve`
+      : `DOMAIN,${address}`;
+    rules.add(`AND,((NETWORK,TCP),(DST-PORT,${sshPort}),(${destination})),DIRECT`);
+  }
+  return [...rules];
+}
+
 // The signed macOS helper owns interface configuration. Mihomo only receives
 // the open descriptor, never elevated privileges or persistent access.
-export function tunConfig(base: Record<string, unknown>) {
+export function tunConfig(base: Record<string, unknown>, hosts: TunSSHHost[] = []) {
   const prior = (base.dns ?? {}) as Record<string, unknown>;
   // system would point back at the tunnel's own supplemental resolver.
   const upstream = ["https://1.1.1.1/dns-query", "https://223.5.5.5/dns-query"];
@@ -19,6 +37,7 @@ export function tunConfig(base: Record<string, unknown>) {
   );
   return {
     ...base,
+    rules: [...sshDirectRules(hosts), ...(Array.isArray(base.rules) ? base.rules : [])],
     ipv6: true,
     // Cached browser addresses and encrypted DNS can bypass Fake-IP.
     // Recover the hostname for both rule matching and the upstream dial.
@@ -45,9 +64,11 @@ export function tunConfig(base: Record<string, unknown>) {
     dns: {
       ...prior,
       enable: true,
-      ipv6: false,
+      ipv6: true,
       "enhanced-mode": "fake-ip",
       "fake-ip-range": "198.18.0.1/16",
+      // Keep synthetic AAAA answers inside the helper’s 2000::/3 route.
+      "fake-ip-range6": "2001:2::1/64",
       "fake-ip-filter": ["+.lan", "+.local", "localhost"],
       nameserver: resolvers(prior.nameserver),
       "nameserver-policy": policy,

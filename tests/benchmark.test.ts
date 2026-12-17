@@ -89,7 +89,13 @@ describe("Cloudflare Edge HTTP probe", () => {
     expect(parseCloudflareEdgeProbeOutput("429 0.025 0.060 0.090 0.091")?.httpStatus).toBe(429);
   });
 
-  it("rejects malformed curl timing output and non-IPv4 candidates", () => {
+  it("preserves SNI and Host for an IPv6 edge", () => {
+    const args = buildCloudflareEdgeProbeArgs(node, "2001:db8::9", 5000, "probe");
+    expect(args[args.indexOf("--resolve") + 1]).toBe("cdn.example.com:2053:[2001:db8::9]");
+    expect(args).toContain("Host: cdn.example.com");
+  });
+
+  it("rejects malformed curl timing output and non-IP candidates", () => {
     expect(parseCloudflareEdgeProbeOutput("curl failed")).toBeNull();
     expect(() => buildCloudflareEdgeProbeArgs(node, "example.com", 20000, "probe")).toThrow("IPv4");
   });

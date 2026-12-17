@@ -127,6 +127,18 @@ export function createSSHConfig(hosts: VPS[], defaultKeyPath = DEFAULT_SSH_KEY_P
   ].join("\n\n");
   return { config, aliases };
 }
+async function withConnectionTimeout<T>(pending: Promise<T>, stage: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(stage + "超时（15 秒）")), 15000);
+  });
+  try {
+    return await Promise.race([pending, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface Connection {
   client: Client;
   close: () => void;
@@ -141,7 +153,7 @@ export class SSH {
     if (vps.jumpId) {
       parent = await this.connect(this.store.get<VPS>("vps", vps.jumpId), seen);
       try {
-        sock = await new Promise((resolve, reject) =>
+        sock = await withConnectionTimeout(new Promise<ClientChannel>((resolve, reject) =>
           parent!.client.forwardOut(
             "127.0.0.1",
             0,
@@ -149,7 +161,7 @@ export class SSH {
             vps.sshPort,
             (e, s) => (e ? reject(e) : resolve(s)),
           ),
-        );
+        ), "跳板机转发");
       } catch (e) {
         parent.close();
         throw new Error(`跳板机已连接，目标转发失败：${String(e)}`);
@@ -166,10 +178,15 @@ export class SSH {
               ),
             )
           : undefined;
-      await new Promise<void>((resolve, reject) => {
+      await withConnectionTimeout(new Promise<void>((resolve, reject) => {
         client
           .once("ready", resolve)
-          .on("error", (e) => reject(new Error(verifyError || e.message)))
+          .once("close", () => reject(new Error(verifyError || "SSH 连接在认证完成前关闭")))
+          .on("error", (e) => reject(new Error(verifyError || (
+            e.message === "Connection lost before handshake"
+              ? "SSH 握手前连接已断开，请检查网络、SSH 端口和服务状态"
+              : e.message
+          ))))
           .connect({
             host: vps.address,
             port: vps.sshPort,
@@ -196,7 +213,7 @@ export class SSH {
               return false;
             },
           });
-      });
+      }), "SSH 连接");
       return {
         client,
         close: () => {

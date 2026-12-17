@@ -16,3 +16,9 @@ it("macOS TUN 覆盖 IPv4 单播，同时保留 Darwin 默认路由查询和回�
     i === 0 || i === 127 || i >= 224 ? 0 : 1,
   ));
 });
+
+it("macOS TUN 接管 IPv6 Fake-IP 所在的全球单播网段，保留默认路由查询", () => {
+  const swift = readFileSync("native/macos/ProxyHelper.swift", "utf8");
+  expect(swift).toContain('"-inet6", "2000::/3", "-interface", device');
+  expect(swift).not.toContain('"-inet6", "::/0"');
+});

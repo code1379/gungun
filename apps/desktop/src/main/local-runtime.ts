@@ -11,7 +11,7 @@ import {
 import { join } from "node:path";
 import { createServer, createConnection, type AddressInfo } from "node:net";
 import { settingsDefaults, vpnGateConfig, type ActiveProxy, type Chain, type LocalCore, type ProxyNode, type VpnGateRoute, type Policy, type ServiceConnections } from "@gungun/domain";
-import { tunConfig, verifyTun } from "./tun";
+import { tunConfig, verifyTun, type TunSSHHost } from "./tun";
 import { gateController } from "./gate-controller";
 import { createCoreReadiness } from "./core-readiness";
 import { checkCoreVersion, coreCommand, localCoreConfig } from "./local-core";
@@ -87,6 +87,7 @@ export class LocalRuntime {
     private notify = () => {},
     private supervisor?: string,
     private selectedCore: () => LocalCore = () => "sing-box",
+    private sshHosts: () => TunSSHHost[] = () => [],
   ) {}
   async serviceConnections(presets?: Policy["presets"]): Promise<ServiceConnections> {
     const run = this.running;
@@ -161,7 +162,7 @@ export class LocalRuntime {
     let probe: Awaited<ReturnType<typeof createCoreReadiness>> | undefined;
     let controller: Running["controller"];
     try {
-      const runtimeConfig: Record<string, unknown> = structuredClone(tunHelper ? tunConfig(config) : config);
+      const runtimeConfig: Record<string, unknown> = structuredClone(tunHelper ? tunConfig(config, this.sshHosts()) : config);
       if(engine==="mihomo" && active.kind==="policy") controller=await gateController(runtimeConfig);
       probe = await createCoreReadiness(runtimeConfig, engine);
       const command = coreCommand(engine, dir);

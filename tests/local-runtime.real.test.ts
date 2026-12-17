@@ -641,3 +641,41 @@ it.skipIf(!process.env.MIHOMO_BINARY)("TUN 规则从缓存 IP 的 TLS 请求恢�
     upstream.close();
   }
 });
+
+it.skipIf(!process.env.MIHOMO_BINARY)("TUN 的 VPS IPv6 管理端口在默认拒绝规则前直连", async () => {
+  const { tunConfig } = await import("../apps/desktop/src/main/tun");
+  const runtime = new LocalRuntime(async () => process.env.MIHOMO_BINARY!,
+    join(dir, "tun-ssh"), undefined, supervisor, () => "mihomo");
+  const dnsPort = await availablePort();
+  const endpoint = createServer((_req, res) => res.end("direct-ipv6"));
+  endpoint.listen(0, "::1");
+  await once(endpoint, "listening");
+  const sshPort = (endpoint.address() as import("node:net").AddressInfo).port;
+  try {
+    await runtime.start({ kind: "policy", id: "main" }, [], undefined, listenPort, {
+      build: listen => {
+        const config: Record<string, unknown> = tunConfig({
+          "mixed-port": listen, "bind-address": "127.0.0.1", mode: "rule",
+          rules: ["MATCH,REJECT"],
+          dns: { listen: "127.0.0.1:" + dnsPort },
+        }, [{ address: "::1", sshPort, jumpId: null }]);
+        delete config.tun;
+        return config;
+      },
+    });
+    const result = await exec("/usr/bin/curl", [
+      "--noproxy", "", "--proxy", "socks5://127.0.0.1:" + listenPort,
+      "--max-time", "4", "http://[::1]:" + sshPort + "/",
+    ]);
+    expect(result.stdout).toBe("direct-ipv6");
+    const { Resolver } = await import("node:dns/promises");
+    const resolver = new Resolver({ timeout: 1000, tries: 1 });
+    resolver.setServers(["127.0.0.1:" + dnsPort]);
+    expect((await resolver.resolve6("test.example.org"))[0]).toMatch(/^2001:2::/);
+    expect((await resolver.resolve4("test.example.org"))[0]).toMatch(/^198\.18\./);
+    await expect(proxyRequest(listenPort, "socks5")).rejects.toThrow();
+  } finally {
+    await runtime.stop();
+    endpoint.close();
+  }
+});

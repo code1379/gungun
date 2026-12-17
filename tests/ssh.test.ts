@@ -192,6 +192,20 @@ describe("真实 SSH 握手与跳板通道", () => {
     expect((await ssh.keyStatus(keyPath)).exists).toBe(true);
     await expect(ssh.generateKey(keyPath)).rejects.toThrow("拒绝覆盖");
   });
+  it("握手前断开时立即提示连接失败", async () => {
+    const endpoint = net.createServer((socket) => socket.end());
+    await new Promise<void>((resolve, reject) => {
+      endpoint.once("error", reject);
+      endpoint.listen(0, "127.0.0.1", resolve);
+    });
+    try {
+      const address = endpoint.address() as net.AddressInfo;
+      await expect(ssh.test({ ...target, address: address.address, sshPort: address.port }))
+        .rejects.toThrow(/握手前连接已断开|认证完成前关闭/);
+    } finally {
+      endpoint.close();
+    }
+  });
   it("首次连接要求核验指纹", async () => {
     await expect(ssh.run(target, "whoami")).rejects.toThrow("HOST_KEY_UNKNOWN");
   });

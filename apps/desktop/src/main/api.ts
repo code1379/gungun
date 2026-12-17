@@ -120,6 +120,7 @@ export class API {
       this.localCore, join(dataDir, "local-runtime"), notify,
       join(this.coreHelpers, "core-supervisor.cjs"),
       () => store.settings().localCore,
+      () => store.all<VPS>("vps"),
     ), this.devService ?? new MacProxyAdapter(helperBinary), notify);
     this.testGate = new ConcurrencyGate(() => store.settings().concurrency);
     this.ssh = new SSH(store);

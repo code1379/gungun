@@ -27,10 +27,6 @@ func env(name, fallback string) string {
 }
 func marshal(v any) ([]byte, error) { return json.MarshalIndent(v, "", "  ") }
 func run(args []string) error {
-	if len(args) == 0 {
-		fmt.Println("fq " + version + "\nCommands: status list log restart update core warp backup restore export config apply install cert bench uninstall\nUse --json for structured output. apply reads schemaVersion=1 JSON from stdin.")
-		return nil
-	}
 	filtered := []string{}
 	asJSON := false
 	for _, arg := range args {
@@ -41,8 +37,8 @@ func run(args []string) error {
 		}
 	}
 	args = filtered
-	if len(args) == 0 {
-		return errors.New("command required")
+	if topic, ok := helpTopic(args); ok {
+		return printHelp(topic, asJSON)
 	}
 	m := manager.New(env("FQ_ROOT", "/etc/gungun"), env("FQ_BIN", "/usr/local/lib/gungun"))
 	var result any
@@ -201,7 +197,7 @@ func run(args []string) error {
 			}
 			result = manager.M{"ok": e == nil, "configurationRetained": !*purge}
 		default:
-			return errors.New("unknown command: " + args[0])
+			return fmt.Errorf("未知命令 %q，请运行 fq help 查看可用命令", args[0])
 		}
 	}
 	if e != nil {

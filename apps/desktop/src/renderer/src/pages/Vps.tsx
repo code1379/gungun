@@ -1,6 +1,6 @@
 import { isTaskActive, PageTasks, usePageTasks } from "../components/PageTasks";
 import { VpsServiceStatus } from "../components/VpsServiceStatus";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Plus, ChevronLeft, Terminal, ScrollText, RefreshCw, Pencil, Server, CheckCircle2, AlertCircle } from "lucide-react";
 import { settingsDefaults, type VPS } from "@gungun/domain";
 import type { VpsRemovalPreview } from "../../../main/vps-retirement";
@@ -98,19 +98,46 @@ export default function Vps({ visible }: { visible: boolean }) {
       }
     }, success);
   };
-  const performConnectionTest = async () => {
-    if (!editing || !canTestOrSave) return;
+  const activeTest = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (activeTest.current !== null) window.clearTimeout(activeTest.current);
+    activeTest.current = null;
+  }, []);
+  const stopWaiting = () => {
+    if (activeTest.current !== null) window.clearTimeout(activeTest.current);
+    activeTest.current = null;
+    setTesting(false);
+  };
+  const runConnectionTest = async (challenge?: HostKeyChallenge) => {
+    if (!editing || !canTestOrSave || activeTest.current !== null) return;
     const target = connectionDraft(editing);
+    const seconds = target.jumpId ? 40 : 20;
+    const timer = window.setTimeout(() => {
+      stopWaiting();
+      setTestResult({ status: "failed", message: `连接测试超时（${seconds} 秒），请检查网络和 SSH 端口后重试。` });
+    }, seconds * 1000);
+    activeTest.current = timer;
+    setTestResult(null);
+    setTesting(true);
     try {
+      if (challenge) {
+        await call("trustHost", {
+          address: challenge.address,
+          fingerprint: challenge.fingerprint,
+        });
+        if (activeTest.current !== timer) return;
+      }
       let jumpSummary = "";
       if (target.jumpId) {
         const jump = data.vps.find((v) => v.id === target.jumpId);
         if (!jump) throw new Error("所选跳板机不存在");
         const jumpResult = await call<{ latencyMs: number }>("sshTest", jump);
+        if (activeTest.current !== timer) return;
         setConnectionStatus((old) => ({ ...old, [jump.id]: "connected" }));
         jumpSummary = `跳板机 ${jump.name} ${jumpResult.latencyMs} ms`;
       }
       const result = await call<{ latencyMs: number; output: string }>("sshTest", target);
+      if (activeTest.current !== timer) return;
       setConnectionStatus((old) => ({ ...old, [target.id]: "connected" }));
       setTestResult({
         status: "success",
@@ -119,6 +146,7 @@ export default function Vps({ visible }: { visible: boolean }) {
         jumpSummary,
       });
     } catch (error) {
+      if (activeTest.current !== timer) return;
       const challenge = parseHostKeyChallenge(error);
       if (challenge) {
         setTestResult({ status: "host-key", challenge });
@@ -126,32 +154,8 @@ export default function Vps({ visible }: { visible: boolean }) {
       }
       setConnectionStatus((old) => ({ ...old, [target.id]: "failed" }));
       setTestResult({ status: "failed", message: errorText(String(error)) });
-    }
-  };
-
-  const runConnectionTest = async () => {
-    setTestResult(null);
-    setTesting(true);
-    try {
-      await performConnectionTest();
     } finally {
-      setTesting(false);
-    }
-  };
-
-  const trustHostAndContinue = async (challenge: HostKeyChallenge) => {
-    setTestResult(null);
-    setTesting(true);
-    try {
-      await call("trustHost", {
-        address: challenge.address,
-        fingerprint: challenge.fingerprint,
-      });
-      await performConnectionTest();
-    } catch (error) {
-      setTestResult({ status: "failed", message: errorText(String(error)) });
-    } finally {
-      setTesting(false);
+      if (activeTest.current === timer) stopWaiting();
     }
   };
   return (
@@ -498,7 +502,7 @@ export default function Vps({ visible }: { visible: boolean }) {
       )}
       <Modal
         open={!!editing}
-        onClose={() => setEditing(null)}
+        onClose={() => { stopWaiting(); setEditing(null); }}
         title={
           data.vps.some((v) => v.id === editing?.id) ? "编辑 VPS" : "添加 VPS"
         }
@@ -515,7 +519,9 @@ export default function Vps({ visible }: { visible: boolean }) {
               {testing ? "测试中…" : "测试连接"}
             </Button>
             <span className="grow" />
-            <Button type="button" disabled={testing || pendingAction !== null} onClick={() => setEditing(null)}>取消</Button>
+            <Button type="button" disabled={pendingAction !== null} onClick={testing ? stopWaiting : () => setEditing(null)}>
+              {testing ? "停止等待" : "取消"}
+            </Button>
             <Button form="vps-edit-form" type="submit" variant="default" loading={pendingAction === "save-vps"} disabled={pendingAction !== null || testing || !canTestOrSave}>
               {pendingAction === "save-vps" ? "保存中…" : "保存 VPS"}
             </Button>
@@ -527,7 +533,7 @@ export default function Vps({ visible }: { visible: boolean }) {
             id="vps-edit-form"
             onSubmit={(e) => {
               e.preventDefault();
-              if (!canTestOrSave) return;
+              if (testing || !canTestOrSave) return;
               void run(async () => {
                 setPendingAction("save-vps");
                 try {
@@ -809,7 +815,7 @@ export default function Vps({ visible }: { visible: boolean }) {
                             loading={testing}
                             disabled={testing || pendingAction !== null}
                             onClick={() => {
-                              void trustHostAndContinue(testResult.challenge);
+                              void runConnectionTest(testResult.challenge);
                             }}
                           >
                             {testing

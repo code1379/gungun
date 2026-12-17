@@ -117,11 +117,15 @@ export function buildCloudflareEdgeProbeArgs(
   timeoutMs: number,
   nonce: string,
 ): string[] {
-  if (net.isIP(address) !== 4) throw new Error("候选地址必须是 IPv4");
+  const family = net.isIP(address);
+  if (!family || address.includes("%")) throw new Error("候选地址必须是 IPv4 或 IPv6");
+  const candidate = family === 6 ? `[${address}]` : address;
   const sni = node.sni || node.host || node.address;
-  const hostHeader = node.host || sni;
+  const urlHost = net.isIPv6(sni) ? `[${sni}]` : sni;
+  const host = node.host || sni;
+  const hostHeader = net.isIPv6(host) ? `[${host}]` : host;
   const scheme = node.tls ? "https" : "http";
-  const url = new URL(scheme + "://" + sni + ":" + node.port + "/");
+  const url = new URL(scheme + "://" + urlHost + ":" + node.port + "/");
   url.searchParams.set("gungun_probe", nonce);
   const args = [
     "--silent",
@@ -135,7 +139,7 @@ export function buildCloudflareEdgeProbeArgs(
     "--write-out",
     "%{http_code} %{time_connect} %{time_appconnect} %{time_starttransfer} %{time_total}\\n",
     "--resolve",
-    sni + ":" + node.port + ":" + address,
+    urlHost + ":" + node.port + ":" + candidate,
     "--noproxy",
     "*",
     "--proxy",
