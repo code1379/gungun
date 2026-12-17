@@ -81,7 +81,12 @@ export const policyGroupSchema = z.object({
     .optional(),
   favorite: z.boolean().default(false),
 });
-const preset = z.object({ enabled: z.boolean(), target: key });
+const preset = z.object({
+  enabled: z.boolean(),
+  target: key,
+  domains: z.array(domain).min(1, "至少保留一个域名，或直接关闭该规则")
+    .max(500, "最多支持 500 个域名").optional(),
+});
 export const policySchema = z.object({
   presets: z.object({ youtube: preset, ai: preset }).optional(),
   mode: z.enum(["rule", "global", "direct"]),
@@ -92,7 +97,9 @@ export const policySchema = z.object({
       z.object({
         id: key,
         type: z.enum(["domain", "suffix"]),
+        name: z.string().trim().max(80).optional(),
         value: domain,
+        additionalDomains: z.array(domain).max(499).optional(),
         target: key,
       }),
     )
@@ -273,9 +280,12 @@ export function validatePolicy(plan: Policy) {
   const seen = new Set<string>();
   for (const r of plan.rules) {
     if (!["DIRECT", "REJECT"].includes(r.target)) visit(r.target, []);
-    const id = r.type + ":" + r.value;
-    if (seen.has(id)) throw new Error("重复规则 · " + r.value);
-    seen.add(id);
+    for (const value of [r.value, ...(r.additionalDomains ?? [])]) {
+      const id = r.type + ":" + value;
+      if (seen.has(id)) throw new Error("重复规则 · " + value);
+      seen.add(id);
+      if (seen.size > 1000) throw new Error("自定义规则最多支持 1000 个域名");
+    }
   }
 }
 

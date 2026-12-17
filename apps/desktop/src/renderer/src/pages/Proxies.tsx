@@ -48,6 +48,7 @@ import {
   Empty,
   Field,
   Input,
+  Textarea,
   Modal,
   Select,
   protocolLabels,
@@ -336,7 +337,7 @@ export default function Proxies({
     setError("");
   };
   const [filter, setFilter] = useState("");
-  const [rule, setRule] = useState<PolicyRule>();
+  const [rule, setRule] = useState<PolicyRule & { preset?: (typeof serviceKeys)[number] }>();
   const [host, setHost] = useState("");
   const [pending, setPending] = useState<string[]>([]);
   const [gateAction, setGateAction] = useState("");
@@ -1314,6 +1315,7 @@ export default function Proxies({
               {serviceKeys.map(key => {
                 const service = services[key];
                 const preset = presets[key];
+                const domains = preset.domains ?? service.domains;
                 const target = plan.groups.find(g => g.id === preset.target);
                 const empty = target?.region && !members(target, data).length;
                 const change = (patch: Partial<typeof preset>) => save({ ...plan,
@@ -1327,11 +1329,18 @@ export default function Proxies({
                       {!preset.enabled ? "已关闭" : plan.mode !== "rule" ? "当前模式跳过规则" : "规则出口 → " + targetName(preset.target)}
                     </span>
                     <details className="mt-1 text-xs text-muted-foreground">
-                      <summary className="cursor-pointer">{service.domains.length} 个域名后缀 · {key === "youtube" ? "网页、视频和缩略图" : "ChatGPT、Claude、Gemini 等"}</summary>
-                      <p className="mt-2 break-words leading-6">{service.domains.join("、")}</p>
+                      <summary className="cursor-pointer">{domains.length} 个域名后缀 · {preset.domains ? "已自定义" : key === "youtube" ? "网页、视频和缩略图" : "ChatGPT、Claude、Gemini 等"}</summary>
+                      <p className="mt-2 break-words leading-6">{domains.join("、")}</p>
                     </details>
                     {empty && preset.enabled && <small>该地区暂无节点，暂用默认代理</small>}
                   </div>
+                  <Button size="sm" disabled={busy} aria-label={service.name + "编辑规则"}
+                    onClick={() => {
+                      setError("");
+                      setRule({ id: key, preset: key, type: "suffix", target: preset.target, value: domains.join("\n") });
+                    }}>
+                    <Pencil size={14} /> 编辑
+                  </Button>
                   <Select aria-label={service.name + "出口"} className="w-48" value={preset.target}
                     disabled={busy} onValueChange={target => change({ target })}>{targets}</Select>
                   <Button size="sm" disabled={busy} aria-label={service.name + "添加多出口"}
@@ -1355,7 +1364,15 @@ export default function Proxies({
             >
               <small>{i + 1}</small>
               <Badge>{r.type === "suffix" ? "域名后缀" : "完整域名"}</Badge>
-              <strong className="min-w-0 flex-1 truncate">{r.value}</strong>
+              <div className="min-w-0 flex-1">
+                <strong className="block truncate">{r.name || r.value}</strong>
+                {r.additionalDomains?.length ? (
+                  <details className="text-xs text-muted-foreground">
+                    <summary className="cursor-pointer">{r.additionalDomains.length + 1} 个域名</summary>
+                    <p className="break-words">{[r.value, ...r.additionalDomains].join("、")}</p>
+                  </details>
+                ) : r.name && <small>{r.value}</small>}
+              </div>
               {targetName(r.target)}
               {[-1, 1].map((delta) => (
                 <Button
@@ -1375,20 +1392,20 @@ export default function Proxies({
               ))}
               <Button
                 variant="ghost"
-                size="icon-sm"
-                aria-label={"编辑 " + r.value}
+                size="sm"
+                aria-label={"编辑 " + (r.name || r.value)}
                 disabled={busy}
                 onClick={() => {
                   setError("");
-                  setRule(r);
+                  setRule({ ...r, value: [r.value, ...(r.additionalDomains ?? [])].join("\n") });
                 }}
               >
-                <Pencil />
+                <Pencil /> 编辑
               </Button>
               <Button
                 variant="ghost"
                 size="icon-sm"
-                aria-label={"移除 " + r.value}
+                aria-label={"移除 " + (r.name || r.value)}
                 disabled={busy}
                 onClick={() =>
                   save({
@@ -1766,7 +1783,7 @@ export default function Proxies({
       {rule && (
         <Modal
           open
-          title="网站分流"
+          title={rule.preset ? services[rule.preset].name + " · 编辑规则" : "网站分流"}
           onClose={() => {
             setRule(undefined);
             setError("");
@@ -1776,21 +1793,44 @@ export default function Proxies({
               variant="default"
               loading={busy}
               onClick={async () => {
-                if (
-                  await save({
+                const values = [...new Set(rule.value.toLowerCase().split(/[\s,，、]+/).filter(Boolean))];
+                if (!values.length || values.length > 500) {
+                  setError("每条规则请填写 1 至 500 个域名");
+                  return;
+                }
+                const key = rule.preset;
+                if (key && presets) {
+                  const domains = values.join("\n") === services[key].domains.join("\n")
+                    ? undefined : values;
+                  if (await save({
                     ...plan,
-                    rules: plan.rules.some((r) => r.id === rule.id)
-                      ? plan.rules.map((r) => (r.id === rule.id ? rule : r))
-                      : [...plan.rules, rule],
-                  })
-                )
-                  setRule(undefined);
+                    presets: { ...presets, [key]: { ...presets[key], domains, target: rule.target } },
+                  })) setRule(undefined);
+                  return;
+                }
+                const [value, ...rest] = values;
+                const next: PolicyRule = {
+                  id: rule.id, type: rule.type, target: rule.target,
+                  name: rule.name?.trim() || undefined, value,
+                  additionalDomains: rest.length ? rest : undefined,
+                };
+                if (await save({
+                  ...plan,
+                  rules: plan.rules.some(r => r.id === next.id)
+                    ? plan.rules.map(r => r.id === next.id ? next : r)
+                    : [...plan.rules, next],
+                })) setRule(undefined);
               }}
             >
               保存规则
             </Button>
           }
         >
+          {!rule.preset && <>
+          <Field label="规则名称（可选）">
+            <Input value={rule.name ?? ""} maxLength={80}
+              onChange={e => setRule({ ...rule, name: e.target.value })} />
+          </Field>
           <Field label="匹配方式">
             <Select
               value={rule.type}
@@ -1802,21 +1842,28 @@ export default function Proxies({
               <option value="domain">完整域名</option>
             </Select>
           </Field>
+          </>}
           <Field label="域名">
-            <Input
-              value={rule.value}
+            <Textarea className="h-40 overflow-y-auto font-mono" value={rule.value}
               placeholder="example.com"
-              onChange={(e) => setRule({ ...rule, value: e.target.value })}
-            />
+              onChange={e => { setError(""); setRule({ ...rule, value: e.target.value }); }} />
           </Field>
+          <p className="text-xs text-muted-foreground">
+            每行一个域名，删除整行即可移除。{rule.type === "suffix" ? "包含子域名。" : "仅匹配完整域名。"}
+          </p>
+          {rule.preset && <Button size="sm" disabled={busy} onClick={() => {
+            if (!rule.preset) return;
+            setError("");
+            setRule({ ...rule, value: services[rule.preset].domains.join("\n") });
+          }}>恢复默认域名</Button>}
           <Field label="使用出口">
             <Select
               value={rule.target}
               onValueChange={(target) => setRule({ ...rule, target })}
             >
               {targets}
-              <option value="DIRECT">直连</option>
-              <option value="REJECT">拒绝</option>
+              {!rule.preset && <option value="DIRECT">直连</option>}
+              {!rule.preset && <option value="REJECT">拒绝</option>}
             </Select>
           </Field>
           {error && (

@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   services,
+  type Policy,
   type ServiceConnections,
   type GateSelections,
 } from "@gungun/domain";
@@ -31,13 +32,13 @@ export async function gateController(config: Record<string, unknown>) {
   config["external-controller-unix"] = socketPath;
   return {
     close: () => rm(dir, { recursive: true, force: true }),
-    async connections(labels: Record<string, string>) {
+    async connections(labels: Record<string, string>, presets?: Policy["presets"]) {
       const response = await readJson(
         socketPath,
         "/connections",
         8 * 1024 * 1024,
       );
-      return summarizeConnections(response, labels);
+      return summarizeConnections(response, labels, presets);
     },
     async read() {
       const selections: GateSelections = {};
@@ -64,6 +65,7 @@ export async function gateController(config: Record<string, unknown>) {
 export function summarizeConnections(
   payload: unknown,
   labels: Record<string, string>,
+  presets?: Policy["presets"],
 ): ServiceConnections {
   const rows = (payload as { connections?: unknown })?.connections;
   if (rows !== null && !Array.isArray(rows)) throw new Error("连接状态不可用");
@@ -78,11 +80,9 @@ export function summarizeConnections(
     const name = host.toLowerCase().replace(/\.$/, "");
     const matches = (domain: string) =>
       name === domain || name.endsWith("." + domain);
-    const key = matches("googlevideo.com")
-      ? "video"
-      : services.youtube.domains.some(matches)
-        ? "youtube"
-        : services.ai.domains.some(matches)
+    const key = (presets?.youtube.domains ?? services.youtube.domains).some(matches)
+      ? matches("googlevideo.com") ? "video" : "youtube"
+      : (presets?.ai.domains ?? services.ai.domains).some(matches)
           ? "ai"
           : null;
     if (!key) continue;

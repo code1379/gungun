@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { createServer, createConnection, type AddressInfo } from "node:net";
-import { settingsDefaults, vpnGateConfig, type ActiveProxy, type Chain, type LocalCore, type ProxyNode, type VpnGateRoute, type ServiceConnections } from "@gungun/domain";
+import { settingsDefaults, vpnGateConfig, type ActiveProxy, type Chain, type LocalCore, type ProxyNode, type VpnGateRoute, type Policy, type ServiceConnections } from "@gungun/domain";
 import { tunConfig, verifyTun } from "./tun";
 import { gateController } from "./gate-controller";
 import { createCoreReadiness } from "./core-readiness";
@@ -88,13 +88,13 @@ export class LocalRuntime {
     private supervisor?: string,
     private selectedCore: () => LocalCore = () => "sing-box",
   ) {}
-  async serviceConnections(): Promise<ServiceConnections> {
+  async serviceConnections(presets?: Policy["presets"]): Promise<ServiceConnections> {
     const run = this.running;
     const empty = { video: [], youtube: [], ai: [] };
     if (!run || this.status.state !== "running") return {state:"stopped", ...empty};
     if (!run.controller || !run.exitLabels) return {state:"unsupported", ...empty};
     try {
-      const current = await run.controller.connections(run.exitLabels);
+      const current = await run.controller.connections(run.exitLabels, presets);
       if (run === this.running && this.status.state === "running") return current;
     } catch { /* Do not expose controller responses or stale results. */ }
     return {state:"unavailable", ...empty};

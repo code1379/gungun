@@ -8,7 +8,14 @@ function stop() {
   core.kill('SIGTERM');
   setTimeout(() => core.kill('SIGKILL'), 2000).unref();
 }
+// A leaked copy of the pipe can prevent EOF after the owner dies.
+if (process.platform === 'darwin') {
+  const owner = process.ppid;
+  if (owner === 1) stop();
+  else setInterval(() => { if (process.ppid !== owner) stop(); }, 1000).unref();
+}
 process.stdin.resume();
+process.stdin.on('error', stop);
 process.stdin.on('end', stop);
 process.stdin.on('close', stop);
 process.on('SIGTERM', stop);

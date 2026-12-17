@@ -398,7 +398,7 @@ export class API {
         return { core, version: coreReleases[core].version };
       }
       case "acknowledgeProxyConflict": await this.proxy.acknowledge(z.literal(true).parse(input)); return true;
-      case "serviceConnections": return this.proxy.runtime.serviceConnections();
+      case "serviceConnections": return this.proxy.runtime.serviceConnections(this.store.local<Policy>("policy")?.presets);
       case "gateSelections": return this.proxy.runtime.gateSelections();
       case "probeGateExit": {
         const q=z.object({groupId:id,address:z.string().min(1).max(300)}).parse(input);

@@ -1,3 +1,4 @@
+import { abandonedSupervisors } from "../apps/desktop/src/main/orphans";
 import { expect, it } from "vitest";
 import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -60,4 +61,15 @@ it("主进程被 SIGKILL 后监管管道关闭，核心进程释放端口（模�
     }
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it("只选择已被 launchd 接管且子进程命令匹配的本应用监管进程", () => {
+  const data = "/Application Support/Gungun";
+  const core = data + "/core/mihomo-darwin-arm64 -d /tmp/a";
+  const rows = "20 1 Electron /helpers/core-supervisor.cjs " + core + "\n21 20 " + core;
+  expect(abandonedSupervisors(rows, data).map(s => s.pid)).toEqual([20]);
+  expect(abandonedSupervisors(rows.replace("20 1 ", "20 8 "), data)).toEqual([]);
+  expect(abandonedSupervisors(rows, "/other")).toEqual([]);
+  expect(abandonedSupervisors(rows + "x", data)).toEqual([]);
+  expect(abandonedSupervisors(rows.replace("21 20", "21 1"), data)).toEqual([]);
 });

@@ -39,6 +39,7 @@ export const services = {
       "x.ai",
       "copilot.microsoft.com",
       "mistral.ai",
+      "muse.ai",
       "poe.com",
     ],
   },
@@ -183,13 +184,17 @@ export function withRegions(plan: Policy, data: Catalog): Policy {
 }
 
 export function policyRules(plan: Policy): PolicyRule[] {
-  const rules = [...plan.rules];
+  const custom = plan.rules.flatMap(({ additionalDomains, ...rule }) => [
+    rule,
+    ...(additionalDomains ?? []).map((value, i) => ({ ...rule, id: rule.id + "-" + i, value })),
+  ]);
+  const rules: PolicyRule[] = [...custom];
   for (const key of serviceKeys) {
     const preset = plan.presets?.[key];
     if (!preset?.enabled) continue;
-    for (const value of services[key].domains) {
+    for (const value of preset.domains ?? services[key].domains) {
       if (
-        plan.rules.some(
+        custom.some(
           (r) =>
             r.type === "suffix" &&
             (value === r.value || value.endsWith("." + r.value)),

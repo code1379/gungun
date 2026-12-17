@@ -1,3 +1,4 @@
+import { cleanAbandonedSupervisors } from "./orphans";
 import { app, BrowserWindow, ipcMain, nativeTheme, dialog, type IpcMainInvokeEvent } from "electron";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -96,11 +97,13 @@ if (app.isPackaged && process.platform === "darwin" && process.argv[1] === "--re
 } else {
   app.on("second-instance", () => {
     const win = BrowserWindow.getAllWindows()[0];
+    if (!win && api) openWindow();
     win?.show();
     win?.focus();
   });
   void app.whenReady().then(() => {
     const data = process.env.GUNGUN_DATA_DIR || app.getPath("userData");
+    cleanAbandonedSupervisors(data);
     store = new Store(join(data, "gungun.db"));
     nativeTheme.themeSource = store.settings().theme;
     nativeTheme.on("updated", () => {
@@ -242,11 +245,18 @@ if (app.isPackaged && process.platform === "darwin" && process.argv[1] === "--re
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") app.quit();
   });
+  let stopping = false;
   let quitting = false;
+  for (const signal of ["SIGINT", "SIGTERM"] as const)
+    process.on(signal, () => app.quit());
   app.on("before-quit", (event) => {
     if (quitting) return;
     event.preventDefault();
-    for (const s of sessions.values()) s.close();
+    if (stopping) return;
+    stopping = true;
+    for (const s of sessions.values()) {
+      try { s.close(); } catch { console.warn("终端会话关闭失败"); }
+    }
     void api?.proxy.shutdown().catch((error: unknown) => {
       console.error("系统代理退出恢复失败；保留特权辅助程序恢复记录：", String(error));
     }).finally(() => { quitting = true; store?.close(); app.quit(); });

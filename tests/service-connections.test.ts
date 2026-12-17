@@ -64,3 +64,13 @@ it("只显示真实连接经过的节点，视频、网页和 AI 分开统计，
     ).youtube,
   ).toEqual(["出口未识别"]);
 });
+
+it("实时出口使用修改后的内置域名列表", () => {
+  const connections = ["api.custom.example", "muse.ai"].map((host, i) => ({
+    metadata: { host }, chains: [String(i)],
+  }));
+  expect(summarizeConnections({ connections }, { "0": "新", "1": "旧" }, {
+    ai: { enabled: true, target: "default", domains: ["custom.example"] },
+    youtube: { enabled: true, target: "default" },
+  }).ai).toEqual(["新"]);
+});

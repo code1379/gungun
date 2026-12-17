@@ -74,14 +74,16 @@ export function Modal({
   children,
   footer,
   wide = false,
+  compact = false,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   description?: string;
-  children: ReactNode;
+  children?: ReactNode;
   footer?: ReactNode;
   wide?: boolean;
+  compact?: boolean;
 }) {
   return (
     <Dialog
@@ -94,18 +96,21 @@ export function Modal({
         className={cn(
           "flex max-h-[min(85vh,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[540px]",
           wide && "sm:max-w-[820px]",
+          compact && "max-w-[min(400px,calc(100%-4rem))] shadow-xl sm:max-w-[400px]",
         )}
       >
-        <DialogHeader className="shrink-0 border-b border-border px-5 py-4 pr-12">
+        <DialogHeader className={cn("shrink-0 px-5 py-4 pr-12", children != null && "border-b border-border")}>
           <DialogTitle>{title}</DialogTitle>
           {description ? <DialogDescription>{description}</DialogDescription> : null}
         </DialogHeader>
-        <div
-          data-slot="modal-scroll-body"
-          className="modal-scroll-body min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4"
-        >
-          {children}
-        </div>
+        {children != null && (
+          <div
+            data-slot="modal-scroll-body"
+            className="modal-scroll-body min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4"
+          >
+            {children}
+          </div>
+        )}
         {footer !== undefined && footer !== null ? (
           <div
             data-slot="modal-footer"
@@ -327,6 +332,7 @@ export function Confirm({
         {children}
       </Button>
       <Modal
+        compact
         open={open}
         onClose={() => { if (!submitting) setOpen(false); }}
         title={title}
@@ -355,9 +361,7 @@ export function Confirm({
             </Button>
           </>
         }
-      >
-        <></>
-      </Modal>
+      />
     </>
   );
 }

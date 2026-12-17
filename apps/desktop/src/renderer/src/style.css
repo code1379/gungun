@@ -493,16 +493,7 @@
     overflow-x: hidden;
     overflow-y: auto;
     overscroll-behavior: contain;
-    scrollbar-gutter: stable;
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(in srgb, var(--muted-foreground) 35%, transparent) transparent;
-  }
-  .modal-scroll-body::-webkit-scrollbar {
-    width: 8px;
-  }
-  .modal-scroll-body::-webkit-scrollbar-thumb {
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--muted-foreground) 35%, transparent);
+    scrollbar-width: none;
   }
   [data-slot="modal-footer"] {
     min-height: 64px;
@@ -1449,12 +1440,15 @@
     background: var(--danger);
   }
   .work-window {
-    height: 100vh;
+    position: fixed;
+    inset: 0;
+    overflow: clip;
     padding-top: 26px;
     display: flex;
     flex-direction: column;
   }
   .work-title {
+    user-select: none;
     height: 55px;
     display: flex;
     align-items: center;
@@ -1464,11 +1458,28 @@
     flex-shrink: 0;
     -webkit-app-region: drag;
   }
+  .work-title .muted {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .work-title button,
   .work-title select {
     -webkit-app-region: no-drag;
   }
+  .work-window > .section,
+  .work-window > .log-output,
+  .work-window > .error-view {
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+  }
+  .work-window .xterm-scrollable-element > .scrollbar {
+    display: none;
+  }
   .terminal-container {
+    overflow: clip;
     padding: 18px;
     flex: 1;
     min-height: 0;
@@ -1480,13 +1491,11 @@
       Monaco,
       monospace;
     white-space: pre-wrap;
-    overflow: auto;
     flex: 1;
     word-break: break-word;
   }
   .work-window > .section {
     padding: 24px;
-    overflow: auto;
   }
   .work-window > .error-view {
     padding: 20px;

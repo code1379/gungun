@@ -81,6 +81,8 @@ it("内置分流可禁用、改出口、被自定义规则覆盖，并按域名�
   const { plan, build } = fixture();
   expect(policyMatch(plan, "r1.googlevideo.com")).toBe("region-HK");
   expect(policyMatch(plan, "api.openai.com")).toBe("region-US");
+  expect(policyMatch(plan, "muse.ai")).toBe("region-US");
+  expect(policyMatch(plan, "amuse.ai")).toBe("default");
   expect(policyMatch(plan, "notyoutube.com")).toBe("default");
   expect(build().rules).toContain("DOMAIN-SUFFIX,claude.ai,policy-region-US");
   plan.rules.push({
@@ -94,6 +96,8 @@ it("内置分流可禁用、改出口、被自定义规则覆盖，并按域名�
   expect(policyMatch(plan, "chatgpt.com")).toBe("DIRECT");
   expect(policyMatch(plan, "youtube.com")).toBe("default");
   expect(policyMatch(plan, "claude.ai")).toBe("region-JP");
+  expect(policyMatch(plan, "www.muse.ai")).toBe("region-JP");
+  expect(build().rules).toContain("DOMAIN-SUFFIX,muse.ai,policy-region-JP");
   expect((build().rules as string[])[0]).toBe("DOMAIN,chatgpt.com,DIRECT");
   plan.mode = "global";
   expect(build().rules).toEqual(["MATCH,path-0"]);
@@ -159,4 +163,35 @@ it("多出口自动跳过已清空的地区，恢复后重新入组", () => {
       proxies: ["policy-region-US", "policy-region-HK"],
     }),
   );
+});
+
+it("内置规则可替换域名并恢复默认，旧配置继续生效", () => {
+  const { plan, build } = fixture();
+  plan.presets!.ai.domains = ["custom.example"];
+  expect(policyMatch(policySchema.parse(plan), "api.custom.example")).toBe("region-US");
+  expect(policyMatch(plan, "muse.ai")).toBe("default");
+  expect(build().rules).toContain("DOMAIN-SUFFIX,custom.example,policy-region-US");
+  plan.presets!.ai.domains = ["https://example.com"];
+  expect(policySchema.safeParse(plan).success).toBe(false);
+  delete plan.presets!.ai.domains;
+  expect(policyMatch(plan, "muse.ai")).toBe("region-US");
+});
+
+it("自建规则可修改名称、域名列表、匹配方式和出口，并优先于预设", () => {
+  const { plan, build } = fixture();
+  plan.rules.push({
+    id: "mine", name: "工作", type: "suffix", value: "work.example",
+    additionalDomains: ["muse.ai"], target: "DIRECT",
+  });
+  const saved = policySchema.parse(JSON.parse(JSON.stringify(plan)));
+  expect(saved.rules[0].name).toBe("工作");
+  expect(policyMatch(saved, "www.muse.ai")).toBe("DIRECT");
+  expect(build().rules).toContain("DOMAIN-SUFFIX,muse.ai,DIRECT");
+  expect(build().rules).not.toContain("DOMAIN-SUFFIX,muse.ai,policy-region-US");
+  plan.rules[0] = { ...plan.rules[0], type: "domain", additionalDomains: ["new.example"], target: "REJECT" };
+  expect(policyMatch(plan, "new.example")).toBe("REJECT");
+  expect(policyMatch(plan, "www.new.example")).toBe("default");
+  expect(policyMatch(plan, "muse.ai")).toBe("region-US");
+  plan.rules[0].additionalDomains = ["work.example"];
+  expect(build).toThrow("重复规则");
 });
