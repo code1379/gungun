@@ -89,3 +89,8 @@ it("临时测速核心只在 TUN 开启时绑定默认出口，独立解析前�
 it.each(["", "interface: utun3", "interface: lo0"])("拒绝无效测速出口 %s", route => {
   expect(() => probeEgressConfig(route)).toThrow("默认出口网卡");
 });
+
+it("keeps WARP transport processes outside their own TUN route", () => {
+  const config = tunConfig({rules:["MATCH,WARP"]}, [], ["/app/bin/usque","/app/bin/sing-box-darwin-arm64"]);
+  expect(config.rules).toEqual(["PROCESS-PATH,/app/bin/usque,DIRECT","PROCESS-PATH,/app/bin/sing-box-darwin-arm64,DIRECT","MATCH,WARP"]);
+});

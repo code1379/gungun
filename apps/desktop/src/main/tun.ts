@@ -50,7 +50,7 @@ export function probeEgressConfig(route: string) {
 
 // The signed macOS helper owns interface configuration. Mihomo only receives
 // the open descriptor, never elevated privileges or persistent access.
-export function tunConfig(base: Record<string, unknown>, hosts: TunSSHHost[] = []) {
+export function tunConfig(base: Record<string, unknown>, hosts: TunSSHHost[] = [], warpBinaries: string[] = []) {
   const prior = (base.dns ?? {}) as Record<string, unknown>;
   // system would point back at the tunnel's own supplemental resolver.
   const resolvers = (input: unknown) =>
@@ -64,7 +64,15 @@ export function tunConfig(base: Record<string, unknown>, hosts: TunSSHHost[] = [
   );
   return {
     ...base,
-    rules: [...sshDirectRules(hosts), ...(Array.isArray(base.rules) ? base.rules : [])],
+    // Keep the MASQUE transport and its upstream bridge outside their own tunnel.
+    rules: [
+      ...warpBinaries.map(path => {
+        if (/[,\r\n]/.test(path)) throw new Error("TUN 助手路径含不支持的字符");
+        return `PROCESS-PATH,${path},DIRECT`;
+      }),
+      ...sshDirectRules(hosts),
+      ...(Array.isArray(base.rules) ? base.rules : []),
+    ],
     ipv6: true,
     // Cached browser addresses and encrypted DNS can bypass Fake-IP.
     // Recover the hostname for both rule matching and the upstream dial.

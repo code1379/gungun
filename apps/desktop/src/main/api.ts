@@ -9,6 +9,7 @@ import { readFile, writeFile, chmod } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isIP } from "node:net";
 import { stringify } from "yaml";
+import { Warp } from "./warp";
 import { UrNetwork } from "./urnetwork";
 import { clipboard, dialog, shell } from "electron";
 import {
@@ -102,6 +103,7 @@ export class API {
   private testGate: ConcurrencyGate;
   readonly ssh: SSH;
   readonly tasks: TaskCenter;
+  readonly warp: Warp;
   readonly ur: UrNetwork;
   readonly orchestrator: Orchestrator;
   readonly benchmark: Benchmark;
@@ -139,6 +141,7 @@ export class API {
       join(this.coreHelpers, "core-supervisor.cjs"),
       () => store.settings().localCore,
       () => store.all<VPS>("vps"),
+      [join(resources, "usque"), join(resources, "sing-box-darwin-arm64")],
     ), this.devService ?? new MacProxyAdapter(helperBinary), notify);
     this.testGate = new ConcurrencyGate(() => store.settings().concurrency);
     this.ssh = new SSH(store);
@@ -156,6 +159,7 @@ export class API {
       return chain.nodeIds.some((nodeId) => store.get<ProxyNode>("nodes", nodeId).vpsId === vpsId);
     });
     this.tasks = new TaskCenter(store, notify);
+    this.warp = new Warp(store, resources, notify);
     this.ur = new UrNetwork(store, notify, (id) => {
       const runtime = this.proxy.runtime.snapshot();
       if (runtime.state === "running" && runtime.active && this.runtimeTarget(runtime.active).nodes.some(n => n.id === id))
@@ -799,6 +803,7 @@ export class API {
         value = s.saveVps(q);
         break;
       }
+      case "warp": return this.warp.invoke(input);
       case "urQuota": return this.ur.quota(id.parse(input));
       case "urDiscover": return this.ur.discover(id.parse(input));
       case "urImport": {

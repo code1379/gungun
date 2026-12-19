@@ -98,7 +98,7 @@ export default function Settings({ tab, onTabChange }: {
     <>
       <PageHeader
         title="设置"
-        description="凭据保存在此 Mac 的本地数据库，不使用 macOS Keychain。"
+        description="凭据保存在此 Mac 的本地数据库。WARP 账户由 macOS 钥匙串保护的密钥加密。"
       />
       <form
         className="max-w-[830px]"

@@ -1,0 +1,244 @@
+import { vi, it, expect, afterEach } from "vitest";
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  nodeSchema,
+  validateChain,
+  chainSchema,
+  type ProxyNode,
+} from "@gungun/domain";
+import {
+  parseAccount,
+  register,
+  enroll,
+  candidates,
+} from "../apps/desktop/src/main/warp-account";
+import {
+  Tunnel,
+  bridgeConfig,
+  tunnelInput,
+  trace,
+} from "../apps/desktop/src/main/warp-tunnel";
+import { Store } from "../apps/desktop/src/main/store";
+import { Warp } from "../apps/desktop/src/main/warp";
+
+vi.mock("../apps/desktop/src/main/local-runtime", () => ({
+  availablePort: async () => 33333,
+}));
+vi.mock("../apps/desktop/node_modules/electron/index.js", () => ({
+  safeStorage: {
+    isEncryptionAvailable: () => true,
+    encryptString: (s: string) => Buffer.from(s),
+    decryptString: (s: Buffer) => s.toString(),
+  },
+}));
+const pair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+const private_key = pair.privateKey
+  .export({ type: "sec1", format: "der" })
+  .toString("base64");
+const endpoint_pub_key = pair.publicKey
+  .export({ type: "spki", format: "pem" })
+  .toString();
+const config = {
+  type: "zt",
+  private_key,
+  endpoint_pub_key,
+  ipv4: "172.16.0.2",
+  access_token: "secret-bearer",
+};
+const input = JSON.stringify(config);
+const account = parseAccount(input);
+const bound = {
+  config: {
+    interface: { addresses: { v4: config.ipv4, v6: "fd00::1" } },
+    peers: [
+      {
+        public_key: endpoint_pub_key,
+        endpoint: { v4: "162.159.198.1:0", v6: "[2606:4700::1]:0" },
+      },
+    ],
+  },
+};
+const cleanup: (() => void)[] = [];
+function fixture() {
+  const dir = mkdtempSync(join(tmpdir(), "ggwarp-"));
+  const db = new Store(join(dir, "test.db"));
+  const warp = new Warp(db, "", () => {});
+  cleanup.push(() => {
+    warp.shutdown();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { warp, db };
+}
+afterEach(() => {
+  for (const fn of cleanup.splice(0)) fn();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+it("normalizes Zero Trust and WARP without leaking malformed config", () => {
+  expect(account.type).toBe("Zero Trust");
+  expect(parseAccount(input, "WARP").type).toBe("WARP");
+  expect(
+    parseAccount(
+      JSON.stringify({
+        ...config,
+        endpoint_pub_key: undefined,
+        endpointPubKey: endpoint_pub_key,
+      }),
+    ),
+  ).toEqual(account);
+  expect(() => parseAccount("secret-bearer")).toThrow("JSON");
+  expect(() =>
+    parseAccount(JSON.stringify({ ...config, private_key: "bad" })),
+  ).toThrow("私钥");
+  expect(() => parseAccount(JSON.stringify({ ...config, type: "" }))).toThrow(
+    "类型",
+  );
+});
+it("registers using public keys only and separates organization JWT from device credentials", async () => {
+  const req = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ id: "device", token: "bearer" }))
+    .mockResolvedValueOnce(Response.json(bound));
+  vi.stubGlobal("fetch", req);
+  const pending = await register("jwt");
+  const a = await enroll(pending);
+  expect(a.endpoint_v6).toBe("2606:4700::1");
+  expect(a.type).toBe("Zero Trust");
+  expect(req.mock.calls[0][1].headers["CF-Access-Jwt-Assertion"]).toBe("jwt");
+  expect(req.mock.calls[1][1].headers.Authorization).toBe("Bearer bearer");
+  expect(JSON.stringify(req.mock.calls[1])).not.toContain("jwt");
+  expect(JSON.stringify(req.mock.calls)).not.toContain(a.private_key);
+  for (const [url, init] of req.mock.calls) {
+    expect(new URL(url).hostname).toBe("api.cloudflareclient.com");
+    expect(init.redirect).toBe("error");
+  }
+});
+it("rejects unverified exits and invalid endpoints", () => {
+  expect(() => trace("ip=1.1.1.1\nwarp=off")).toThrow("未验证");
+  expect(trace("ip=1.1.1.1\nwarp=plus\nloc=HK").country).toBe("HK");
+  expect(
+    candidates(account, "自动", "[2606:4700::1]:443,1.1.1.1,1.1.1.1"),
+  ).toHaveLength(4);
+  expect(() => candidates(account, "H2", "192.0.2.4:65536")).toThrow("端口");
+});
+it("uses H2 over a selected upstream and does not give the tunnel a device token", () => {
+  const node = nodeSchema.parse({
+    id: "p",
+    name: "p",
+    protocol: "socks5",
+    address: "192.0.2.1",
+    port: 1080,
+    tagId: "g",
+  });
+  const e = candidates(account, "H2", "")[0];
+  expect(bridgeConfig(node, e, 30000).inbounds[0].override_address).toBe(e.ip);
+  expect(() => bridgeConfig(node, { ...e, protocol: "H3" }, 30000)).toThrow(
+    "H2",
+  );
+  const { args, config } = tunnelInput(account, e, 32010, "local");
+  expect(args).toContain("--http2");
+  expect(args).not.toContain(private_key);
+  expect(config).not.toHaveProperty("access_token");
+  expect(config.endpoint_h2_v4).toBe(e.ip);
+});
+it("recovers failed enrollment without a second registration", async () => {
+  const { warp } = fixture();
+  const req = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ id: "device", token: "bearer" }))
+    .mockResolvedValueOnce(new Response("", { status: 429 }))
+    .mockResolvedValueOnce(Response.json(bound));
+  vi.stubGlobal("fetch", req);
+  vi.spyOn(Tunnel.prototype, "open").mockRejectedValue(new Error("offline"));
+  await expect(warp.invoke({ action: "register" })).rejects.toThrow("条款");
+  expect(req).not.toHaveBeenCalled();
+  await expect(
+    warp.invoke({ action: "register", consent: true }),
+  ).rejects.toThrow("频率");
+  const row = warp.list().rows[0];
+  expect(row.pending).toBe(true);
+  await warp.invoke({ action: "retry", id: row.id });
+  expect(warp.list().rows[0].pending).toBe(false);
+  expect(req.mock.calls.map((c) => c[1].method)).toEqual([
+    "POST",
+    "PATCH",
+    "PATCH",
+  ]);
+});
+it("ranks tested paths, fails over, publishes one local node and refuses destructive deletion", async () => {
+  const { warp, db } = fixture();
+  const id = await warp.invoke({ action: "import", input });
+  await expect(warp.invoke({ action: "import", input })).rejects.toThrow(
+    "已导入",
+  );
+  expect(JSON.stringify(warp.list())).not.toContain(private_key);
+  expect(JSON.stringify(db.local("warpAccounts"))).not.toContain(
+    "secret-bearer",
+  );
+  const start = vi
+    .spyOn(Tunnel.prototype, "open")
+    .mockImplementation(async (_a, e) => ({
+      exit: "192.0.2.5",
+      country: "JP",
+      ms: e.protocol === "H2" ? 10 : 50,
+    }));
+  await warp.invoke({ action: "scan", id });
+  expect(warp.list().rows[0].results[0].protocol).toBe("H2");
+  start.mockRejectedValueOnce(new Error("unavailable"));
+  await warp.invoke({ action: "connect", id });
+  expect(warp.list().rows[0].active?.protocol).toBe("H3");
+  await warp.invoke({ action: "publish", id });
+  await warp.invoke({ action: "publish", id });
+  const nodes = db.all<ProxyNode>("nodes");
+  expect(nodes).toHaveLength(1);
+  const n = nodes[0];
+  expect(n.address).toBe("127.0.0.1");
+  const chain = chainSchema.parse({
+    id: crypto.randomUUID(),
+    name: "chain",
+    nodeIds: ["external", id],
+  });
+  expect(() => validateChain(chain, [n, { ...n, id: "external" }])).toThrow(
+    "前置",
+  );
+  await warp.invoke({ action: "stop", id });
+  await expect(warp.invoke({ action: "delete", id })).rejects.toThrow("移除");
+  db.remove("nodes", n.id);
+  await warp.invoke({ action: "delete", id });
+  expect(warp.list().rows).toHaveLength(0);
+});
+
+it("keeps fixed paths fixed on failure and retains the last completed scan after cancellation", async () => {
+  const { warp } = fixture();
+  const id = await warp.invoke({ action: "import", input });
+  const start = vi
+    .spyOn(Tunnel.prototype, "open")
+    .mockResolvedValue({ exit: "192.0.2.2", ms: 15, country: "HK" });
+  await warp.invoke({ action: "scan", id });
+  const rows = warp.list().rows[0].results;
+  expect(rows.length).toBeGreaterThan(1);
+  start.mockClear().mockRejectedValueOnce(new Error("unreachable"));
+  await expect(
+    warp.invoke({ action: "connect", id, index: 0 }),
+  ).rejects.toThrow("unreachable");
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(warp.list().rows[0].active).toBeUndefined();
+  const scan = warp.invoke({ action: "scan", id, custom: "192.0.2.42" });
+  await warp.invoke({ action: "cancel" });
+  await expect(scan).rejects.toThrow("已取消");
+  expect(warp.list().rows[0].results).toEqual(rows);
+});
+it("uses the Zero Trust SNI and account-specific default endpoint, with a short type alias", () => {
+  const a = parseAccount(
+    JSON.stringify({ ...config, type: undefined, t: "zt" }),
+  );
+  const e = candidates(a, "H2", "")[0];
+  expect(e.ip).toBe("162.159.197.2");
+  expect(tunnelInput(a, e, 30000, "local").args).toContain(
+    "zt-masque.cloudflareclient.com",
+  );
+});

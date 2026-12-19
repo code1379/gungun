@@ -254,6 +254,7 @@ if (app.isPackaged && process.platform === "darwin" && process.argv[1] === "--re
     process.on(signal, () => app.quit());
   app.on("before-quit", (event) => {
     if (quitting) return;
+    api?.warp.shutdown();
     event.preventDefault();
     if (stopping) return;
     stopping = true;

@@ -89,6 +89,7 @@ export class LocalRuntime {
     private supervisor?: string,
     private selectedCore: () => LocalCore = () => "sing-box",
     private sshHosts: () => TunSSHHost[] = () => [],
+    private warpBinaries: string[] = [],
   ) {}
   captureSession() {
     const run = this.running;
@@ -114,7 +115,7 @@ export class LocalRuntime {
       if(!run?.controller || run.engine!=="mihomo" || this.status.state!=="running")throw new Error("请先启动 Mihomo 规则代理");
       const controller=run.controller;
       const base=route.build(run.port);
-      const config=(value:Record<string,unknown>)=>structuredClone(run.tunHelper?tunConfig(value,this.sshHosts()):value);
+      const config=(value:Record<string,unknown>)=>structuredClone(run.tunHelper?tunConfig(value,this.sshHosts(),this.warpBinaries):value);
       const ids=await controller.matchingIds(matches,run.exitLabels??{},run.exitRefs??{});
       const changed=JSON.stringify(base)!==JSON.stringify(run.config);
       const extra=nodes.flatMap(n=>[n.password,n.uuid,n.obfsPassword,n.publicKey,n.wireguard?.privateKey??"",n.wireguard?.preSharedKey??""]);
@@ -210,7 +211,7 @@ export class LocalRuntime {
     let probe: Awaited<ReturnType<typeof createCoreReadiness>> | undefined;
     let controller: Running["controller"];
     try {
-      const runtimeConfig: Record<string, unknown> = structuredClone(tunHelper ? tunConfig(config, this.sshHosts()) : config);
+      const runtimeConfig: Record<string, unknown> = structuredClone(tunHelper ? tunConfig(config, this.sshHosts(), this.warpBinaries) : config);
       const baseRuleCount=Array.isArray(runtimeConfig.rules)?runtimeConfig.rules.length:0;
       probe = await createCoreReadiness(runtimeConfig, engine);
       if(engine==="mihomo" && active.kind==="policy") controller=await gateController(runtimeConfig,baseRuleCount);

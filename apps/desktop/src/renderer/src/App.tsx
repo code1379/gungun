@@ -25,6 +25,7 @@ import Deploy from "./pages/Deploy";
 import Network from "./pages/Network";
 import Proxies from "./pages/Proxies";
 import Nodes from "./pages/Nodes";
+import Warp from "./pages/Warp";
 import UrNetwork from "./pages/UrNetwork";
 import PreferredIP from "./pages/PreferredIP";
 import Tasks from "./pages/Tasks";
@@ -41,6 +42,7 @@ const navigation = [
   { id: "cloudflare", label: "Cloudflare", icon: Cloud },
   { id: "network", label: "网络服务", icon: NetworkIcon },
   { id: "nodes", label: "节点与订阅", icon: Layers },
+  { id: "warp", label: "WARP", icon: Cloud },
   { id: "ur", label: "ur.io 筛选", icon: Globe },
   { id: "preferred-ip", label: "优选 IP", icon: Radar },
   { id: "tasks", label: "任务历史", icon: ListTodo },
@@ -139,6 +141,7 @@ export default function App() {
               : item.id === "network" ? <Network />
               : item.id === "proxies" ? <Proxies navigate={navigate} visible={page === "proxies"} />
               : item.id === "nodes" ? <Nodes />
+              : item.id === "warp" ? <Warp visible={page === "warp"} />
               : item.id === "ur" ? <UrNetwork visible={page === "ur"} />
               : item.id === "preferred-ip" ? <PreferredIP />
               : item.id === "tasks" ? <Tasks />

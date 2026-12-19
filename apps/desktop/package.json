@@ -64,6 +64,7 @@
         "filter": [
           "fq-linux-amd64",
           "fq-linux-arm64",
+          "usque",
           "sing-box-darwin-arm64"
         ]
       },
@@ -91,6 +92,7 @@
       "icon": "build/icon.png",
       "minimumSystemVersion": "13.0",
       "binaries": [
+        "Contents/Resources/bin/usque",
         "Contents/MacOS/gungun-proxy-helper",
         "Contents/Resources/native/gungun-service-registration.node"
       ]

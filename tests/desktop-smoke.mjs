@@ -82,6 +82,15 @@ try {
   await expect(
     page.getByRole("heading", { name: "连接第一台 VPS" }),
   ).toBeVisible();
+  await page.getByRole("button", { name: "WARP", exact: true }).click();
+  await page.getByRole("button", { name: "添加账户", exact: true }).click();
+  const warpDialog = page.getByRole("dialog");
+  await expect(warpDialog.getByRole("button", {name: "一键注册"})).toBeDisabled();
+  await warpDialog.getByRole("button", {name: "Zero Trust"}).click();
+  await expect(warpDialog.locator('input[type="password"]')).toBeVisible();
+  await warpDialog.getByRole("button", {name: "导入配置"}).click();
+  await expect(warpDialog.getByRole("button", {name: "验证并导入"})).toBeDisabled();
+  await warpDialog.getByRole("button", {name: "取消"}).click();
   await page.getByRole("button", { name: "VPS 管理", exact: true }).click();
   await page.getByRole("button", { name: "添加 VPS", exact: true }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
@@ -395,7 +404,7 @@ try {
   }
   if (!process.env.PACKAGED_APP) {
     if (process.platform === "darwin") {
-      await expect(page.getByText("开发模式支持系统代理", { exact: false })).toBeVisible();
+      await expect(page.getByText("开发版复用签名版 Gungun.app 的后台助手", { exact: false })).toBeVisible();
       await expect(proxyDiagnostics.getByRole("button", { name: "重新检测" })).toBeVisible();
     }
     await proxyDiagnostics.getByText("高级选项 · 手动配置 HTTP / SOCKS5").click();
@@ -413,6 +422,7 @@ try {
   await expect(settingsTab("本机代理")).toHaveAttribute("aria-selected", "true");
   const settingsTabs = page.getByRole("tablist", { name: "设置分类" });
   const proxyPanel = page.getByRole("tabpanel", { name: "本机代理" });
+  await proxyPanel.evaluate(el => el.closest(".page-panel").scrollTo(0, 0));
   const tabBounds = await settingsTabs.boundingBox();
   const panelBounds = await proxyPanel.boundingBox();
   expect(panelBounds.y).toBeGreaterThanOrEqual(tabBounds.y + tabBounds.height);
