@@ -3,7 +3,6 @@ import { createConnection, isIP } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { toSingBox, type ProxyNode } from "@gungun/domain";
 import { availablePort } from "./local-runtime";
 import type { Account, Endpoint } from "./warp-account";
 
@@ -15,28 +14,6 @@ export type Result = Endpoint & {
   error?: string;
 };
 const exec = promisify(execFile);
-export function bridgeConfig(node: ProxyNode, e: Endpoint, port: number) {
-  if (e.protocol !== "H2") throw new Error("指定前置节点时仅支持 H2");
-  if (
-    node.id.startsWith("warp-") ||
-    (isIP(node.address) && node.address.startsWith("127."))
-  )
-    throw new Error("不能用本机代理作为 WARP 前置");
-  return {
-    inbounds: [
-      {
-        type: "direct",
-        listen: "127.0.0.1",
-        listen_port: port,
-        network: "tcp",
-        override_address: e.ip,
-        override_port: e.port,
-      },
-    ],
-    outbounds: [toSingBox(node, "front")],
-    route: { final: "front" },
-  };
-}
 export function tunnelInput(
   a: Account,
   e: Endpoint,
@@ -148,17 +125,7 @@ export class Tunnel {
     }
     throw new Error("隧道连接超时");
   }
-  async open(a: Account, e: Endpoint, front?: ProxyNode) {
-    if (front) {
-      const p = await availablePort();
-      await this.start(
-        "sing-box-darwin-arm64",
-        ["run", "-c", "stdin"],
-        bridgeConfig(front, e, p),
-        p,
-      );
-      e = { ip: "127.0.0.1", port: p, protocol: "H2" };
-    }
+  async open(a: Account, e: Endpoint) {
     const { args, config } = tunnelInput(a, e, this.port, this.password);
     await this.start("usque", args, config, this.port);
     return this.verify();

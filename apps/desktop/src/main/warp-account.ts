@@ -238,7 +238,7 @@ export async function enroll(a: Pending) {
 }
 export function candidates(
   a: Account,
-  mode: "自动" | "H3" | "H2",
+  protocol: Endpoint["protocol"],
   custom: string,
 ): Endpoint[] {
   const list: Endpoint[] = [];
@@ -253,20 +253,18 @@ export function candidates(
     )
       list.push({ protocol, ip, port });
   };
-  for (const protocol of ["H3", "H2"] as const) {
-    if (mode !== "自动" && mode !== protocol) continue;
-    if (!custom.trim()) {
-      add(protocol, protocol === "H3" ? a.endpoint_v4 : a.endpoint_h2_v4);
-      if (a.type === "WARP") add(protocol, "162.159.199.2");
-      else if (protocol === "H3") add(protocol, "162.159.197.1");
-      add(protocol, protocol === "H3" ? a.endpoint_v6 : a.endpoint_h2_v6);
-    } else
-      for (const item of custom.trim().split(/[\s,，]+/)) {
-        const m = /^(?:\[([^\]]+)\]|([\d.]+))(?::(\d+))?$/.exec(item);
-        if (!m) throw new Error("请填写 IP:端口 或 [IPv6]:端口");
-        add(protocol, m[1] || m[2], Number(m[3] ?? 443));
-      }
-  }
+
+  if (!custom.trim()) {
+    add(protocol, protocol === "H3" ? a.endpoint_v4 : a.endpoint_h2_v4);
+    if (a.type === "WARP") add(protocol, "162.159.199.2");
+    else if (protocol === "H3") add(protocol, "162.159.197.1");
+    add(protocol, protocol === "H3" ? a.endpoint_v6 : a.endpoint_h2_v6);
+  } else
+    for (const item of custom.trim().split(/[\s,，]+/)) {
+      const m = /^(?:\[([^\]]+)\]|([\d.]+))(?::(\d+))?$/.exec(item);
+      if (!m) throw new Error("请填写 IP:端口 或 [IPv6]:端口");
+      add(protocol, m[1] || m[2], Number(m[3] ?? 443));
+    }
   if (!list.length || list.length > 32)
     throw new Error("每轮可测试 1 至 32 条线路");
   return list;

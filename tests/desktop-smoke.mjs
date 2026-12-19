@@ -103,6 +103,11 @@ try {
   await warpDialog.getByRole("button", {name: "验证并导入"}).click();
   await expect(warpDialog).toBeHidden();
   await expect(page.getByText("已保存 · 未连接", {exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:"H3 · QUIC / UDP"})).toHaveAttribute("aria-pressed","true");
+  await expect(page.getByText("前置节点",{exact:true})).toHaveCount(0);
+  await expect(page.getByText(/162\.159\.197\.1:443/)).toBeVisible();
+  await page.getByRole("button",{name:"H2 · HTTP/2 / TCP"}).click();
+  await expect(page.getByText("162.159.197.2:443",{exact:true})).toBeVisible();
   console.log("WARP smoke passed: offline Zero Trust import without Keychain.");
 
   await page.getByRole("button", { name: "VPS 管理", exact: true }).click();

@@ -91,6 +91,6 @@ it.each(["", "interface: utun3", "interface: lo0"])("拒绝无效测速出口 %s
 });
 
 it("keeps WARP transport processes outside their own TUN route", () => {
-  const config = tunConfig({rules:["MATCH,WARP"]}, [], ["/app/bin/usque","/app/bin/sing-box-darwin-arm64"]);
-  expect(config.rules).toEqual(["PROCESS-PATH,/app/bin/usque,DIRECT","PROCESS-PATH,/app/bin/sing-box-darwin-arm64,DIRECT","MATCH,WARP"]);
+  const config = tunConfig({rules:["MATCH,WARP"]}, [], ["/app/bin/usque"]);
+  expect(config.rules).toEqual(["PROCESS-PATH,/app/bin/usque,DIRECT","MATCH,WARP"]);
 });

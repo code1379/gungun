@@ -10,7 +10,7 @@ export function validateChain(chain: Chain, nodes: ProxyNode[]): ProxyNode[] {
   });
   for (let i = 1; i < ordered.length; i++) {
     if (ordered[i].id.startsWith("warp-") && ordered[i].address === "127.0.0.1")
-      throw new Error("请在 WARP 页面选择 H2 前置节点，再直接使用生成的出口线路");
+      throw new Error("本机 WARP 仅支持作为链路第一跳。需要 WARP 出口时，请在 VPS 安装 WARP 并选择协议出站");
     if (["hysteria2", "tuic", "wireguard"].includes(ordered[i].protocol))
       throw new Error(
         `第 ${i + 1} 跳使用 ${ordered[i].protocol}，需要 UDP 拨号；当前链路仅验证 TCP 拨号，请选择 VLESS、AnyTLS 或 Snell 出口`,

@@ -405,14 +405,41 @@ function Routes({
   busy: boolean;
   perform: (action: string, params?: object) => Promise<void>;
 }) {
-  const { data } = useApp();
-  const [front, setFront] = useState(row.front);
-  const [mode, protocol] = useState<string>(row.mode);
+  const { call } = useApp();
+  const [mode, protocol] = useState(row.mode);
   const [custom, edit] = useState(row.custom);
+  const [manual, setManual] = useState(!!row.custom);
+  const [defaults, setDefaults] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let disposed = false;
+    setDefaults([]);
+    setError("");
+    void call<{ ip: string; port: number }[]>("warp", {
+      action: "endpoints",
+      id: row.id,
+      mode,
+    })
+      .then((list) => {
+        if (!disposed)
+          setDefaults(
+            list.map(
+              (e) =>
+                (e.ip.includes(":") ? "[" + e.ip + "]" : e.ip) + ":" + e.port,
+            ),
+          );
+      })
+      .catch((e) => {
+        if (!disposed) setError(e.message);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [row.id, mode, call]);
+  const input = manual ? custom.trim() : "";
   const [download, measure] = useState(false);
   const locked = busy || !!row.active;
-  const dirty =
-    front !== row.front || mode !== row.mode || custom !== row.custom;
+  const dirty = mode !== row.mode || input !== row.custom || (manual && !input);
   return (
     <section className="space-y-4 rounded-xl border bg-card p-5">
       <div className="flex items-center justify-between">
@@ -424,9 +451,9 @@ function Routes({
         ) : (
           <Button
             variant="default"
-            disabled={busy}
+            disabled={busy || (manual ? !input : !defaults.length)}
             onClick={() =>
-              void perform("scan", { front, mode, custom, download })
+              void perform("scan", { mode, custom: input, download })
             }
           >
             <Gauge />
@@ -434,48 +461,61 @@ function Routes({
           </Button>
         )}
       </div>
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="连接协议">
-          <Select
-            disabled={locked || !!front}
-            value={mode}
-            onValueChange={protocol}
-          >
-            {["自动", "H3", "H2"].map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field label="前置节点">
-          <Select
-            value={front}
+      <fieldset className="space-y-2">
+        <legend className="text-sm font-medium">连接协议</legend>
+        <div className="grid grid-cols-2 gap-2">
+          {(["H3", "H2"] as const).map((m) => (
+            <Button
+              key={m}
+              aria-pressed={mode === m}
+              variant={mode === m ? "default" : "secondary"}
+              disabled={locked}
+              onClick={() => protocol(m)}
+            >
+              {m === "H3" ? "H3 · QUIC / UDP" : "H2 · HTTP/2 / TCP"}
+            </Button>
+          ))}
+        </div>
+        {row.front && (
+          <p className="text-xs text-muted-foreground">
+            原链路已停用。重新测试将使用本机直连。
+          </p>
+        )}
+      </fieldset>
+      <fieldset className="space-y-2">
+        <legend className="text-sm font-medium">端点来源</legend>
+        <label className="flex items-center gap-3 rounded-lg border p-3 text-sm">
+          <input
+            type="radio"
+            checked={!manual}
             disabled={locked}
-            onValueChange={(v) => {
-              setFront(v);
-              if (v) protocol("H2");
-            }}
-          >
-            <option value="">本机直接连接</option>
-            {data?.nodes
-              .filter(
-                (n) => !n.id.startsWith("warp-") && n.protocol !== "wireguard",
-              )
-              .map((n) => (
-                <option value={n.id} key={n.id}>
-                  {n.name}
-                </option>
-              ))}
-          </Select>
-        </Field>
-      </div>
-      <Input
-        value={custom}
-        disabled={locked}
-        onChange={(e) => edit(e.target.value)}
-        placeholder="留空使用官方端点，或输入 IP:端口、[IPv6]:端口，用逗号分隔"
-      />
+            onChange={() => setManual(false)}
+          />
+          <span>
+            默认端点
+            <span className="mt-1 block text-xs text-muted-foreground">
+              {error || defaults.join(" · ") || "正在读取…"}
+            </span>
+          </span>
+        </label>
+        <label className="flex items-center gap-3 rounded-lg border p-3 text-sm">
+          <input
+            type="radio"
+            checked={manual}
+            disabled={locked}
+            onChange={() => setManual(true)}
+          />
+          自定义端点
+        </label>
+        {manual && (
+          <Input
+            value={custom}
+            disabled={locked}
+            onChange={(e) => edit(e.target.value)}
+            placeholder="输入 IP:端口 或 [IPv6]:端口，用逗号分隔"
+          />
+        )}
+      </fieldset>
       <div className="flex items-center gap-2 text-sm">
         <Checkbox
           disabled={locked}
@@ -484,17 +524,20 @@ function Routes({
         />
         测下载速度（每条可用线路约 1 MB）
       </div>
-      {!!row.results.length && (
+      {dirty && !!row.results.length && (
+        <p className="text-sm text-muted-foreground">
+          参数已修改，请重新测试。
+        </p>
+      )}
+      {!dirty && !!row.results.length && (
         <>
           <div className="flex items-center justify-between">
             <span className="text-sm">
-              {dirty
-                ? "参数已修改，请重新测试"
-                : row.results.filter((e) => e.exit).length +
-                  " / " +
-                  row.results.length +
-                  " 可用 · " +
-                  (row.fixed === undefined ? "自动优选" : "固定端点")}
+              {row.results.filter((e) => e.exit).length +
+                " / " +
+                row.results.length +
+                " 可用 · " +
+                (row.fixed === undefined ? "自动优选" : "固定端点")}
             </span>
             <Button
               disabled={locked || dirty || !row.results.some((e) => e.exit)}

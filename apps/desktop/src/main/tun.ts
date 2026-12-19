@@ -64,7 +64,7 @@ export function tunConfig(base: Record<string, unknown>, hosts: TunSSHHost[] = [
   );
   return {
     ...base,
-    // Keep the MASQUE transport and its upstream bridge outside their own tunnel.
+    // Keep the MASQUE transport outside their own tunnel.
     rules: [
       ...warpBinaries.map(path => {
         if (/[,\r\n]/.test(path)) throw new Error("TUN 助手路径含不支持的字符");

@@ -3,12 +3,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  nodeSchema,
-  validateChain,
-  chainSchema,
-  type ProxyNode,
-} from "@gungun/domain";
+import { validateChain, chainSchema, type ProxyNode } from "@gungun/domain";
 import {
   parseAccount,
   register,
@@ -17,7 +12,6 @@ import {
 } from "../apps/desktop/src/main/warp-account";
 import {
   Tunnel,
-  bridgeConfig,
   tunnelInput,
   trace,
 } from "../apps/desktop/src/main/warp-tunnel";
@@ -114,24 +108,12 @@ it("rejects unverified exits and invalid endpoints", () => {
   expect(() => trace("ip=1.1.1.1\nwarp=off")).toThrow("未验证");
   expect(trace("ip=1.1.1.1\nwarp=plus\nloc=HK").country).toBe("HK");
   expect(
-    candidates(account, "自动", "[2606:4700::1]:443,1.1.1.1,1.1.1.1"),
-  ).toHaveLength(4);
+    candidates(account, "H3", "[2606:4700::1]:443,1.1.1.1,1.1.1.1"),
+  ).toHaveLength(2);
   expect(() => candidates(account, "H2", "192.0.2.4:65536")).toThrow("端口");
 });
-it("uses H2 over a selected upstream and does not give the tunnel a device token", () => {
-  const node = nodeSchema.parse({
-    id: "p",
-    name: "p",
-    protocol: "socks5",
-    address: "192.0.2.1",
-    port: 1080,
-    tagId: "g",
-  });
+it("uses H2 directly and does not give the tunnel a device token", () => {
   const e = candidates(account, "H2", "")[0];
-  expect(bridgeConfig(node, e, 30000).inbounds[0].override_address).toBe(e.ip);
-  expect(() => bridgeConfig(node, { ...e, protocol: "H3" }, 30000)).toThrow(
-    "H2",
-  );
   const { args, config } = tunnelInput(account, e, 32010, "local");
   expect(args).toContain("--http2");
   expect(args).not.toContain(private_key);
@@ -177,10 +159,10 @@ it("ranks tested paths, fails over, publishes one local node and refuses destruc
     .mockImplementation(async (_a, e) => ({
       exit: "192.0.2.5",
       country: "JP",
-      ms: e.protocol === "H2" ? 10 : 50,
+      ms: e.ip.endsWith(".1") ? 10 : 50,
     }));
   await warp.invoke({ action: "scan", id });
-  expect(warp.list().rows[0].results[0].protocol).toBe("H2");
+  expect(warp.list().rows[0].results[0].ip).toBe("162.159.197.1");
   start.mockRejectedValueOnce(new Error("unavailable"));
   await warp.invoke({ action: "connect", id });
   expect(warp.list().rows[0].active?.protocol).toBe("H3");
@@ -196,7 +178,7 @@ it("ranks tested paths, fails over, publishes one local node and refuses destruc
     nodeIds: ["external", id],
   });
   expect(() => validateChain(chain, [n, { ...n, id: "external" }])).toThrow(
-    "前置",
+    "第一跳",
   );
   await warp.invoke({ action: "stop", id });
   await expect(warp.invoke({ action: "delete", id })).rejects.toThrow("移除");
@@ -275,4 +257,41 @@ it("normalizes compact P-256 SEC1 without changing device identity", () => {
   expect(() =>
     parseAccount(JSON.stringify({ ...config, endpoint_pub_key: "bad" })),
   ).toThrow("端点公钥");
+});
+
+it("keeps legacy fixed H2 choices, rejects implicit upstream routing and only scans the selected protocol", async () => {
+  const { warp, db } = fixture();
+  const id = await warp.invoke({ action: "import", input });
+  const rows = db.local<Record<string, unknown>[]>("warpAccounts")!;
+  Object.assign(rows[0], {
+    mode: "自动",
+    fixed: 1,
+    results: [
+      { protocol: "H3", exit: "192.0.2.1" },
+      { protocol: "H2", exit: "192.0.2.2" },
+    ],
+  });
+  db.saveLocal("warpAccounts", rows);
+  expect(warp.list().rows[0]).toMatchObject({
+    mode: "H2",
+    fixed: 0,
+    results: [{ protocol: "H2" }],
+  });
+  await expect(
+    warp.invoke({ action: "scan", id, mode: "自动" }),
+  ).rejects.toThrow();
+  await expect(
+    warp.invoke({ action: "scan", id, front: "vps" }),
+  ).rejects.toThrow();
+  rows[0].front = "old";
+  db.saveLocal("warpAccounts", rows);
+  await expect(warp.invoke({ action: "connect", id })).rejects.toThrow(
+    "旧版链路",
+  );
+  const open = vi
+    .spyOn(Tunnel.prototype, "open")
+    .mockResolvedValue({ exit: "192.0.2.2", country: "HK", ms: 5 });
+  await warp.invoke({ action: "scan", id, mode: "H2" });
+  expect(open.mock.calls.map((c) => c[1].protocol)).toEqual(["H2"]);
+  expect(warp.list().rows[0].front).toBeUndefined();
 });

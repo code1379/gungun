@@ -365,7 +365,7 @@ export default function Network() {
                 <div>
                   <h2>服务器 WARP</h2>
                   <p>
-                    以本机 SOCKS 代理提供出站。各协议单独选择 DIRECT 或 WARP。
+                    通过所选 VPS 上的 SOCKS 代理出站。各协议单独选择 DIRECT 或 WARP。
                   </p>
                 </div>
               </div>

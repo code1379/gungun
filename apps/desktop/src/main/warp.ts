@@ -33,6 +33,7 @@ const request = z.object({
     "retry",
     "export",
     "scan",
+    "endpoints",
     "connect",
     "stop",
     "delete",
@@ -45,9 +46,9 @@ const request = z.object({
   kind: z.enum(["WARP", "Zero Trust"]).optional(),
   input: z.string().trim().max(65536).default(""),
   consent: z.boolean().default(false),
-  mode: z.enum(["H3", "H2", "自动"]).default("自动"),
+  mode: z.enum(["H3", "H2"]).default("H3"),
   custom: z.string().max(2048).default(""),
-  front: z.string().default(""),
+  front: z.literal("").optional(),
   tag: z.string().default(""),
   download: z.boolean().default(false),
   index: z.number().int().nonnegative().optional(),
@@ -62,9 +63,9 @@ type Row = {
   password: string;
   port: number;
   results: Result[];
-  front: string;
+  front?: string; // Legacy rows only. A new direct scan is required.
   fixed?: number;
-  mode: "H3" | "H2" | "自动";
+  mode: Endpoint["protocol"];
   custom: string;
 };
 export class Warp {
@@ -129,7 +130,26 @@ export class Warp {
     }
   }
   private rows() {
-    return this.store.local<Row[]>("warpAccounts") ?? [];
+    const rows = this.store.local<Row[]>("warpAccounts") ?? [];
+    // Legacy Auto scans could mix H3 and H2. Keep a pinned choice or
+    // the best verified protocol, and never fail over across protocols.
+    for (const row of rows) {
+      if (row.front) {
+        row.results = [];
+        row.fixed = undefined;
+      }
+      if (row.mode === "H3" || row.mode === "H2") continue;
+      const pinned =
+        row.fixed === undefined ? undefined : row.results[row.fixed];
+      row.mode = row.front
+        ? "H2"
+        : (pinned?.protocol ??
+          row.results.find((r) => r.exit)?.protocol ??
+          "H3");
+      row.results = row.results.filter((r) => r.protocol === row.mode);
+      row.fixed = pinned ? row.results.indexOf(pinned) : undefined;
+    }
+    return rows;
   }
   private save(row: Row) {
     if (this.quitting) throw new Error("正在退出");
@@ -170,10 +190,7 @@ export class Warp {
     const tunnel = new Tunnel(this.resources, port, row.password);
     this.jobs.add(tunnel);
     try {
-      const front = row.front
-        ? this.store.get<ProxyNode>("nodes", row.front)
-        : undefined;
-      const result = { ...e, ...(await tunnel.open(this.read(row), e, front)) };
+      const result = { ...e, ...(await tunnel.open(this.read(row), e)) };
       if (this.cancelled) throw new Error("已取消");
       return { tunnel, result };
     } catch (err) {
@@ -306,6 +323,11 @@ export class Warp {
       );
     }
     if (q.action === "list") return this.list();
+    if (q.action === "endpoints") {
+      const row = this.rows().find((r) => r.id === q.id);
+      if (!row || row.pending) throw new Error("请选择已绑定的账户");
+      return candidates(this.read(row), q.mode, "");
+    }
     if (q.action === "cancel") {
       this.cancelled = true;
       for (const t of this.jobs) t.close();
@@ -340,8 +362,7 @@ export class Warp {
           port,
           password: randomBytes(18).toString("hex"),
           results: [],
-          front: "",
-          mode: "自动",
+          mode: "H3",
           custom: "",
         };
         this.save(row);
@@ -403,13 +424,15 @@ export class Warp {
         if (this.live.get(row.id)?.tunnel.stopped) this.stop(row.id);
         if (this.live.has(row.id))
           throw new Error("请先停止当前线路再更换候选");
-        if (q.front && q.mode !== "H2") throw new Error("指定前置仅支持 H2");
-        row.front = q.front;
+        delete row.front;
         row.mode = q.mode;
         row.custom = q.custom;
         await this.scan(row, q.download);
       }
       if (q.action === "connect") {
+        if (row.front) throw new Error("旧版链路已停用，请重新测试直连端点");
+        if (row.results.some((e) => e.protocol !== row.mode))
+          throw new Error("协议已变化，请重新测试");
         if (q.index !== undefined && !row.results[q.index]?.exit)
           throw new Error("请选择已验证的端点");
         row.fixed = q.index;
