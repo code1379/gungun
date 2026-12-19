@@ -1,4 +1,4 @@
-import { failedProxyJob } from "../apps/desktop/src/main/system-proxy";
+import { failedProxyJob, installedHelperPid, predatesInstallation } from "../apps/desktop/src/main/system-proxy";
 import { describe, expect, it, vi } from "vitest";
 import { readMacProxyServiceStatus, registerMacProxyService } from "../apps/desktop/src/main/macos-registration";
 
@@ -112,4 +112,20 @@ describe("后台助手启动失败的登记修复", () => {
     expect(failedProxyJob(failed.replace("78:", "1:"), local)).toBe(false);
     expect(failedProxyJob(failed.replace("spawn failed", "running"), local)).toBe(false);
   });
+});
+
+it("只识别安装目录下属于 Gungun 且早于本次安装启动的后台助手", () => {
+  const binary = "/Applications/Gungun.app/Contents/MacOS/gungun-proxy-helper";
+  const job = `state = running
+    program identifier = Contents/MacOS/gungun-proxy-helper (mode: 2)
+    parent bundle identifier = io.gungun.desktop
+    pid = 57695`;
+  expect(installedHelperPid(job, binary)).toBe("57695");
+  expect(installedHelperPid(job, "/tmp" + binary)).toBeUndefined();
+  expect(installedHelperPid(job.replace("desktop", "other"), binary)).toBeUndefined();
+  const start = "Thu Dec 17 13:40:40 2026";
+  const row = start + "     gungun-proxy-helper";
+  expect(predatesInstallation(row, Date.parse(start) + 5000)).toBe(true);
+  expect(predatesInstallation(row, Date.parse(start) + 999)).toBe(false);
+  expect(predatesInstallation(start + " other", Date.now())).toBe(false);
 });

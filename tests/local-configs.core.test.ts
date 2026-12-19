@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { randomUUID, randomBytes } from "node:crypto";
 import {
   nodeSchema,
-  parseWireGuardConfig,
+  parseWireGuardConfig, parseSubscription,
   mihomoConfig, compilePolicy, defaultPolicy,
   singboxConfig,
   type LocalCore,
@@ -54,6 +54,13 @@ async function check(config: unknown, engine: LocalCore = "sing-box", binary = c
     await rm(directory, { recursive: true, force: true });
   }
 }
+it.each(["http", "https", "socks5"])("checks %s proxy outbounds", async protocol => {
+  const [proxy] = parseSubscription(protocol + "://user:pass@example.org:8080", "test", randomUUID);
+  await check(singboxConfig([proxy]));
+  if (process.env.MIHOMO_BINARY)
+    await check(mihomoConfig([proxy]), "mihomo", process.env.MIHOMO_BINARY);
+});
+
 describe("sing-box 1.14.4 实际配置语法校验（不代表真实协议连接）", () => {
   it.each(protocols)("%s 转换后通过官方核心 check", async (protocol) => {
     await check(singboxConfig([node(protocol)], undefined, 10808));

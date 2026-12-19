@@ -220,3 +220,32 @@ it("中国大陆默认直连，支持域名、双栈 IP、自定义覆盖和切�
   plan.mode = "global";
   expect(build()).not.toHaveProperty("rule-providers");
 });
+
+it("订阅移除后清理自动地区与默认组引用，恢复订阅时重新生成", () => {
+  const { plan, data } = fixture();
+  const nodes = data.nodes.filter(n => n.tagId !== "s");
+  const next = withRegions(plan, { ...data, nodes });
+  expect(next.groups.map(g => g.id)).toEqual(["default", "region-HK", "region-US"]);
+  expect(next.groups[0].members).toEqual(["group:region-HK"]);
+  expect(withRegions(next, { ...data, nodes })).toEqual(next);
+  expect(withRegions(next, data).groups.some(g => g.region === "JP")).toBe(true);
+});
+
+it("空地区仍有自定义设置、规则、全局出口或其他组引用时保留", () => {
+  const { plan, data } = fixture();
+  const jp = plan.groups.find(g => g.region === "JP")!;
+  data.nodes = data.nodes.filter(n => n.id !== "3");
+  const kept = () => withRegions(plan, data).groups.includes(jp);
+  expect(kept()).toBe(false);
+  jp.favorite = true;
+  expect(kept()).toBe(true);
+  jp.favorite = false;
+  plan.global = jp.id;
+  expect(kept()).toBe(true);
+  plan.global = "default";
+  plan.rules.push({ id: "r", type: "domain", value: "example.com", target: jp.id });
+  expect(kept()).toBe(true);
+  plan.rules = [];
+  plan.groups.push({ ...plan.groups[0], id: "custom", name: "自建", members: ["group:" + jp.id] });
+  expect(kept()).toBe(true);
+});

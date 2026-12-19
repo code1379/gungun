@@ -1,11 +1,12 @@
 import { execFile, spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
+import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { readMacNetworkServices } from "./network-services";
-import { registerMacProxyService, type MacProxyRegistration } from "./macos-registration";
+import { readMacProxyServiceStatus, registerMacProxyService, type MacProxyRegistration } from "./macos-registration";
 import type { Chain, ProxyNode } from "@gungun/domain";
 import type { ActiveProxy, LocalRuntime } from "./local-runtime";
 import type { RuntimeRoute } from "./local-runtime";
@@ -39,7 +40,8 @@ export interface ProxyAdapter {
   tunBinary?(): string | undefined;
   close?(): void;
   request<T>(action: string, input?: Record<string, unknown>): Promise<T>;
-  authorize(repairIfUnloaded?: boolean): Promise<MacProxyRegistration>;
+  repairStale?(): Promise<boolean>;
+  authorize(repairIfUnloaded?: boolean, manual?: boolean): Promise<MacProxyRegistration>;
 }
 export class ProxyHelperUnavailable extends Error {}
 
@@ -66,6 +68,39 @@ export async function proxyJobNeedsRepair(binary: string) {
   } catch (error) {
     return error instanceof Error && "code" in error && error.code === 113;
   }
+}
+
+// KeepAlive lets a previous build outlive its app. Only consider replacing
+// an installed daemon after its signed client has failed to connect.
+export function installedHelperPid(job: string, binary: string) {
+  const relative = "Contents/MacOS/gungun-proxy-helper";
+  if (!["/Applications", join(homedir(), "Applications")].some(dir =>
+    binary === join(dir, "Gungun.app", relative))) return;
+  const lines = job.split("\n").map(line => line.trim());
+  if (!lines.includes("parent bundle identifier = io.gungun.desktop") ||
+      !lines.includes("program identifier = " + relative + " (mode: 2)") ||
+      !lines.includes("state = running")) return;
+  return job.match(/^\s*pid = (\d+)$/m)?.[1];
+}
+
+export function predatesInstallation(row: string, changedMs: number) {
+  const started = row.trim().match(/^(.+?)\s+gungun-proxy-helper$/)?.[1];
+  // ps only reports whole seconds. Don't replace a same-second launch.
+  return !!started && Date.parse(started) + 1000 <= changedMs;
+}
+
+async function installedHelperNeedsCheck(binary: string, manual = false) {
+  const run = promisify(execFile);
+  try {
+    const job = await run("/bin/launchctl", ["print", "system/io.gungun.proxy-helper"], { timeout: 2000 });
+    const pid = installedHelperPid(job.stdout, binary);
+    if (!pid) return false;
+    if (manual) return true;
+    const file = await stat(binary);
+    const processInfo = await run("/bin/ps", ["-ww", "-p", pid, "-o", "lstart=,comm="],
+      { timeout: 2000, env: { ...process.env, LC_ALL: "C" } });
+    return predatesInstallation(processInfo.stdout, file.ctimeMs);
+  } catch { return false; }
 }
 
 export class MacProxyAdapter implements ProxyAdapter {
@@ -136,10 +171,35 @@ export class MacProxyAdapter implements ProxyAdapter {
     }
     return this.call<T>("request", { ...input, action });
   }
-  async authorize(repairIfUnloaded = false) {
-    const repair = repairIfUnloaded && process.platform === "darwin" && !!this.binary
-      && await proxyJobNeedsRepair(this.binary);
-    return registerMacProxyService(this.binary, process.platform, undefined, repair);
+  private async register(repair: boolean) {
+    try {
+      return registerMacProxyService(this.binary, process.platform, undefined, repair);
+    } catch (error) {
+      // ServiceManagement can briefly reject registration after unregister.
+      if (!repair || !this.binary || readMacProxyServiceStatus(this.binary) !== "notRegistered") throw error;
+      await delay(500);
+      return registerMacProxyService(this.binary);
+    }
+  }
+  async repairStale() {
+    if (process.platform !== "darwin" || !this.binary ||
+        !await installedHelperNeedsCheck(this.binary) ||
+        readMacProxyServiceStatus(this.binary) !== "enabled") return false;
+    return (await this.register(true)).status === "enabled";
+  }
+  async authorize(repairIfUnloaded = false, manual = false) {
+    if (repairIfUnloaded && process.platform === "darwin" && this.binary) {
+      if (await proxyJobNeedsRepair(this.binary)) return this.register(true);
+      if (await installedHelperNeedsCheck(this.binary, manual)) {
+        // The registration CLI can also be invoked without a prior probe.
+        try { await this.request("status"); }
+        catch (error) {
+          if (error instanceof ProxyHelperUnavailable) return this.register(true);
+          throw error;
+        }
+      }
+    }
+    return this.register(false);
   }
 }
 export class ProxyController {
@@ -176,7 +236,10 @@ export class ProxyController {
       try {
         await this.runtime.initialize();
         // A previous application session's lease must never be adopted silently.
-        const status = await this.readStatus();
+        const status = await this.readStatus().catch(async (error: unknown) => {
+          if (!(error instanceof ProxyHelperUnavailable) || !await this.adapter.repairStale?.()) throw error;
+          return this.waitForHelper();
+        });
         this.status = status;
         if (status.enabled && !status.conflict) await this.restore();
       } catch (error) {
@@ -197,13 +260,29 @@ export class ProxyController {
       .request<unknown>("services")
       .then((value) => networkServiceSchema.array().parse(value));
   }
-  async authorize() {
-    const result = await this.adapter.authorize();
-    if (result.status === "enabled") {
-      this.status = await this.readStatus();
-      this.notify();
-    }
-    return result;
+  checkHelper() {
+    return this.exclusive(async () => {
+      try {
+        this.status = await this.readStatus();
+        return true;
+      } catch (error) {
+        if (!(error instanceof ProxyHelperUnavailable)) throw error;
+        this.status.error = error.message;
+        return false;
+      }
+    });
+  }
+  authorize() {
+    return this.exclusive(async () => {
+      if (this.runtime.snapshot().tun || this.status.enabled)
+        throw new Error("请先关闭系统代理和 TUN 再修复辅助程序");
+      const result = await this.adapter.authorize(true, true);
+      if (result.status === "enabled") {
+        this.status = await this.waitForHelper();
+        this.notify();
+      }
+      return result;
+    });
   }
   private beginLease() {
     if (this.heartbeat) clearInterval(this.heartbeat);
@@ -270,18 +349,25 @@ export class ProxyController {
     }
     this.notify();
   }
-  private authorizedStatus() {
-      return this.readStatus().catch(async (error: unknown) => {
+  private async waitForHelper() {
+    const waits = [200, 500];
+    for (;;) {
+      try { return await this.readStatus(); }
+      catch (error) {
         if (!(error instanceof ProxyHelperUnavailable)) throw error;
-        const registration = await this.adapter.authorize(true);
-        if (registration.status === "requiresApproval") return null;
-        try {
-          return await this.readStatus();
-        } catch (error) {
-          if (!(error instanceof ProxyHelperUnavailable)) throw error;
-          throw new Error("macOS 已允许辅助程序，但仍无法连接。请确认登记的 Gungun.app 所在磁盘已挂载，再到设置中修复辅助程序。", { cause: error });
-        }
-      });
+        const wait = waits.shift();
+        if (!wait) throw new Error("macOS 已允许辅助程序，但仍无法连接。请在设置中修复辅助程序。", { cause: error });
+        await delay(wait);
+      }
+    }
+  }
+  private authorizedStatus() {
+    return this.readStatus().catch(async (error: unknown) => {
+      if (!(error instanceof ProxyHelperUnavailable)) throw error;
+      const registration = await this.adapter.authorize(true);
+      if (registration.status === "requiresApproval") return null;
+      return this.waitForHelper();
+    });
   }
   enableTun(active: ActiveProxy, nodes: ProxyNode[], chain: Chain | undefined, port: number, route?: RuntimeRoute) {
     return this.exclusive(async (): Promise<"enabled" | "requiresApproval"> => {

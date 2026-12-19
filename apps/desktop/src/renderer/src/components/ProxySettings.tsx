@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { localCoreSchema, settingsDefaults, type LocalCore } from "@gungun/domain";
 import { useApp } from "../api";
 import { Badge, Button, Field, Input, Modal, Select } from "./ui";
@@ -6,7 +6,7 @@ import { useNetworkServices } from "./useNetworkServices";
 import { useProxyStatus } from "./useProxyStatus";
 
 const registrationLabels = {
-  enabled: { text: "已安装并授权", tone: "good" },
+  enabled: { text: "已授权", tone: "neutral" },
   requiresApproval: { text: "已安装，待系统批准", tone: "blue" },
   notRegistered: { text: "未安装", tone: "neutral" },
   notFound: { text: "未安装", tone: "neutral" },
@@ -31,9 +31,26 @@ export default function ProxySettings({
   const [busy, setBusy] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [result, setResult] = useState("");
-  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
-  const { status, refresh } = useProxyStatus(diagnosticsOpen || logsOpen, true);
+  const { status, refresh } = useProxyStatus(true, true);
+  const [connected, setConnected] = useState<boolean | null>(null);
+  const checkHelper = async () => {
+    setConnected(null);
+    try { setConnected(await call<boolean>("checkProxyHelper")); }
+    catch { setConnected(false); }
+    await refresh();
+  };
+  const reload = network.reload;
+  useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => {
+    if (!status?.supportsSystemProxy) return;
+    let alive = true;
+    void call<boolean>("checkProxyHelper").then(
+      ok => { if (alive) setConnected(ok); },
+      () => { if (alive) setConnected(false); },
+    );
+    return () => { alive = false; };
+  }, [call, status?.supportsSystemProxy]);
   const registration = status?.registration;
   const registrationLabel = registration ? registrationLabels[registration.state] : null;
   const running = status?.runtime.state === "running";
@@ -101,28 +118,37 @@ export default function ProxySettings({
 
         </p>
       ) : <p className="hint">开启系统代理时会自动启动本机核心，并使用 macOS 当前的主网络服务。</p>}
-      <details onToggle={(event) => {
-        if (event.target !== event.currentTarget) return;
-        const open = event.currentTarget.open;
-        setDiagnosticsOpen(open);
-        if (open) void network.reload();
-      }}>
-        <summary>代理诊断</summary>
+      <section aria-labelledby="proxy-diagnostics" className="mt-5 border-t pt-4">
+        <h2 id="proxy-diagnostics">代理诊断</h2>
+        {status?.supportsSystemProxy && <div className="my-3 border-b pb-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <strong>系统代理辅助程序</strong>
+            <span role="status" aria-label="辅助程序安装状态" title={registration?.error}>
+              <Badge tone={registrationLabel?.tone}>{registrationLabel?.text ?? "读取授权中"}</Badge>
+            </span>
+            <Badge tone={connected === null ? "neutral" : connected ? "good" : "bad"}>
+              {connected === null ? "检测中" : connected ? "连接正常" : "未连接"}
+            </Badge>
+            <Button type="button" disabled={busy || connected === null} onClick={() => void checkHelper()}>重新检测</Button>
+            <Button type="button" loading={busyAction === "authorize"}
+              disabled={coreBusy || connected === null || status.system.enabled || status.runtime.tun}
+              onClick={() => execute("authorize", async () => {
+                try { await call("authorizeProxy"); }
+                finally { await checkHelper(); await network.reload(); }
+              })}>
+              {registration?.state === "enabled" ? "修复辅助程序" : "安装并授权辅助程序"}
+            </Button>
+          </div>
+          <p className="hint mt-2">{registration?.state === "requiresApproval"
+            ? "请在 macOS「系统设置 → 通用 → 登录项与扩展」中允许 Gungun 后台运行，然后重新检测。"
+            : status.system.enabled || status.runtime.tun ? "如需修复，请先关闭系统代理和 TUN。"
+            : connected === false && registration?.state === "enabled"
+              ? "macOS 已授权，但助手没有响应。点击「修复辅助程序」重新登记并检测连接。"
+              : "系统代理和 TUN 都需要此助手。修复时会先检查连接，正常运行的助手会保留。"}</p>
+        </div>}
+        <strong>本机核心</strong>
         <div className="toolbar wrap">
-          {status && !status.system.enabled && !status.system.conflict && <Button type="button" disabled={coreBusy || (!running && !data?.activeProxy)}
-            loading={busyAction === "start" || busyAction === "stop"}
-            onClick={() => {
-              const action = running ? "stop" : "start";
-              execute(action, async () => {
-                await call("localProxyAction", { action });
-                await refresh();
-              });
-            }}>
-            {running ? "停止本机 HTTP / SOCKS 代理" : "启动本机 HTTP / SOCKS 代理"}
-          </Button>}
           <Button type="button" onClick={() => setLogsOpen(true)}>核心运行日志</Button>
-        </div>
-        <div className="toolbar wrap">
           <Button
             type="button"
             loading={busyAction === "download-core"}
@@ -136,25 +162,22 @@ export default function ProxySettings({
           >
             下载 / 检查 {core}
           </Button>
-          {status?.supportsSystemProxy && <><Button
-            type="button"
-            loading={busyAction === "authorize"}
-            disabled={busy}
-            onClick={() =>
-              execute("authorize", async () => {
-                try { await call("authorizeProxy"); }
-                finally { await refresh(); }
-              })
-            }
-          >
-            安装 / 授权系统代理辅助程序
-          </Button>
-          <span role="status" aria-label="辅助程序安装状态" title={registration?.error}>
-            <Badge tone={registrationLabel?.tone}>{registrationLabel?.text ?? "正在读取状态"}</Badge>
-          </span></>}
         </div>
-        {registration?.state === "requiresApproval" &&
-          <p className="hint">请在 macOS「系统设置 → 通用 → 登录项与扩展」中允许 Gungun 的后台辅助程序。</p>}
+        <details className="mb-4">
+          <summary>高级选项 · 手动配置 HTTP / SOCKS5</summary>
+          <p className="hint my-2">使用系统代理或 TUN 时无需单独启动。仅当某个应用需要手动填写代理时，才需启动监听并在该应用中填写 <code>127.0.0.1:{running ? status.runtime.port : data?.settings.localProxyPort ?? settingsDefaults.localProxyPort}</code>。此操作不会修改系统代理设置。</p>
+          {status && !status.runtime.tun && !status.system.enabled && !status.system.conflict && <Button type="button" disabled={coreBusy || (!running && !data?.activeProxy)}
+            loading={busyAction === "start" || busyAction === "stop"}
+            onClick={() => {
+              const action = running ? "stop" : "start";
+              execute(action, async () => {
+                await call("localProxyAction", { action });
+                await refresh();
+              });
+            }}>
+            {running ? "停止本机监听" : "启动本机监听"}
+          </Button>}
+        </details>
         {status?.runtime.error && <p role="alert" className="error-text">{status.runtime.error}</p>}
         {status?.supportsSystemProxy === false
           ? <p className="hint">
@@ -162,6 +185,7 @@ export default function ProxySettings({
               当前平台不支持自动设置系统代理。
             </p>
           : status?.system.error && <p role="alert" className="error-text">{status.system.error}</p>}
+        <h3 className="mb-2 font-medium">网络服务</h3>
         {network.loading && <p role="status" className="hint">正在读取网络服务…</p>}
         {network.error && <p role="alert" className="error-text">读取网络服务失败：{network.error}</p>}
         {!network.loading && !network.error && !services.length &&
@@ -181,7 +205,7 @@ export default function ProxySettings({
             <pre className="output">{JSON.stringify(s.proxies, null, 2)}</pre>
           </details>
         ))}
-        <Button
+        {status?.system.conflict && <Button
           type="button"
           variant="ghost"
           loading={busyAction === "proxy-conflict"}
@@ -196,8 +220,8 @@ export default function ProxySettings({
           }}
         >
           {busyAction === "proxy-conflict" ? "正在解除恢复记录…" : "已手动处理冲突，解除旧恢复记录"}
-        </Button>
-      </details>
+        </Button>}
+      </section>
       <Modal open={logsOpen} onClose={() => setLogsOpen(false)} wide title="本机核心日志">
         {running && <p className="hint">正在运行 {status.runtime.tun && "TUN · "}{status.runtime.core} {status.runtime.version}</p>}
         <pre className="output max-h-96 overflow-auto">{status?.runtime.logs.join("") || "暂无运行日志"}</pre>

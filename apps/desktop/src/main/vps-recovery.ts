@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  recoveryZone,
   hostSchema,
   nodeSchema,
   vpsSchema,
@@ -25,15 +26,16 @@ export async function inspectVps(ssh: SSH, draft: VPS) {
   const prefix = draft.username === "root" ? "" : "sudo -n ";
   const output = await ssh.run(
     draft,
-    "if [ -x /usr/local/bin/fq ]; then " +
+    "if [ -e /usr/local/bin/fq ]; then " +
       prefix +
-      "/usr/local/bin/fq config --json; else echo null; fi",
+      "/usr/local/bin/fq config --json; else echo GUNGUN_NO_FQ; fi",
     "",
     10000,
     1024 * 1024,
     undefined,
     true,
   );
+  if (output.trim() === "GUNGUN_NO_FQ") return null;
   let raw;
   try {
     raw = JSON.parse(output);
@@ -41,8 +43,7 @@ export async function inspectVps(ssh: SSH, draft: VPS) {
     throw new Error("无法解析远端 fq 配置");
   }
   if (
-    raw === null ||
-    (raw?.schemaVersion === 1 && raw.hostId === "" && !raw.services?.length)
+    (raw?.schemaVersion === 1 && raw.hostId === "" && !raw.services?.length && !raw.websites?.length && !raw.namespace && !raw.camouflage)
   )
     return null;
   const config = identity.parse(raw);
@@ -67,6 +68,7 @@ export async function recoverVps(
   draft: VPS,
   expected: RecoveryPreview,
 ) {
+  const previous = store.all<VPS>("vps").find(v => v.id === draft.id);
   const info = await inspectVps(ssh, draft);
   if (
     !info ||
@@ -77,12 +79,14 @@ export async function recoverVps(
     throw new Error("远端配置已变化，请重新测试连接");
   const id = info.hostId;
   const check = () => {
+    if (JSON.stringify(previous) !== JSON.stringify(store.all<VPS>("vps").find(v => v.id === draft.id)))
+      throw new Error("本地主机已变化，请刷新后重试");
     if (
       store
         .all<VPS>("vps")
         .some(
           (v) =>
-            v.id === draft.id || v.id === id || v.namespace === info.namespace,
+            v.id === id || (v.id !== draft.id && v.namespace === info.namespace),
         ) ||
       store.all<Tag>("tags").some((t) => t.id === "vps-" + id)
     )
@@ -112,6 +116,7 @@ export async function recoverVps(
       store.all<ProxyNode>("nodes").some((n) => n.vpsId === id || ids.has(n.id))
     )
       throw new Error("本地已存在关联节点，未覆盖");
+    if (previous) store.rekeyVps(previous, id);
     store.saveVps({
       ...draft,
       id,
@@ -119,7 +124,8 @@ export async function recoverVps(
       namespace: info.namespace,
       kind: info.kind,
       publicAddress: info.publicAddress,
-      zoneName: info.zoneName,
+      zoneUnbound: false,
+      zoneName: recoveryZone({ id, namespace: info.namespace, zoneName: info.zoneName, zoneId: "" }, nodes),
       zoneId: "",
       accountId: "",
       tunnelId: "",

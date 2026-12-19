@@ -93,6 +93,30 @@ function fixture() {
 }
 const active = { kind: "node" as const, id: "node" };
 describe("系统代理事务编排（模拟辅助程序，不能替代 macOS 实机验收）", () => {
+  it("启动时只为失联的旧助手修复一次，等待新进程响应", async () => {
+    const f = fixture();
+    f.adapter.repairStale = vi.fn().mockResolvedValue(true);
+    const request = vi.spyOn(f.adapter, "request");
+    request.mockRejectedValueOnce(new ProxyHelperUnavailable("旧版本"))
+      .mockRejectedValueOnce(new ProxyHelperUnavailable("启动中"));
+    await f.controller.initialize();
+    expect(f.controller.snapshot().error).toBe("");
+    expect(request).toHaveBeenCalledTimes(3);
+    await f.controller.initialize();
+    expect(f.adapter.repairStale).toHaveBeenCalledTimes(1);
+    expect(f.runtime.start).not.toHaveBeenCalled();
+  });
+  it("诊断仅检测连接，手动修复后重新验证", async () => {
+    const f = fixture();
+    const authorize = vi.spyOn(f.adapter, "authorize");
+    vi.spyOn(f.adapter, "request").mockRejectedValueOnce(new ProxyHelperUnavailable("无法连接"));
+    expect(await f.controller.checkHelper()).toBe(false);
+    expect(authorize).not.toHaveBeenCalled();
+    await f.controller.authorize();
+    expect(authorize).toHaveBeenCalledWith(true, true);
+    expect(await f.controller.checkHelper()).toBe(true);
+    expect(f.controller.snapshot().error).toBe("");
+  });
   it("首次打开会请求辅助程序授权，等待批准时保持关闭，批准后可再次开启", async () => {
     const f = fixture();
     const request = f.adapter.request.bind(f.adapter);

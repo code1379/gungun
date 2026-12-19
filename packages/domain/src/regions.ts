@@ -128,7 +128,7 @@ export function withRegions(plan: Policy, data: Catalog): Policy {
     ai: plan.presets?.ai ?? { enabled: true, target: "region-US" },
     cn: plan.presets?.cn ?? { enabled: true, target: "DIRECT" },
   };
-  const found = new Set(data.nodes.map((n) => regionOf(n, data)));
+  const found = new Set<string | undefined>(data.nodes.map((n) => regionOf(n, data)));
   const groups = [...plan.groups];
   for (const [region, label] of regions) {
     const id = "region-" + region;
@@ -182,11 +182,30 @@ export function withRegions(plan: Policy, data: Catalog): Policy {
       ],
     };
   }
-  return { ...plan, groups, presets };
+  // Only prune untouched, generated regions. The default group's generated
+  // links were refreshed above. Other references must survive a missing exit.
+  const referenced = new Set([
+    plan.global,
+    ...plan.rules.map(r => r.target),
+    ...serviceKeys.map(k => presets[k].target),
+  ]);
+  for (const g of groups) {
+    for (const ref of [g.selected, ...g.members, ...g.excluded, ...(g.priority ?? []), g.gate?.frontId]) {
+      if (ref?.startsWith("group:")) referenced.add(ref.slice(6));
+    }
+  }
+  const retained = groups.filter(g => {
+    if (!g.region || g.id !== "region-" + g.region || referenced.has(g.id)) return true;
+    if (g.name !== regionNames[g.region] || g.favorite || g.strategy !== "url-test" ||
+        g.source !== "all" || g.filter || g.origin || g.selected || g.gate ||
+        g.members.length || g.excluded.length || g.priority?.length) return true;
+    return found.has(g.region);
+  });
+  return { ...plan, groups: retained, presets };
 }
 
 export function policyRules(plan: Policy): PolicyRule[] {
-  const custom = plan.rules.flatMap(({ additionalDomains, ...rule }) => [
+  const custom = plan.rules.filter(rule => rule.enabled !== false).flatMap(({ additionalDomains, ...rule }) => [
     rule,
     ...(additionalDomains ?? []).map((value, i) => ({ ...rule, id: rule.id + "-" + i, value })),
   ]);

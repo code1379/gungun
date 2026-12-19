@@ -1,3 +1,5 @@
+import { LiveExits } from "../components/LiveExits";
+import { SiteDiagnosis } from "../components/SiteDiagnosis";
 import { useState, useEffect, useEffectEvent } from "react";
 import {
   Activity,
@@ -16,7 +18,7 @@ import {
   Trash2,
 } from "lucide-react";
 import {
-  defaultPolicy, services, serviceKeys, type ServiceConnections,
+  defaultPolicy, services, serviceKeys,
   syncDefaultSelection,
   gateRankKey,
   gateRouting,
@@ -241,61 +243,20 @@ function ProbeButton({
   );
 }
 
-function LiveExits() {
-  const { call } = useApp();
-  const [live, setLive] = useState<ServiceConnections>();
-  useEffect(() => {
-    let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll() {
-      if (!document.hidden) {
-        const next = await call<ServiceConnections>("serviceConnections").catch(() => ({
-          state: "unavailable" as const, video: [], youtube: [], ai: [],
-        }));
-        if (disposed) return;
-        setLive(next);
-      }
-      timer = setTimeout(poll, 2000);
-    }
-    void poll();
-    return () => { disposed = true; clearTimeout(timer); };
-  }, [call]);
-
-  const status = !live ? "正在读取连接…"
-    : live.state === "stopped" ? "本机代理未运行"
-    : live.state === "unsupported" ? "请使用 Mihomo 代理组模式查看实际出口"
-    : live.state !== "running" ? "暂时无法读取连接" : "";
-  return (
-    <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border bg-card px-3 py-2 text-xs" role="status"
-      title="每 2 秒读取一次 Mihomo 当前连接。地区按节点信息识别，视频流按 googlevideo.com 识别。">
-      <span className="inline-flex items-center gap-1 font-medium"><Activity size={14} /> 实时出口</span>
-      {status ? <span className="text-muted-foreground">{status}</span> : live && (
-        <>
-          {([["video", "YouTube 视频"], ["youtube", "YouTube 网页"], ["ai", "国外 AI"]] as const).map(([key, title]) => (
-            <span key={key} className="min-w-0 break-all text-muted-foreground">
-              {title} · {live[key].length
-                ? <strong className="font-medium text-primary">{live[key].join("、")}</strong>
-                : "暂无连接"}
-            </span>
-          ))}
-        </>
-      )}
-    </div>
-  );
-}
-
 export default function Proxies({
-  navigate,
+  navigate, visible=true,
 }: {
+  visible?: boolean;
   navigate: (page: string) => void;
 }) {
   const { data, run, call, refresh } = useApp();
   const draft = data?.policyDraft;
+  const [diagnosis,setDiagnosis]=useState<{host:string}>();
   const [tab, setTab] = useState("groups");
   const [open, setOpen] = useState<string[]>(["default"]);
   const [live, setLive] = useState<GateSelections>({});
   const watch =
-    tab === "groups" &&
+    visible && tab === "groups" &&
     data?.activeProxy?.kind === "policy" &&
     data.policy?.groups.some((g) => g.gate);
   useEffect(() => {
@@ -386,7 +347,7 @@ export default function Proxies({
   const label = (id: string) =>
     items.get(id)?.name ?? (id ? "成员失效" : "尚未选择");
   const targetName = (id: string) =>
-    id === "REJECT" ? "拒绝" : id === "DIRECT" ? "直连" : label("group:" + id);
+    id === "REJECT" ? "拒绝" : id === "DIRECT" ? "直连" : label(id.startsWith("node:") ? id : "group:" + id);
   const matched = policyMatch(plan, host, previewKey ? geoPreview?.match : undefined);
   const matchedGroup = plan.groups.find(g => g.id === matched);
   const matchedEmpty = matchedGroup?.region && !members(matchedGroup, data).length;
@@ -641,8 +602,8 @@ export default function Proxies({
                 size="sm"
                 key={mode}
                 disabled={busy}
-                aria-pressed={plan.mode === mode}
-                variant={mode === plan.mode ? "default" : "ghost"}
+                aria-pressed={active && plan.mode === mode}
+                variant={active && mode === plan.mode ? "default" : "ghost"}
                 onClick={() => save({ ...plan, mode }, true)}
               >
                 {modes[mode]}
@@ -662,7 +623,7 @@ export default function Proxies({
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <Badge tone={active ? "good" : "blue"}>
-          {busy ? "保存中…" : active ? "已选用" : "未启用"}
+          {busy ? "保存中…" : active ? "已选用" : single ? "单独选用" : "未启用"}
         </Badge>
         {plan.mode === "global" ? (
           <Select
@@ -682,7 +643,7 @@ export default function Proxies({
             ? "点击节点或模式即可切换到代理组。"
             : "修改自动保存并生效。点击手选组成员即可切换。"}
       </div>
-      {active && <LiveExits />}
+      {active && <LiveExits visible={visible} plan={plan} busy={busy} delay={delay} strategies={strategies} diagnose={host=>{setDiagnosis({host});setTab("rules");}} />}
       <div className="my-5 flex flex-wrap items-center gap-2 border-b pb-3">
         <Button
           size="sm"
@@ -698,7 +659,7 @@ export default function Proxies({
           aria-pressed={tab === "rules"}
           onClick={() => setTab("rules")}
         >
-          分流规则 · {plan.rules.length + enabledCount}
+          分流规则 · {plan.rules.filter(r => r.enabled !== false).length + enabledCount}
         </Button>
         <span className="grow" />
         {tab === "groups" ? (
@@ -1325,6 +1286,7 @@ export default function Proxies({
                   : "当前模式跳过网站规则"}
             </span>
           </div>
+          <SiteDiagnosis key={diagnosis?.host} initial={diagnosis?.host} plan={plan} busy={busy} draft={!!draft} save={save} />
           {presets && (
             <section className="mb-6 rounded-lg border bg-card px-4" aria-label="内置分流">
               {serviceKeys.map(key => {
@@ -1378,6 +1340,9 @@ export default function Proxies({
               key={r.id}
               className="flex items-center gap-3 border-b py-3 text-sm"
             >
+              <Checkbox aria-label={"启用 " + (r.name || r.value)} checked={r.enabled !== false} disabled={busy}
+                onCheckedChange={on => save({ ...plan, rules: plan.rules.map(rule =>
+                  rule.id === r.id ? { ...rule, enabled: on === true } : rule) })} />
               <small>{i + 1}</small>
               <Badge>{r.type === "suffix" ? "域名后缀" : "完整域名"}</Badge>
               <div className="min-w-0 flex-1">
@@ -1389,6 +1354,7 @@ export default function Proxies({
                   </details>
                 ) : r.name && <small>{r.value}</small>}
               </div>
+              {r.enabled === false && <span className="text-muted-foreground">已关闭</span>}
               {targetName(r.target)}
               {[-1, 1].map((delta) => (
                 <Button
@@ -1826,7 +1792,7 @@ export default function Proxies({
                 }
                 const [value, ...rest] = values;
                 const next: PolicyRule = {
-                  id: rule.id, type: rule.type, target: rule.target,
+                  id: rule.id, type: rule.type, target: rule.target, enabled: rule.enabled,
                   name: rule.name?.trim() || undefined, value,
                   additionalDomains: rest.length ? rest : undefined,
                 };
@@ -1878,6 +1844,7 @@ export default function Proxies({
               onValueChange={(target) => setRule({ ...rule, target })}
             >
               {targets}
+              {rule.target.startsWith("node:") && <option value={rule.target}>{label(rule.target)} · 固定节点</option>}
               {!rule.preset && <option value="DIRECT">直连</option>}
               {!rule.preset && <option value="REJECT">拒绝</option>}
             </Select>

@@ -54,3 +54,9 @@ are a JSON repackaging of the two lists below, in their original order.
 - https://github.com/MetaCubeX/meta-rules-dat/blob/meta/geo/geoip/cn.list
 - Project and source: https://github.com/MetaCubeX/meta-rules-dat
 - GNU General Public License v3.0, see meta-rules-LICENSE.txt.
+
+## Site diagnosis filters
+
+packages/domain/src/site-ads.json repackages the MetaCubeX category-ads-all list as JSON in original order.
+- https://github.com/MetaCubeX/meta-rules-dat/blob/meta/geo/geosite/category-ads-all.list
+- GNU General Public License v3.0, see meta-rules-LICENSE.txt.

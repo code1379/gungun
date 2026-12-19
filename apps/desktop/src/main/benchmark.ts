@@ -18,6 +18,7 @@ import {
 import { shellQuote, type SSH } from "./ssh";
 import { createCoreReadiness } from "./core-readiness";
 import { coreCommand, localCoreConfig } from "./local-core";
+import { probeEgress } from "./tun";
 import { redactLog } from "./local-runtime";
 const exec = promisify(execFile);
 // A private Unix socket keeps the temporary core controller off the network.
@@ -63,6 +64,32 @@ export function parseCurlLatencySamples(output: string): number[] {
     )
     .map(([, seconds]) => seconds * 1000);
 }
+class WireGuardTransportError extends Error {}
+
+// Both back-to-back curl transfers can fail before WireGuard's next handshake.
+// Keep the same core alive, including its UDP socket and handshake state.
+export async function wireGuardLatency(
+  timeoutMs: number,
+  request: (remainingMs: number) => Promise<string>,
+  deadline = Date.now() + 2 * timeoutMs,
+) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error("WireGuard 测速超时");
+      return await request(remaining);
+    } catch (error) {
+      const failure = error as { code?: number; stdout?: string; killed?: boolean };
+      if (failure.killed || ![28, 35, 52, 56, 97].includes(failure.code ?? 0)) throw error;
+      // curl exits with the last transfer's status, even if the first succeeded.
+      if (failure.stdout && parseCurlLatencySamples(failure.stdout).length) return failure.stdout;
+      if (attempt >= 1 || deadline - Date.now() < 2000)
+        throw new WireGuardTransportError(String(error));
+      await new Promise(resolve => setTimeout(resolve, 750));
+    }
+  }
+}
+
 export async function probeTcpEndpoint(
   host: string,
   port: number,
@@ -189,6 +216,7 @@ export class Benchmark {
   constructor(
     private corePath: string | ((engine: LocalCore) => Promise<string>),
     private ssh: SSH,
+    private tunActive: () => boolean = () => false,
   ) {}
 
   async probeCloudflareEdge(
@@ -309,6 +337,8 @@ export class Benchmark {
       downloadTimeoutMs: number;
       download: (latencyMs:number, run:()=>Promise<number>)=>Promise<number>;
     },
+    siteProbe?: (port: number) => Promise<number>,
+    latencyDeadline?: number,
   ): Promise<Measurement> {
     const downloadURL = new URL(settings.downloadUrl);
     if (
@@ -321,7 +351,9 @@ export class Benchmark {
         ? nodes[0]
         : undefined;
     let snellTcpReachable = false;
-    if (!source && snellNode) {
+    const egress = await probeEgress(!source && settings.localCore === "mihomo" && this.tunActive());
+    // The raw TCP preflight cannot bind to the selected interface. Let Mihomo dial.
+    if (!source && snellNode && !egress) {
       try {
         await probeTcpEndpoint(snellNode.address, snellNode.port);
         snellTcpReachable = true;
@@ -347,6 +379,7 @@ export class Benchmark {
     const engine = settings.localCore;
     const path = typeof this.corePath === "string" ? this.corePath : await this.corePath(engine);
     const config: Record<string, unknown> = customConfig ? customConfig(port) : localCoreConfig[engine](nodes, chain, port);
+    if (egress) Object.assign(config, egress);
     if (snellNode || process.env.GUNGUN_CORE_DEBUG) {
       if (engine === "mihomo") config["log-level"] = "debug";
       else config.log = { level: "debug", timestamp: true };
@@ -381,12 +414,12 @@ export class Benchmark {
       await readiness.wait(() => exited || !!probe?.signal.aborted);
       probe?.signal.throwIfAborted();
       if (processError) throw processError;
+      if (siteProbe) return { latencyMs: await siteProbe(port), speedMBps: null, error: null };
       let latencyMs:number;
       if(probe?.proxyName){
         latencyMs=await nativeDelay(controller,probe.proxyName,settings.latencyUrl,settings.timeoutMs,probe.signal);
       }else{
-        // Match v2rayN's real-delay method: two requests over one reusable
-        // proxy connection, 100 ms apart, and report the faster successful sample.
+        // Reuse the proxy connection and report the faster successful sample.
         const latencyCommon = [
           "--silent",
           "--show-error",
@@ -404,12 +437,13 @@ export class Benchmark {
           "--write-out",
           "%{http_code} %{time_total}\\n",
         ];
-        const { stdout: latencyOutput } = await exec(
+        const request = async (budgetMs: number) => (await exec(
           "/usr/bin/curl",
-          [...latencyCommon, "--", settings.latencyUrl, ...(probe ? [] : [settings.latencyUrl])],
+          [...latencyCommon, ...(probe ? [] : ["--output", "/dev/null"]),
+            "--", settings.latencyUrl, ...(probe ? [] : [settings.latencyUrl])],
           {
             signal: probe?.signal,
-            timeout: settings.timeoutMs * (probe ? 1 : 2) + 2000,
+            timeout: budgetMs + 2000,
             env: {
               ...process.env,
               HTTP_PROXY: "",
@@ -420,7 +454,10 @@ export class Benchmark {
               all_proxy: "",
             },
           },
-        );
+        )).stdout;
+        const latencyOutput = !probe && !chain && nodes[0]?.protocol === "wireguard"
+          ? await wireGuardLatency(settings.timeoutMs, request, latencyDeadline)
+          : await request(settings.timeoutMs * (probe ? 1 : 2));
         const latencySamples = parseCurlLatencySamples(latencyOutput);
         if (!latencySamples.length)
           throw new Error(`延迟测试未获得有效 HTTP 响应：${latencyOutput.trim() || "无响应"}`);
@@ -487,9 +524,9 @@ export class Benchmark {
       }
       return { latencyMs, speedMBps, error: null };
     } catch (e) {
-      const secrets = nodes.flatMap(({ wireguard }) => wireguard
-        ? [wireguard.privateKey, wireguard.preSharedKey ?? ""]
-        : []);
+      const secrets = nodes.flatMap(({ wireguard, username, password }) => [
+        username ?? "", password ?? "", wireguard?.privateKey ?? "", wireguard?.preSharedKey ?? "",
+      ]);
       const detail = redactLog(`${String(e)}${runtimeLog ? `\n核心日志：${runtimeLog}` : ""}`, secrets);
       if (
         snellNode &&
@@ -500,6 +537,7 @@ export class Benchmark {
           `${snellNode.name}：TCP 端口可达，但 Snell v6 代理握手或后续请求超时。请核对客户端与服务端 PSK、Snell v6 mode（当前默认 default），并检查服务端 sing-box 日志。\n${detail}`,
         );
       }
+      if (e instanceof WireGuardTransportError) throw new WireGuardTransportError(detail);
       throw new Error(detail);
     } finally {
       if (child?.pid) {
@@ -572,11 +610,20 @@ export class Benchmark {
           result,
           await this.measure(nodes, subject, source, settings, speed),
         );
-      } else
-        Object.assign(
-          result,
-          await this.measure([subject], undefined, source, settings, speed),
-        );
+      } else {
+        const deadline = Date.now() + 2 * settings.timeoutMs;
+        try {
+          Object.assign(result, await this.measure([subject], undefined, source, settings, speed));
+        } catch (error) {
+          // A stale DNS result or silent UDP path may persist for the core's
+          // lifetime. Reopen once after cleanup, within the original budget.
+          const remaining = deadline - Date.now();
+          if (!(error instanceof WireGuardTransportError) || remaining < 6000) throw error;
+          Object.assign(result, await this.measure(
+            [subject], undefined, source, settings, speed, undefined, undefined, undefined, deadline,
+          ));
+        }
+      }
     } catch (e) {
       result.error = String(e);
       if (isChain) {

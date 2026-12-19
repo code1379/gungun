@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { isIP } from "node:net";
 import type { VPS } from "@gungun/domain";
 import { networkInterfaces } from "node:os";
@@ -20,12 +22,37 @@ function sshDirectRules(hosts: TunSSHHost[]) {
   return [...rules];
 }
 
+const upstream = ["https://1.1.1.1/dns-query", "https://223.5.5.5/dns-query"];
+const exec = promisify(execFile);
+
+// ProxyHelper installs more specific routes but leaves the default route intact.
+// A destination lookup or system DNS would send the test back through the active proxy.
+export async function probeEgress(tun: boolean) {
+  if (!tun) return undefined;
+  const { stdout } = await exec("/sbin/route", ["-n", "get", "default"], { timeout: 3000 });
+  return probeEgressConfig(stdout);
+}
+
+export function probeEgressConfig(route: string) {
+  const name = /^\s*interface:\s*([\w.-]+)\s*$/m.exec(route)?.[1];
+  if (!name || /^(utun|lo)\d+$/.test(name))
+    throw new Error("TUN 测速无法确定默认出口网卡，请检查网络或其他 VPN");
+  return {
+    "interface-name": name,
+    dns: {
+      enable: true,
+      "enhanced-mode": "redir-host",
+      nameserver: upstream,
+      "proxy-server-nameserver": upstream,
+    },
+  };
+}
+
 // The signed macOS helper owns interface configuration. Mihomo only receives
 // the open descriptor, never elevated privileges or persistent access.
 export function tunConfig(base: Record<string, unknown>, hosts: TunSSHHost[] = []) {
   const prior = (base.dns ?? {}) as Record<string, unknown>;
   // system would point back at the tunnel's own supplemental resolver.
-  const upstream = ["https://1.1.1.1/dns-query", "https://223.5.5.5/dns-query"];
   const resolvers = (input: unknown) =>
     Array.isArray(input) && input.length
       ? input.flatMap((server) => (server === "system" ? upstream : [server]))

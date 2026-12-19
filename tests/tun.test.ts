@@ -2,7 +2,7 @@ import * as os from "node:os";
 import * as dgram from "node:dgram";
 import { EventEmitter } from "node:events";
 import { expect, it, vi } from "vitest";
-import { tunConfig, verifyTun } from "../apps/desktop/src/main/tun";
+import { probeEgress, probeEgressConfig, tunConfig, verifyTun } from "../apps/desktop/src/main/tun";
 vi.mock("node:os", () => ({ networkInterfaces: vi.fn() }));
 vi.mock("node:dgram", () => ({ createSocket: vi.fn() }));
 
@@ -74,4 +74,18 @@ it("TUN 仅对本机直连的 VPS 管理地址和 TCP 端口优先直连", () =>
     "MATCH,Proxy",
   ]);
   expect(base.rules).toEqual(["MATCH,Proxy"]);
+});
+
+it("临时测速核心只在 TUN 开启时绑定默认出口，独立解析前置节点", async () => {
+  expect(await probeEgress(false)).toBeUndefined();
+  const config = probeEgressConfig("destination: default\n  interface: en7\n      flags: <UP>");
+  expect(config["interface-name"]).toBe("en7");
+  expect(config.dns["enhanced-mode"]).toBe("redir-host");
+  expect(config.dns["proxy-server-nameserver"]).toEqual(config.dns.nameserver);
+  expect(config.dns.nameserver.every(server => server.startsWith("https://"))).toBe(true);
+  expect(config).not.toHaveProperty("tun");
+});
+
+it.each(["", "interface: utun3", "interface: lo0"])("拒绝无效测速出口 %s", route => {
+  expect(() => probeEgressConfig(route)).toThrow("默认出口网卡");
 });

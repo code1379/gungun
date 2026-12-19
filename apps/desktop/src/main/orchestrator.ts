@@ -211,7 +211,7 @@ export class Orchestrator {
     );
     if (data.schemaVersion !== 1 || data.hostId !== vps.id)
       throw new Error(
-        "fq 导出版本或 VPS ID 不匹配，请先通过部署中心初始化此主机",
+        "fq 导出版本或 VPS ID 不匹配，请在「编辑」中测试连接并核对远端身份",
       );
     const incoming = new Set(data.nodes.map((n) => n.id));
     const removedIds = new Set(

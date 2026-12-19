@@ -1,4 +1,5 @@
 export * from "./model";
+export * from "./recovery-zone";
 export * from "./mihomo";
 export * from "./subscriptions";
 
@@ -10,3 +11,6 @@ export * from "./policy";
 export * from "./regions";
 
 export * from "./china";
+export * from "./site-advice";
+export * from "./live-exits";
+export * from "./proxy-url";

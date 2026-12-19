@@ -165,6 +165,35 @@ export class Store {
       this.depth--;
     }
   }
+  // Called inside the recovery transaction, before saveVps validates the new graph.
+  rekeyVps(previous: VPS, id: string) {
+    const old = previous.id;
+    if (this.all<Task>("tasks").some(t => t.vpsId === old && ["queued", "running", "cancelling"].includes(t.state)))
+      throw new Error("该主机还有任务在执行，请稍后再恢复");
+    this.beforeCatalogChange?.();
+    const from = "vps-" + old, to = "vps-" + id;
+    for (const host of this.all<VPS>("vps"))
+      if (host.jumpId === old) this.putRaw("vps", { ...host, jumpId: id });
+    const nodes = this.all<ProxyNode>("nodes").filter(n => n.tagId === from || n.vpsId === old);
+    if (nodes.length) {
+      this.putRaw("tags", tagSchema.parse({ id: from, kind: "manual", name: "恢复前 · " + previous.name.slice(0, 70) }));
+      for (const n of nodes) if (n.vpsId === old)
+        this.putRaw("nodes", { ...n, vpsId: null, serviceId: "", source: "manual" });
+    } else {
+      this.db.prepare("DELETE FROM objects WHERE kind='tags' AND id=?").run(from);
+    }
+    for (const tag of this.all<Tag>("tags"))
+      if (tag.tagIds.includes(from))
+        this.putRaw("tags", { ...tag, tagIds: tag.tagIds.map(t => t === from ? to : t) });
+    for (const key of ["policy", "policyDraft"]) {
+      const plan = this.local<{groups: {source: string}[]}>(key);
+      if (plan?.groups.some(g => g.source === from)) {
+        for (const g of plan.groups) if (g.source === from) g.source = to;
+        this.saveLocal(key, plan);
+      }
+    }
+    this.db.prepare("DELETE FROM objects WHERE kind='vps' AND id=?").run(old);
+  }
   saveVps(input: unknown) {
     const v = vpsSchema.parse(input);
     const hosts = this.all<VPS>("vps");
@@ -358,6 +387,7 @@ export class Store {
             o.port === n.port &&
             o.uuid === n.uuid &&
             o.password === n.password &&
+            (o.username ?? "") === (n.username ?? "") &&
             (n.protocol !== "vmess" || (
               o.vmess?.network === n.vmess?.network &&
               o.vmess?.serviceName === n.vmess?.serviceName &&

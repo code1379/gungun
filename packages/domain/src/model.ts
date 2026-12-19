@@ -8,7 +8,11 @@ export const protocolSchema = z.enum([
   "vless-reality",
 ]);
 export type Protocol = z.infer<typeof protocolSchema>;
-export const nodeProtocolSchema = protocolSchema.or(z.enum(["wireguard", "vmess"]));
+export const proxyProtocols = ["http", "https", "socks5"] as const;
+export function isProxyProtocol(protocol: string): protocol is typeof proxyProtocols[number] {
+  return proxyProtocols.some((p) => p === protocol);
+}
+export const nodeProtocolSchema = protocolSchema.or(z.enum(["wireguard", "vmess", ...proxyProtocols]));
 const wireGuardKey = z.string().regex(/^[A-Za-z0-9+/]{43}=$/, "WireGuard 密钥应为 32 字节 Base64");
 export const wireGuardSchema = z.object({
   privateKey: wireGuardKey,
@@ -49,6 +53,7 @@ export const vpsSchema = z.object({
   jumpId: z.string().uuid().nullable().default(null),
   tailscale: z.boolean().default(false),
   namespace: z.string().regex(/^[a-z0-9]{5,12}$/),
+  zoneUnbound: z.boolean().optional(),
   zoneId: z.string().default(""),
   zoneName: z.string().default(""),
   accountId: z.string().default(""),
@@ -62,6 +67,7 @@ export const nodeSchema = z.object({
   address: hostSchema,
   port: portSchema,
   password: z.string().default(""),
+  username: z.string().optional(),
   uuid: z.string().default(""),
   sni: z.string().default(""),
   tls: z.boolean().default(true),
@@ -98,7 +104,11 @@ export const nodeSchema = z.object({
   source: z.enum(["vps", "subscription", "manual"]).default("manual"),
   preferredIPSourceId: z.string().min(1).optional(),
   access: z.enum(["direct", "cdn", "argo"]).default("direct"),
-}).refine((node) => (node.protocol === "wireguard") === !!node.wireguard, {
+}).refine((node) => !isProxyProtocol(node.protocol) || (
+  (!node.password || !!node.username) && !/[\r\n\0]/.test((node.username ?? "") + node.password)
+  && (node.protocol === "socks5" || !node.username?.includes(":"))
+), { message: "请检查代理用户名和密码，使用密码时必须填写用户名" })
+.refine((node) => (node.protocol === "wireguard") === !!node.wireguard, {
   path: ["wireguard"], message: "WireGuard 节点需要完整的隧道配置",
 }).refine((n) => n.protocol !== "vmess" || (n.vmess && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(n.uuid)), {
   message: "VMess 需要有效的 UUID 和传输配置",

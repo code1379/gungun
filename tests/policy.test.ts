@@ -7,6 +7,7 @@ import {
   validatePolicy,
   defaultPolicy,
   syncDefaultSelection,
+  selectionPolicy,
   policySchema,
 } from "../packages/domain/src";
 const one = nodeSchema.parse({
@@ -244,4 +245,21 @@ it("单节点同步到默认手选组，保留其他策略和过滤条件", () =
   plan.groups[0].excluded = [];
   plan.groups[0].strategy = "url-test";
   expect(syncDefaultSelection(plan, active, data)).toBe(plan);
+});
+
+it("首次选择和再次选择同一节点均启用规则，切换节点保留模式及分流规则", () => {
+  const active = { kind: "node" as const, id: "b" };
+  const first = selectionPolicy(defaultPolicy(), active, data)!;
+  expect(first.mode).toBe("rule");
+  expect(first.groups[0].selected).toBe("node:b");
+  expect(selectionPolicy(first, active, data)).toBe(first);
+  for (const mode of ["rule", "global", "direct"] as const) {
+    const plan = { ...sample(), mode };
+    const next = selectionPolicy(plan, active, data)!;
+    expect(next.mode).toBe(mode);
+    expect(next.rules).toBe(plan.rules);
+    expect(next.groups[0].selected).toBe("node:b");
+    plan.groups[0].excluded.push("node:b");
+    expect(selectionPolicy(plan, active, data)).toBeUndefined();
+  }
 });

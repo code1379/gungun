@@ -55,6 +55,10 @@
     "asar": true,
     "extraResources": [
       {
+        "from": "../../resources/chrome-capture",
+        "to": "chrome-capture"
+      },
+      {
         "from": "../../resources/bin",
         "to": "bin",
         "filter": [

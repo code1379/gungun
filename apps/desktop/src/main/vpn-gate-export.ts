@@ -4,11 +4,12 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { type vpnGateConfig } from "@gungun/domain";
+import { probeEgress } from "./tun";
 import { coreCommand } from "./local-core";
 
 const exec = promisify(execFile);
 
-export async function testVpnGateExport(config: ReturnType<typeof vpnGateConfig>, core: string, supervisor: string) {
+export async function testVpnGateExport(config: ReturnType<typeof vpnGateConfig>, core: string, supervisor: string, tun = false) {
   const directory = await mkdtemp("/tmp/gungun-vg-check-");
   const command = coreCommand("mihomo", directory);
   const socket = join(directory, "check.sock");
@@ -22,6 +23,7 @@ export async function testVpnGateExport(config: ReturnType<typeof vpnGateConfig>
   ], { timeout, maxBuffer: 128 * 1024 });
   try {
     await writeFile(command.configPath, JSON.stringify({
+      ...await probeEgress(tun),
       "external-controller-unix": socket,
       proxies: config.proxies,
       "proxy-groups": [{ name: checkGroup, type: "select", proxies: names }],

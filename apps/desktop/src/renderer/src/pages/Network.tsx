@@ -1,3 +1,4 @@
+import { recoveryZone } from "@gungun/domain";
 import { PageTasks, usePageTasks } from "../components/PageTasks";
 import { useEffect, useState } from "react";
 import { Plus, Globe, Shield, RefreshCw, DatabaseBackup } from "lucide-react";
@@ -20,7 +21,7 @@ export default function Network() {
   const [backupId, setBackupId] = useState("");
   const [tab, setTab] = useState("services");
   const [zones, setZones] = useState<Zone[]>([]);
-  const [zoneId, setZoneId] = useState("");
+  const [zoneChoice, setZoneChoice] = useState<string>();
   const [pendingRead, setPendingRead] = useState<string | null>(null);
   const [pendingSave, setPendingSave] = useState<string | null>(null);
   const pageRuns = data?.tasks.filter((task) =>
@@ -37,6 +38,8 @@ export default function Network() {
   }, [call, latestSuccessId, vpsId]);
   if (!data) return null;
   const vps = data.vps.find((v) => v.id === vpsId);
+  const zoneName = vps ? recoveryZone(vps, data.nodes, remote) : "";
+  const zoneId = zoneChoice ?? (vps?.zoneId || "");
   const isActionRunning = (name: string) => data.tasks.some((task) => task.vpsId === vpsId && task.type === name && ["queued", "running", "cancelling"].includes(task.state));
   const isDeployRunning = data.tasks.some((task) => task.vpsId === vpsId && task.type === "部署网站" && ["queued", "running", "cancelling"].includes(task.state));
   const runRead = (id: string, action: () => Promise<unknown>, success = "") => {
@@ -77,7 +80,7 @@ export default function Network() {
               onValueChange={(value) => {
                 const id = value;
                 setVpsId(id);
-                setZoneId(data.vps.find((v) => v.id === id)?.zoneId || "");
+                setZoneChoice(undefined);
                 setRemote(null);
                 setOutput(null);
                 setBackups([]);
@@ -207,13 +210,19 @@ export default function Network() {
                 <dt>独立标识</dt>
                 <dd>{vps.namespace}</dd>
                 <dt>完整域名空间</dt>
-                <dd>{vps.zoneName ? `${vps.namespace}.${vps.zoneName}` : "尚未绑定 Cloudflare Zone"}</dd>
+                <dd>{zoneName ? `${vps.namespace}.${zoneName}` : "尚未绑定 Cloudflare Zone"}</dd>
                 <dt>共享伪装站域名</dt>
-                <dd>{remote?.camouflage?.domain || (vps.zoneName ? `web-${vps.namespace}.${vps.zoneName}` : "绑定 Zone 后自动显示")}</dd>
+                <dd>{remote?.camouflage?.domain || (zoneName ? `web-${vps.namespace}.${zoneName}` : "绑定 Zone 后自动显示")}</dd>
               </dl>
+              {zoneName && !vps.zoneId && (
+                <p className="hint">
+                  已识别原域名空间 {vps.namespace}.{zoneName}，尚未恢复 Cloudflare 绑定。
+                  读取 Zone 后会自动恢复唯一匹配的绑定。
+                </p>
+              )}
               <Field label="Cloudflare Zone" hint="选择由当前 Cloudflare 账户托管、准备分配给这台 VPS 的域名区域。API 凭据在「设置」中配置。">
                 <div className="input-action">
-                  <Select value={zoneId} onValueChange={setZoneId}>
+                  <Select value={zoneId} onValueChange={setZoneChoice}>
                     <option value="">未绑定</option>
                     {vps.zoneId && !zones.some((z) => z.id === vps.zoneId) && (
                       <option value={vps.zoneId}>{vps.zoneName || vps.zoneId}</option>
@@ -236,7 +245,7 @@ export default function Network() {
                 <Button
                   variant="default"
                   loading={pendingSave === "zone"}
-                  disabled={pendingSave !== null}
+                  disabled={pendingSave !== null || (!zoneId && !vps.zoneId)}
                   onClick={() => {
                     runSave("zone", async () => {
                       const selectedZone = zones.find((z) => z.id === zoneId);
@@ -245,6 +254,7 @@ export default function Network() {
                       await call("saveVps", {
                         ...vps,
                         zoneId,
+                        zoneUnbound: !zoneId,
                         zoneName: selectedZone?.name || (zoneId === vps.zoneId ? vps.zoneName : ""),
                         accountId: selectedZone?.account.id || (zoneId === vps.zoneId ? vps.accountId : ""),
                       });
@@ -264,7 +274,7 @@ export default function Network() {
                 </p>
                 <dl className="details">
                   <dt>网站域名</dt>
-                  <dd>{remote?.camouflage?.domain || (vps.zoneName ? `web-${vps.namespace}.${vps.zoneName}` : "绑定 Cloudflare Zone 后生成")}</dd>
+                  <dd>{remote?.camouflage?.domain || (zoneName ? `web-${vps.namespace}.${zoneName}` : "绑定 Cloudflare Zone 后生成")}</dd>
                   <dt>本机监听端口</dt>
                   <dd>{remote?.camouflage?.port ?? "部署时自动分配，仅监听本机"}</dd>
                   <dt>发布方式</dt>

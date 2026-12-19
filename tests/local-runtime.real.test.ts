@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer } from "node:http";
@@ -26,6 +26,7 @@ import { coreCommand } from "../apps/desktop/src/main/local-core";
 import { generateVpnGate } from "../apps/desktop/src/main/vpn-gate-generator";
 import { testVpnGateExport } from "../apps/desktop/src/main/vpn-gate-export";
 import { Benchmark } from "../apps/desktop/src/main/benchmark";
+import * as tun from "../apps/desktop/src/main/tun";
 import type { SSH } from "../apps/desktop/src/main/ssh";
 const exec = promisify(execFile);
 const core =
@@ -713,5 +714,24 @@ it.skipIf(!process.env.MIHOMO_BINARY)("Mihomo 中国大陆规则匹配域名和�
   } finally {
     await client.stop();
     upstream.close();
+  }
+});
+
+it.skipIf(!process.env.MIHOMO_BINARY)("TUN 测速配置能通过指定接口完成真实 Mihomo 节点请求", async () => {
+  // Both the proxy and HTTP fixture listen on loopback. Substitute only the egress.
+  const egress = vi.spyOn(tun, "probeEgress").mockResolvedValue({
+    ...tun.probeEgressConfig("interface: en7"),
+    "interface-name": "lo0",
+  });
+  try {
+    const bench = new Benchmark(resolve(process.env.MIHOMO_BINARY!), {} as SSH, () => true);
+    const result = await bench.measure([node()], undefined, null, {
+      ...settingsDefaults, localCore: "mihomo", latencyUrl: "http://127.0.0.1:" + originPort + "/",
+    }, false);
+    expect(egress).toHaveBeenCalledWith(true);
+    expect(result.error).toBeNull();
+    expect(result.latencyMs).toBeGreaterThan(0);
+  } finally {
+    egress.mockRestore();
   }
 });

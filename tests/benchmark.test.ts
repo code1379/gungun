@@ -1,10 +1,12 @@
 import { createServer } from "node:net";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  Benchmark,
   buildCloudflareEdgeProbeArgs,
   parseCloudflareEdgeProbeOutput,
   parseCurlLatencySamples,
   probeTcpEndpoint,
+  wireGuardLatency,
 } from "../apps/desktop/src/main/benchmark";
 
 describe("curl real-delay output parser", () => {
@@ -23,6 +25,51 @@ describe("curl real-delay output parser", () => {
   });
 });
 
+
+describe("WireGuard latency sampling", () => {
+  it("reopens a failed core only once and keeps the download settings", async () => {
+    const bench = new Benchmark("", {} as ConstructorParameters<typeof Benchmark>[1]);
+    const measure = vi.spyOn(bench, "measure").mockImplementation(async () => {
+      await wireGuardLatency(1000, async () => { throw failure; }, Date.now() + 500);
+      throw new Error("unexpected success");
+    });
+    const node = { protocol: "wireguard", id: "test" } as Parameters<Benchmark["measure"]>[0][number];
+    const settings = { timeoutMs: 20000 } as Parameters<Benchmark["measure"]>[3];
+    const result = await bench.test(node, [node], null, settings, true);
+    expect(measure).toHaveBeenCalledTimes(2);
+    expect(measure.mock.calls[1][3]).toBe(settings);
+    expect(measure.mock.calls[1][8]).toBeGreaterThan(Date.now());
+    expect(result.error).toContain("SSL_connect");
+    expect(result.latencyMs).toBeNull();
+  });
+  const failure = Object.assign(new Error("SSL_connect"), { code: 35, stdout: "000 4.92\n000 0.05\n" });
+  it("allows the same tunnel to recover without resetting the timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const request = vi.fn().mockRejectedValueOnce(failure).mockResolvedValue("204 0.391\n");
+      const result = wireGuardLatency(20000, request);
+      await vi.advanceTimersByTimeAsync(750);
+      expect(await result).toBe("204 0.391\n");
+      expect(request.mock.calls).toEqual([[40000], [39250]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("keeps a valid first response if the second transfer fails", async () => {
+    const stdout = "204 0.391\n000 0.01\n";
+    const request = vi.fn().mockRejectedValue({ ...failure, stdout });
+    expect(await wireGuardLatency(20000, request)).toBe(stdout);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+  it("reports persistent failures and does not retry certificate errors", async () => {
+    const request = vi.fn().mockRejectedValue(failure);
+    await expect(wireGuardLatency(20000, request)).rejects.toThrow("SSL_connect");
+    expect(request).toHaveBeenCalledTimes(2);
+    request.mockClear().mockRejectedValue({ code: 60 });
+    await expect(wireGuardLatency(20000, request)).rejects.toMatchObject({ code: 60 });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("Snell TCP preflight", () => {
   it("accepts a reachable TCP listener", async () => {

@@ -5,12 +5,13 @@ import VpnGate from "../components/VpnGate";
 import { useEffect, useState } from "react";
 import { randomUUID } from "../utils";
 import { Plus, MoreHorizontal, ArrowUp, ArrowDown, ArrowUpDown, Download, Upload, RefreshCw, Gauge, Activity, Workflow, Search, Pencil, Trash2, Layers, Tag as TagIcon, Rss, Server } from "lucide-react";
-import { validateChain, formatWireGuardConfig, nodeSchema, parseWireGuardConfig, preferredIPConnection, resolveTag, type Chain, type ProxyNode, type Tag, type TestResult } from "@gungun/domain";
-import { subscriptionURL } from "./subscription-url";
+import { isProxyProtocol, validateChain, formatWireGuardConfig, nodeSchema, parseWireGuardConfig, preferredIPConnection, resolveTag, type Chain, type ProxyNode, type Tag, type TestResult } from "@gungun/domain";
+import { detectImport, subscriptionURL } from "./subscription-url";
+import { dnsEditor, dnsPresets } from "./wireguard-dns";
 import { nodeComparator, type NodeSort } from "./node-sort";
 import { useApp } from "../api";
 import { Badge, Button, Confirm, Empty, Field, Modal, PageHeader, protocolLabels, Checkbox, Select, Input, Table, TableHeader, TableRow, TableHead, TableBody, TableCell, Textarea } from "../components/ui";
-const clientLabels: Record<string, string> = { ...protocolLabels, vmess: "VMess" };
+const clientLabels: Record<string, string> = { ...protocolLabels, vmess: "VMess", http: "HTTP", https: "HTTPS", socks5: "SOCKS5" };
 const nodeProtocolLabel = (protocol: ProxyNode["protocol"]) =>
   protocol === "wireguard" ? "WireGuard" : clientLabels[protocol];
 
@@ -33,13 +34,19 @@ export default function Nodes() {
   const [sort, setSort] = useState<NodeSort>("name");
   const [editing, setEditing] = useState<ProxyNode | null>(null);
   const [wireGuardConfig, setWireGuardConfig] = useState("");
+  const dns = dnsEditor(wireGuardConfig);
   const closeNodeEditor = () => {
     setEditing(null);
     setWireGuardConfig("");
   };
   const [chain, setChain] = useState<Chain | null>(null);
   const [tag, setTag] = useState<Tag | null>(null);
-  const [importText, setImportText] = useState<string | null>(null);
+  const [importText, updateImportText] = useState<string | null>(null);
+  const [importOverride, setImportOverride] = useState<"proxy" | "subscription">();
+  const setImportText = (text: string | null) => {
+    setImportOverride(undefined);
+    updateImportText(text);
+  };
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(
     null,
   );
@@ -76,7 +83,9 @@ export default function Nodes() {
   }, [menu]);
 
   if (!data) return null;
-  const subscription = subscriptionURL(importText ?? "");
+  const detected = detectImport(importText ?? "", importOverride);
+  const subscription = detected?.proxy ? undefined : detected?.url;
+  const editingProxy = editing && isProxyProtocol(editing.protocol);
   const existingSubscription = subscription && data.tags.find(t =>
     t.kind === "subscription" && subscriptionURL(t.url)?.href === subscription.href);
   const isChain = tagId === "chains";
@@ -204,7 +213,11 @@ export default function Nodes() {
     }
   }
   const kind = isChain ? "chain" : "node";
-  const activeId = data.activeProxy?.kind === kind ? data.activeProxy.id : undefined;
+  const root = data.policy?.groups.find(g => g.id === "default");
+  const selected = data.activeProxy?.kind === "policy" && root?.strategy === "select" && !root.gate
+    ? root.selected : undefined;
+  const activeId = data.activeProxy?.kind === kind ? data.activeProxy.id
+    : selected?.startsWith(kind + ":") ? selected.slice(kind.length + 1) : undefined;
   const activate = (id: string) => {
     if (pendingAction || id === activeId) return;
     runAction(`activate:${id}`, () => call("activateProxy", { kind, id }));
@@ -840,7 +853,8 @@ export default function Nodes() {
                   { key: "port", label: "端口", type: "number" },
                   { key: "sni", label: "TLS Server Name" },
                   { key: "uuid", label: "UUID" },
-                  { key: "password", label: "密码 / PSK", type: "password" },
+                  { key: "username", label: "代理用户名（可选）" },
+                  { key: "password", label: editingProxy ? "代理密码（可选）" : "密码 / PSK", type: "password" },
                   { key: "host", label: "WebSocket Host" },
                   { key: "path", label: "WebSocket Path" },
                   { key: "publicKey", label: "Reality 公钥" },
@@ -850,6 +864,8 @@ export default function Nodes() {
                 .filter((f) => {
                   if (editing.wireguard) return f.key === "name";
                   if (["name", "address", "port"].includes(f.key)) return true;
+                  if (f.key === "username") return editingProxy;
+                  if (editingProxy) return f.key === "password" || (f.key === "sni" && editing.protocol === "https");
                   if (f.key === "sni") return editing.protocol !== "snell";
                   if (f.key === "uuid")
                     return (
@@ -867,7 +883,7 @@ export default function Nodes() {
                     <Input
                       type={"type" in f ? f.type : "text"}
                       required={["name", "address", "port"].includes(f.key)}
-                      value={editing[f.key]}
+                      value={editing[f.key] ?? ""}
                       onChange={(e) =>
                         setEditing({
                           ...editing,
@@ -890,6 +906,12 @@ export default function Nodes() {
                       setEditing({
                         ...editing,
                         protocol: value as ProxyNode["protocol"],
+                        ...(editingProxy || isProxyProtocol(value) ? {
+                          tls: value === "https" || !isProxyProtocol(value),
+                          username: editingProxy && isProxyProtocol(value) ? editing.username : undefined,
+                          password: editingProxy && isProxyProtocol(value) ? editing.password : "",
+                          insecure: false, certificatePin: "", sni: "", alpn: [], host: "",
+                        } : {}),
                         vmess: value === "vmess" ? {
                           network: "tcp", cipher: "auto", alterId: 0, serviceName: "",
                         } : undefined,
@@ -972,7 +994,7 @@ export default function Nodes() {
                     ))}
                   </Select>
                 </Field>
-              ) : !editing.wireguard && (
+              ) : !editing.wireguard && !editingProxy && (
                 <Field
                   label="ALPN"
                   hint="多个值用逗号分隔，留空使用协议默认值。"
@@ -991,7 +1013,7 @@ export default function Nodes() {
                   />
                 </Field>
               )}
-              {!editing.wireguard && !["snell", "vless-reality"].includes(editing.protocol) && (
+              {!editing.wireguard && (!editingProxy || editing.protocol === "https") && !["snell", "vless-reality"].includes(editing.protocol) && (
                 <Field
                   label="证书 SHA256 固定指纹"
                   hint="仅用于保留导入和导出参数；sing-box 不支持整张证书指纹，填写后无法执行测试。请使用可信证书。"
@@ -1051,9 +1073,9 @@ export default function Nodes() {
                     ))}
                 </Select>
               </Field>
-              {!editing.wireguard && (
+              {!editing.wireguard && (!editingProxy || editing.protocol === "https") && (
                 <>
-                  <Field label="TLS">
+                  {!editingProxy && <Field label="TLS">
                     <label className="checkbox">
                       <Checkbox
                         checked={editing.tls}
@@ -1062,7 +1084,7 @@ export default function Nodes() {
                       />
                       启用 TLS
                     </label>
-                  </Field>
+                  </Field>}
                   <Field label="证书校验">
                     <label className="checkbox">
                       <Checkbox
@@ -1077,17 +1099,37 @@ export default function Nodes() {
               )}
             </div>
             {editing.wireguard && (
-              <Field label="WireGuard 配置">
-                <Textarea
-                  required
-                  rows={13}
-                  spellCheck={false}
-                  autoComplete="off"
-                  className="font-mono"
-                  value={wireGuardConfig}
-                  onChange={(e) => setWireGuardConfig(e.target.value)}
-                />
-              </Field>
+              <>
+                <div className="grid items-start gap-x-4 md:grid-cols-[13rem_minmax(0,1fr)]">
+                  <Field label="DNS 预设">
+                    <Select value={dns.preset} disabled={dns.disabled} placeholder="自定义"
+                      onValueChange={(value) => setWireGuardConfig(dns.update(value))}>
+                      <option value="">默认（不指定）</option>
+                      {dnsPresets.map(([label, addresses]) => (
+                        <option key={addresses} value={addresses}>{label}</option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label="DNS 地址" hint={dns.disabled
+                    ? "请先在配置中补上 [Interface]。"
+                    : "可手动修改，多个 IP 用逗号分隔，最多 8 个。"}>
+                    <Input className="font-mono" autoComplete="off" spellCheck={false}
+                      placeholder="输入 IPv4 或 IPv6 地址" disabled={dns.disabled}
+                      value={dns.value} onChange={(e) => setWireGuardConfig(dns.update(e.target.value))} />
+                  </Field>
+                </div>
+                <Field label="WireGuard 配置" hint="DNS64 可配合 NAT64 访问仅支持 IPv4 的网站。使用公共网关时，这部分流量会经过第三方。">
+                  <Textarea
+                    required
+                    rows={10}
+                    spellCheck={false}
+                    autoComplete="off"
+                    className="font-mono"
+                    value={wireGuardConfig}
+                    onChange={(e) => setWireGuardConfig(e.target.value)}
+                  />
+                </Field>
+              </>
             )}
           </form>
         )}
@@ -1190,11 +1232,11 @@ export default function Nodes() {
         open={importText !== null}
         onClose={() => setImportText(null)}
         title="导入节点"
-        description="支持订阅地址及其 Base64 编码、分享链接、V2Ray Base64、Mihomo YAML 和 WireGuard .conf。"
+        description="自动识别订阅地址、HTTP / HTTPS / SOCKS5 代理、分享链接、Base64、Mihomo YAML 和 WireGuard .conf。"
         footer={
           <>
             <Button type="button" loading={pendingAction === "import-file"} disabled={pendingAction !== null} onClick={() => runAction("import-file", async () => { const text = await call<string | null>("importFile"); if (text) setImportText(text); })}>从文件读取</Button>
-            <Button form="nodes-import-form" type="submit" variant="default" loading={pendingAction === "import"} disabled={pendingAction !== null}>{pendingAction === "import" ? "导入中…" : subscription ? (existingSubscription ? "更新订阅" : "添加订阅") : "导入"}</Button>
+            <Button form="nodes-import-form" type="submit" variant="default" loading={pendingAction === "import"} disabled={pendingAction !== null}>{pendingAction === "import" ? "导入中…" : detected?.proxy ? "导入代理" : subscription ? (existingSubscription ? "更新订阅" : "添加订阅") : "导入"}</Button>
           </>
         }
       >
@@ -1218,7 +1260,7 @@ export default function Nodes() {
               }
               runAction("import", async () => {
                 let target = currentTag;
-                if (!target || target.kind === "aggregate") {
+                if (!target || target.kind === "aggregate" || (detected?.proxy && target.kind !== "manual")) {
                   target = data.tags.find((t) => t.kind === "manual");
                   if (!target) {
                     target = {
@@ -1233,7 +1275,7 @@ export default function Nodes() {
                 }
                 await call("importSubscription", {
                   tagId: target.id,
-                  text: importText,
+                  text: detected?.proxy ? detected.text : importText,
                   replace: false,
                 });
                 setTagId(target.id);
@@ -1247,16 +1289,25 @@ export default function Nodes() {
                 rows={10}
                 value={importText}
                 onChange={(e) => setImportText(e.target.value)}
-                placeholder="粘贴订阅地址、Base64、节点分享链接或配置"
+                placeholder="粘贴订阅、代理地址或配置，例如 https://主机:端口"
                 spellCheck={false}
                 autoComplete="off"
               />
             </Field>
-            {subscription && (
-              <p role="status" className="mt-2 break-all text-xs text-muted-foreground">
-                已识别订阅地址 {subscription.origin}。
-                {existingSubscription ? "将更新已有订阅分组。" : "将新建独立分组并下载节点。"}
-              </p>
+            {detected && (
+              <div className="flex items-center justify-between gap-3">
+                <p role="status" className="text-xs text-muted-foreground">
+                  {detected.proxy
+                    ? `已识别为 ${detected.url.protocol.slice(0, -1).toUpperCase()} 代理服务器，将保存为手动节点。`
+                    : `订阅地址 · ${existingSubscription ? "更新已有订阅分组" : "新建分组并下载节点"}`}
+                </p>
+                {detected.ambiguous && (
+                  <Button type="button" size="sm" variant="ghost" disabled={pendingAction !== null}
+                    onClick={() => setImportOverride(detected.proxy ? "subscription" : "proxy")}>
+                    {detected.proxy ? "改为订阅地址" : "改为代理服务器"}
+                  </Button>
+                )}
+              </div>
             )}
           </form>
         )}

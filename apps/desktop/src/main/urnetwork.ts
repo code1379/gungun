@@ -1,0 +1,650 @@
+import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { isIP } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
+import { z } from "zod";
+import {
+  parseProxyURL,
+  proxyURL,
+  type Tag,
+  type ProxyNode,
+  type Task,
+} from "@gungun/domain";
+import type { Store } from "./store";
+import { TaskCenter } from "./tasks";
+import type { UrFilter, UrKey, UrProgress, UrPool } from "../ur-types";
+import type { SafeStorage } from "electron";
+
+const filterSchema = z.object({
+  country: z.string().regex(/^[A-Z]{2}$/),
+  mode: z.enum(["home", "speed"]),
+  minimum: z.number().finite().min(0).max(100000),
+  strict: z.boolean(),
+});
+const taskName = "ur.io 节点筛选";
+const hosting = [
+  "hosting",
+  "datacenter",
+  "data center",
+  "cloud",
+  "vps",
+  "server",
+  "amazon",
+  "aws",
+  "google cloud",
+  "microsoft azure",
+  "azure",
+  "digitalocean",
+  "linode",
+  "vultr",
+  "ovh",
+  "hetzner",
+  "oracle cloud",
+  "alibaba",
+  "tencent cloud",
+  "contabo",
+  "leaseweb",
+  "m247",
+  "datacamp",
+];
+const brands = [
+  "comcast",
+  "xfinity",
+  "verizon",
+  "at&t",
+  "spectrum",
+  "charter",
+  "cox communications",
+  "google fiber",
+  "frontier",
+  "centurylink",
+  "lumen",
+  "optimum",
+  "altice",
+  "mediacom",
+  "wow!",
+  "rcn",
+  "astound",
+  "brightspeed",
+  "windstream",
+  "tds telecom",
+  "cincinnati bell",
+  "altafiber",
+  "burlington telecom",
+  "sonic.net",
+  "metronet",
+  "allo",
+  "ziply",
+  "consolidated communications",
+];
+
+const exitSchema = z.object({
+  status: z.literal("success"),
+  countryCode: z.string(),
+  city: z.string().trim().min(1),
+  query: z.string().refine((ip) => !!isIP(ip)),
+  isp: z.string().trim().min(1),
+  org: z.string().default(""),
+  as: z.string().default(""),
+  proxy: z.literal(false),
+  hosting: z.literal(false),
+});
+export function residentialExit(
+  raw: unknown,
+  country: string,
+  strict: boolean,
+) {
+  const result = exitSchema.safeParse(raw);
+  if (!result.success || result.data.countryCode !== country)
+    throw new Error("地区不符、代理、机房或出口资料不完整");
+  const info = result.data;
+  const blob = [info.isp, info.org, info.as].join(" ").toLowerCase();
+  if (hosting.some((word) => blob.includes(word)))
+    throw new Error("疑似机房运营商");
+  if (strict && country === "US") {
+    const brand = brands.find((word) => blob.includes(word));
+    if (!brand || !info.org.toLowerCase().includes(brand.split(" ")[0]))
+      throw new Error("未通过美国住宅运营商白名单");
+  }
+  return info;
+}
+
+class RateLimit extends Error {
+  constructor(readonly seconds: number) {
+    super("平台限流，请稍后重试");
+  }
+}
+export async function api(
+  key: string,
+  method: string,
+  body: unknown,
+  signal?: AbortSignal,
+) {
+  const timeout = AbortSignal.timeout(30000);
+  const response = await fetch("https://api.bringyour.com/network/" + method, {
+    method: body === undefined ? "GET" : "POST",
+    redirect: "error",
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    headers: {
+      ...(key ? { Authorization: "Bearer " + key } : {}),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  }).catch(() => {
+    throw new Error("ur.io 网络请求失败，请检查网络和客户端占用情况");
+  });
+  const raw: unknown = await response.json().catch(() => null);
+  const data = z.record(z.string(), z.unknown()).safeParse(raw);
+  const error = data.success ? (JSON.stringify(data.data.error) ?? "") : "";
+  if (response.status === 429 || /rate.?limit|too many requests/i.test(error))
+    throw new RateLimit(
+      Math.min(
+        3600,
+        Math.max(5, Number(response.headers.get("retry-after")) || 60),
+      ),
+    );
+  if (response.status === 402 || /limit|upgrade_required/i.test(error))
+    throw new Error("客户端额度已满，请检查 ur.io 的设备占用");
+  if (!response.ok || !data.success || data.data.error)
+    throw new Error(
+      "ur.io 请求失败（HTTP " +
+        response.status +
+        "），请检查 API Key 和客户端额度",
+    );
+  return data.data;
+}
+
+export function onlinePools(raw: unknown): UrPool[] {
+  if (!Array.isArray(raw)) throw new Error("国家列表格式异常");
+  const names = new Intl.DisplayNames("zh-CN", { type: "region" });
+  const pools = new Map<string, UrPool>();
+  for (const row of raw) {
+    if (
+      row?.location_type !== "country" ||
+      typeof row.country_code !== "string" ||
+      !/^[a-z]{2}$/i.test(row.country_code) ||
+      !Number.isInteger(row.provider_count) ||
+      row.provider_count <= 0 ||
+      typeof row.location_id !== "string" ||
+      !row.location_id
+    )
+      continue;
+    const code = row.country_code.toUpperCase();
+    pools.set(code, {
+      code,
+      name: names.of(code) || code,
+      count: row.provider_count,
+      locationId: row.location_id,
+    });
+  }
+  return [...pools.values()].sort((a, b) => b.count - a.count);
+}
+
+// Keep issued credentials out of process arguments and ignore inherited NO_PROXY.
+function probe(proxy: string, url: string, signal: AbortSignal, json = false) {
+  return new Promise<string>((resolve, reject) => {
+    const args = [
+      "-q",
+      "--config",
+      "-",
+      "--noproxy",
+      "",
+      "-fsS",
+      "--max-time",
+      json ? "30" : "60",
+      "--max-filesize",
+      json ? "32768" : "8388608",
+      ...(json
+        ? []
+        : [
+            "-L",
+            "--proto-redir",
+            "=https",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code} %{size_download} %{speed_download}",
+          ]),
+      url,
+    ];
+    const child = execFile(
+      "/usr/bin/curl",
+      args,
+      { signal, maxBuffer: 65536 },
+      (error, stdout) => {
+        if (error) reject(new Error("代理连接或下载失败"));
+        else resolve(stdout);
+      },
+    );
+    child.stdin?.on("error", () => {}).end('proxy = "' + proxy + '"\n');
+  });
+}
+
+class Rejected extends Error {}
+class Slow extends Error {}
+export async function verify(
+  node: ProxyNode,
+  { country, strict, mode, minimum }: UrFilter,
+  signal: AbortSignal,
+) {
+  const proxy = proxyURL(node)
+    .split("#")[0]
+    .replace(/^socks5:/, "socks5h:");
+  const check = async () => {
+    await delay(3000, undefined, { signal });
+    const text = await probe(
+      proxy,
+      "http://ip-api.com/json/?fields=status,countryCode,city,isp,org,as,proxy,hosting,query",
+      signal,
+      true,
+    );
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      throw new Error("出口查询失败");
+    }
+    if (mode === "speed") {
+      const result = exitSchema
+        .pick({ status: true, query: true, countryCode: true })
+        .safeParse(raw);
+      if (!result.success || result.data.countryCode !== country)
+        throw new Rejected("出口国家不符或查询失败");
+      return { ...result.data, city: "", isp: "" };
+    }
+    try {
+      return residentialExit(raw, country, strict);
+    } catch {
+      throw new Rejected("家宽检查未通过");
+    }
+  };
+  const first = await check();
+  if (mode === "home" && (await check()).query !== first.query)
+    throw new Error("复查时出口 IP 发生变化");
+  for (const [name, url, status] of [
+    ["Google", "https://www.google.com/generate_204", "204"],
+    ["X", "https://x.com/", "200"],
+    ["Cloudflare", "https://speed.cloudflare.com/__down?bytes=1048576", "200"],
+  ]) {
+    if (mode === "speed" && name !== "Cloudflare") continue;
+    const [code, size, speed] = (
+      await probe(proxy, url, signal).catch(() => {
+        throw new Error(name + " 连接失败");
+      })
+    ).split(" ");
+    if (code !== status) throw new Error(name + " 状态异常");
+    if (name === "Cloudflare") {
+      const mbps = (Number(speed) * 8) / 1e6;
+      if (Number(size) !== 1048576 || !Number.isFinite(mbps) || mbps <= 0)
+        throw new Error("下载测速失败");
+      if (mbps < minimum)
+        throw new Slow("实测 " + mbps.toFixed(2) + " Mbps，低于设定值");
+      return { ...first, mbps: mbps.toFixed(2) };
+    }
+  }
+  throw new Error("未完成测速");
+}
+
+export function issuedNode(raw: unknown, id: string) {
+  const result = z
+    .object({
+      socks_proxy_url: z.string().nullish(),
+      https_proxy_url: z.string().nullish(),
+      auth_token: z.string().nullish(),
+      proxy_host: z.string().nullish(),
+    })
+    .safeParse(raw);
+  if (!result.success) throw new Error("未签发代理");
+  const socks = result.data.socks_proxy_url?.trim();
+  const url = socks
+    ? socks.replace(/^(tcp|socks(5h)?):\/\//i, "socks5://")
+    : result.data.https_proxy_url?.trim();
+  if (!url || !(socks ? /^socks5:\/\//i : /^https:\/\//i).test(url))
+    throw new Error("没有可用的已签发代理");
+  const node = parseProxyURL(url.split("#")[0], "ur.io", id);
+  node.name = "ur.io";
+  if (
+    (socks || node.address === result.data.proxy_host) &&
+    !node.username &&
+    result.data.auth_token
+  )
+    node.username = result.data.auth_token;
+  return node;
+}
+
+function manualTag(store: Store) {
+  const tag = store.all<Tag>("tags").find((t) => t.name === "ur.io");
+  if (tag && tag.kind !== "manual")
+    throw new Error("请先重命名同名的非手动分组 ur.io");
+  return tag;
+}
+
+type Secret = { id: string; suffix: string; cipher: string };
+type Vault = Pick<
+  SafeStorage,
+  "encryptString" | "decryptString" | "isEncryptionAvailable"
+>;
+const defaultFilter: UrFilter = {
+  country: "US",
+  mode: "home",
+  minimum: 0,
+  strict: false,
+};
+
+export class UrNetwork {
+  readonly tasks: TaskCenter;
+  private releasing = new Set<string>();
+  private stopping = false;
+  constructor(
+    private store: Store,
+    private vault: Vault,
+    private notify: () => void,
+    private guard: (id: string) => void,
+    private request = api,
+    private test = verify,
+  ) {
+    // A long-running search must not occupy the general task queue.
+    this.tasks = new TaskCenter(store, notify, 8);
+  }
+  async shutdown() {
+    this.stopping = true;
+    const active = () =>
+      this.store
+        .all<Task>("tasks")
+        .filter(
+          (t) =>
+            t.type === taskName &&
+            ["running", "queued", "cancelling"].includes(t.state),
+        );
+    for (const t of active()) this.tasks.cancel(t.id);
+    while (active().length || this.releasing.size) await delay(100);
+  }
+  async health(id: string) {
+    this.busy(id);
+    const node = this.node(id);
+    if (!node || !this.client(id)) throw new Error("客户端不存在");
+    const proxy = proxyURL(node)
+      .split("#")[0]
+      .replace(/^socks5:/, "socks5h:");
+    const result = await probe(
+      proxy,
+      "https://www.google.com/generate_204",
+      AbortSignal.timeout(15000),
+    ).catch(() => "");
+    return result.startsWith("204 ")
+      ? null
+      : "Google 连通性检测失败，请检查出口或本机网络";
+  }
+  private keys() {
+    return this.store.local<Secret[]>("urKeys") ?? [];
+  }
+  private secret(id: string) {
+    const entry = this.keys().find((k) => k.id === id);
+    if (!entry) throw new Error("Key 不存在");
+    if (!this.vault.isEncryptionAvailable())
+      throw new Error("系统钥匙串不可用");
+    return this.vault.decryptString(Buffer.from(entry.cipher, "base64"));
+  }
+  private client(id: string) {
+    return this.store.local<string>("urClient:" + id);
+  }
+  private node(id: string) {
+    return this.store.all<ProxyNode>("nodes").find((n) => n.id === id);
+  }
+  private busy(id: string) {
+    if (this.stopping) throw new Error("应用正在退出");
+    const taskId = this.store.local<string>("urTask:" + id);
+    if (
+      this.releasing.has(id) ||
+      (taskId &&
+        this.store
+          .all<Task>("tasks")
+          .some(
+            (t) =>
+              t.id === taskId &&
+              ["running", "queued", "cancelling"].includes(t.state),
+          ))
+    )
+      throw new Error("此 Key 正在执行任务");
+  }
+  list(): UrKey[] {
+    return this.keys().map(({ id, suffix }) => ({
+      id,
+      suffix,
+      filter: this.store.local<UrFilter>("urFilter:" + id) ?? defaultFilter,
+      occupied: !!this.client(id),
+      taskId: this.store.local<string>("urTask:" + id),
+    }));
+  }
+  add(input: unknown) {
+    if (typeof input !== "string" || !/^urn_[\w.-]{5,2044}$/.test(input.trim()))
+      throw new Error("请输入 urn_ 开头的有效 API Key");
+    const key = input.trim(),
+      id = "ur-" + createHash("sha256").update(key).digest("hex");
+    const keys = this.keys();
+    if (keys.some((k) => k.id === id)) throw new Error("此 Key 已添加");
+    if (!this.vault.isEncryptionAvailable())
+      throw new Error("系统钥匙串不可用，无法安全保存 Key");
+    const cipher = this.vault.encryptString(key).toString("base64");
+    this.store.saveLocal("urKeys", [
+      ...keys,
+      { id, suffix: key.slice(-4), cipher },
+    ]);
+    return id;
+  }
+  remove(id: string) {
+    this.busy(id);
+    if (this.client(id) || this.node(id))
+      throw new Error("请先释放该 Key 的节点");
+    this.store.saveLocal(
+      "urKeys",
+      this.keys().filter((k) => k.id !== id),
+    );
+    this.store.removeLocal("urFilter:" + id);
+    this.store.removeLocal("urTask:" + id);
+  }
+  async pools() {
+    return onlinePools(
+      (await this.request("", "provider-locations", undefined)).locations,
+    );
+  }
+  private async releaseClient(key: string, id: string) {
+    const client_id = this.client(id);
+    if (!client_id)
+      throw new Error("缺少客户端记录，无法安全释放，请检查 ur.io");
+    try {
+      await this.request(key, "remove-client", { client_id });
+    } catch {
+      throw new Error("释放失败，已保留客户端记录。请稍后手动释放或检查 ur.io");
+    }
+    this.store.removeLocal("urClient:" + id);
+  }
+  private async drop(id: string, key: string) {
+    this.guard(id);
+    if (this.store.affectedChains(id).length)
+      throw new Error("节点被链路引用，请先解除引用");
+    await this.releaseClient(key, id);
+    if (this.node(id)) this.store.remove("nodes", id);
+    this.notify();
+  }
+  async release(id: string) {
+    this.busy(id);
+    this.releasing.add(id);
+    try {
+      await this.drop(id, this.secret(id));
+    } finally {
+      this.releasing.delete(id);
+    }
+  }
+  start(input: unknown) {
+    const { id, filter, replace } = z
+      .object({
+        id: z.string().regex(/^ur-[a-f0-9]{64}$/),
+        filter: filterSchema,
+        replace: z.boolean(),
+      })
+      .parse(input);
+    this.busy(id);
+    const key = this.secret(id);
+    const occupied = !!this.client(id);
+    if (!occupied && this.node(id))
+      throw new Error("缺少该节点的远端记录，请先核对 ur.io 和本地节点");
+    if (occupied !== replace)
+      throw new Error("Key 占用状态已变化，请刷新后重试");
+    manualTag(this.store);
+    const taskId = this.tasks.submit(
+      taskName,
+      null,
+      async (_step, signal) => {
+        const progress: UrProgress = {
+          attempts: 0,
+          rejected: 0,
+          slow: 0,
+          failed: 0,
+          status: "正在查询节点池",
+        };
+        const report = (status: string) => {
+          progress.status = status;
+          this.tasks.report(taskId, 0, 1, progress);
+        };
+        const call = async (method: string, body: unknown) => {
+          for (;;) {
+            signal.throwIfAborted();
+            try {
+              return await this.request(
+                key,
+                method,
+                body,
+                method === "auth-client" ? undefined : signal,
+              );
+            } catch (e) {
+              if (!(e instanceof RateLimit)) throw e;
+              report("限流，" + e.seconds + " 秒后继续");
+              await delay(e.seconds * 1000, undefined, { signal });
+            }
+          }
+        };
+        let pool: UrPool | undefined;
+        while (!pool) {
+          pool = onlinePools(
+            (await call("provider-locations", undefined)).locations,
+          ).find((p) => p.code === filter.country);
+          if (!pool) {
+            report("该地区暂时没有在线节点，30 秒后继续查询");
+            await delay(30000, undefined, { signal });
+          }
+        }
+        const tried = new Set<string>();
+        for (;;) {
+          report("正在获取候选节点");
+          const response = await call("find-providers2", {
+            specs: [{ location_id: pool.locationId }],
+            count: 100,
+            strict: true,
+            rank_mode: filter.mode === "speed" ? "speed" : "quality",
+            exclude_client_ids: [...tried],
+          });
+          const list = z
+            .array(
+              z.object({
+                client_id: z.string().min(1),
+                estimated_bytes_per_second: z.number().nullish(),
+              }),
+            )
+            .safeParse(response.providers ?? []);
+          if (!list.success) throw new Error("候选节点格式异常");
+          const providers = list.data
+            .filter((p) => !tried.has(p.client_id))
+            .sort(
+              (a, b) =>
+                (b.estimated_bytes_per_second ?? 0) -
+                (a.estimated_bytes_per_second ?? 0),
+            );
+          if (!providers.length) {
+            report("暂无新节点，30 秒后继续查询");
+            await delay(30000, undefined, { signal });
+            continue;
+          }
+          signal.throwIfAborted();
+          if (this.client(id)) {
+            report("正在释放上一个客户端");
+            await this.drop(id, key);
+          }
+          for (const { client_id } of providers) {
+            signal.throwIfAborted();
+            if (tried.has(client_id)) continue;
+            tried.add(client_id);
+            progress.attempts++;
+            report("正在申请第 " + progress.attempts + " 个出口");
+            // Do not abort issuance in flight: its response identifies the client to release.
+            const created = await call("auth-client", {
+              proxy_config: {
+                initial_device_state: {
+                  location: { connect_location_id: { client_id } },
+                },
+              },
+            });
+            if (typeof created.client_id !== "string" || !created.client_id)
+              throw new Error("未返回客户端 ID，请检查 ur.io 额度");
+            let keep = false;
+            try {
+              this.store.saveLocal("urClient:" + id, created.client_id);
+              signal.throwIfAborted();
+              const node = issuedNode(created.proxy_config_result, id);
+              report(
+                filter.mode === "home"
+                  ? "正在检查家宽、出口稳定性和速度"
+                  : "正在检查出口地区和下载速度",
+              );
+              let info;
+              try {
+                info = await this.test(node, filter, signal);
+              } catch (e) {
+                signal.throwIfAborted();
+                if (e instanceof Rejected) progress.rejected++;
+                else if (e instanceof Slow) progress.slow++;
+                else progress.failed++;
+                report(e instanceof Error ? e.message : "连接失败");
+                continue;
+              }
+              signal.throwIfAborted();
+              node.name = [
+                "ur.io",
+                filter.country,
+                info.city,
+                info.isp,
+                info.query,
+              ]
+                .filter(Boolean)
+                .join(" · ")
+                .slice(0, 120);
+              this.store.transaction(() => {
+                const tag =
+                  manualTag(this.store) ??
+                  this.store.saveTag({
+                    id: randomUUID(),
+                    name: "ur.io",
+                    kind: "manual",
+                  });
+                this.store.saveNode({ ...node, tagId: tag.id });
+              });
+              keep = true;
+              report("已保存 · " + info.query + " · " + info.mbps + " Mbps");
+              return { count: 1, mbps: info.mbps, ip: info.query };
+            } finally {
+              if (!keep) await this.releaseClient(key, id);
+            }
+          }
+        }
+      },
+      filter.country +
+        " · " +
+        (filter.mode === "speed" ? "速度优先" : "家宽优先"),
+      undefined,
+      "ur.io · " + key.slice(-4),
+    );
+    this.store.saveLocal("urFilter:" + id, filter);
+    this.store.saveLocal("urTask:" + id, taskId);
+    return taskId;
+  }
+}

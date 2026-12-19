@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Gungun 标签页采集",
+  "version": "1.0.0",
+  "description": "复制当前标签页的资源域名、类型和次数，供 Gungun 诊断线路。",
+  "permissions": ["activeTab", "scripting"],
+  "action": {
+    "default_title": "采集当前标签页的域名",
+    "default_popup": "popup.html"
+  }
+}

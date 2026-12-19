@@ -115,6 +115,9 @@ if (app.isPackaged && process.platform === "darwin" && process.argv[1] === "--re
       : join(app.getAppPath(), "../../resources/bin");
     api = new API(store, notify, resources, data, openWindow, app.isPackaged && process.platform === "darwin" ? join(dirname(app.getPath("exe")), "gungun-proxy-helper") : undefined,
       !app.isPackaged && process.platform === "darwin" ? join(app.getAppPath(), "../../native/macos/ProxyHelper.swift") : undefined);
+    api.pruneEmptyRegions();
+    api.restoreRuleSelection();
+    void api.restoreZoneBindings().catch(error => console.warn("恢复域名绑定失败", error));
     void api.proxy.initialize();
     api.startCloudflareIPScheduler();
     api.startGateScheduler();
@@ -257,9 +260,12 @@ if (app.isPackaged && process.platform === "darwin" && process.argv[1] === "--re
     for (const s of sessions.values()) {
       try { s.close(); } catch { console.warn("终端会话关闭失败"); }
     }
-    void api?.proxy.shutdown().catch((error: unknown) => {
-      console.error("系统代理退出恢复失败；保留特权辅助程序恢复记录：", String(error));
-    }).finally(() => { quitting = true; store?.close(); app.quit(); });
+    if (api) void Promise.all([
+      api.ur.shutdown().catch(() => console.error("ur.io 筛选退出清理失败，请检查客户端占用")),
+      api.proxy.shutdown().catch((error: unknown) => {
+        console.error("系统代理退出恢复失败；保留特权辅助程序恢复记录：", String(error));
+      }),
+    ]).finally(() => { quitting = true; store?.close(); app.quit(); });
     if (!api) { quitting = true; app.quit(); }
   });
 }

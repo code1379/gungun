@@ -8,6 +8,7 @@ import {
   Layers,
   Route,
   Radar,
+  Globe,
   ListTodo,
   Settings as SettingsIcon,
   CircleHelp,
@@ -24,6 +25,7 @@ import Deploy from "./pages/Deploy";
 import Network from "./pages/Network";
 import Proxies from "./pages/Proxies";
 import Nodes from "./pages/Nodes";
+import UrNetwork from "./pages/UrNetwork";
 import PreferredIP from "./pages/PreferredIP";
 import Tasks from "./pages/Tasks";
 import Settings from "./pages/Settings";
@@ -39,6 +41,7 @@ const navigation = [
   { id: "cloudflare", label: "Cloudflare", icon: Cloud },
   { id: "network", label: "网络服务", icon: NetworkIcon },
   { id: "nodes", label: "节点与订阅", icon: Layers },
+  { id: "ur", label: "ur.io 筛选", icon: Globe },
   { id: "preferred-ip", label: "优选 IP", icon: Radar },
   { id: "tasks", label: "任务历史", icon: ListTodo },
   { id: "settings", label: "设置", icon: SettingsIcon },
@@ -83,7 +86,7 @@ export default function App() {
             </div>
           )}
         </div>
-        <nav aria-label="主导航">
+        <nav aria-label="主导航" className="min-h-0 overflow-y-auto [&>button]:shrink-0">
           {navigation.map((item) => (
             <Button
               variant="ghost"
@@ -134,8 +137,9 @@ export default function App() {
               : item.id === "deploy" ? <Deploy />
               : item.id === "cloudflare" ? <Cloudflare />
               : item.id === "network" ? <Network />
-              : item.id === "proxies" ? <Proxies navigate={navigate} />
+              : item.id === "proxies" ? <Proxies navigate={navigate} visible={page === "proxies"} />
               : item.id === "nodes" ? <Nodes />
+              : item.id === "ur" ? <UrNetwork visible={page === "ur"} />
               : item.id === "preferred-ip" ? <PreferredIP />
               : item.id === "tasks" ? <Tasks />
               : item.id === "settings" ? <Settings tab={settingsTab} onTabChange={setSettingsTab} />

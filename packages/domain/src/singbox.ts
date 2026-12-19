@@ -1,4 +1,4 @@
-import { settingsDefaults, type Chain, type ProxyNode } from "./model";
+import { isProxyProtocol, settingsDefaults, type Chain, type ProxyNode } from "./model";
 import { validateChain } from "./chains";
 
 export function toSingBox(
@@ -16,7 +16,7 @@ export function toSingBox(
     !node.uuid
   )
     throw new Error(`${node.name} 缺少 UUID`);
-  if (!["vmess", "vless-ws", "vless-reality"].includes(node.protocol) && !node.password)
+  if (!isProxyProtocol(node.protocol) && !["vmess", "vless-ws", "vless-reality"].includes(node.protocol) && !node.password)
     throw new Error(`${node.name} 缺少密码`);
   const outbound: Record<string, unknown> = {
     type: node.protocol.startsWith("vless") ? "vless" : node.protocol,
@@ -33,6 +33,17 @@ export function toSingBox(
   if (["anytls", "vless-ws", "vless-reality"].includes(node.protocol))
     tls.utls = { enabled: true, fingerprint: node.fingerprint || "chrome" };
   switch (node.protocol) {
+    case "http":
+    case "https":
+    case "socks5":
+      if (node.protocol === "socks5")
+        Object.assign(outbound, { type: "socks", version: "5", network: "tcp" });
+      else {
+        outbound.type = "http";
+        if (node.protocol === "https") outbound.tls = tls;
+      }
+      if (node.username) Object.assign(outbound, { username: node.username, password: node.password });
+      break;
     case "hysteria2":
       outbound.password = node.password;
       outbound.tls = tls;

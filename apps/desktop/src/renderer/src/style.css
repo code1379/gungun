@@ -841,6 +841,12 @@
     background: #8b929c;
     box-shadow: 0 0 0 2px color-mix(in srgb, #8b929c 16%, transparent);
   }
+  .ssh-status-dot.checking {
+    background: var(--primary);
+  }
+  .ssh-status-dot.untrusted {
+    background: #d97706;
+  }
   .ssh-status-dot.connected {
     background: light-dark(#16a34a, #4ade80);
     box-shadow: 0 0 0 3px light-dark(rgb(22 163 74 / 18%), rgb(74 222 128 / 20%));

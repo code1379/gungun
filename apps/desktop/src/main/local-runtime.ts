@@ -17,7 +17,7 @@ import { createCoreReadiness } from "./core-readiness";
 import { checkCoreVersion, coreCommand, localCoreConfig } from "./local-core";
 const exec = promisify(execFile);
 export type { ActiveProxy } from "@gungun/domain";
-export type RuntimeRoute = VpnGateRoute | { build: (port: number) => Record<string,unknown>; secrets?: string[]; exitLabels?: Record<string,string> };
+export type RuntimeRoute = VpnGateRoute | { build: (port: number) => Record<string,unknown>; secrets?: string[]; exitLabels?: Record<string,string>;exitRefs?:Record<string,string> };
 export interface RuntimeStatus {
   tun?: boolean;
   state: "stopped" | "starting" | "running" | "switching" | "error";
@@ -63,6 +63,7 @@ interface Running {
   port: number;
   secrets: string[];
   exitLabels?: Record<string,string>;
+  exitRefs?: Record<string,string>;
   controller?: Awaited<ReturnType<typeof gateController>>;
   intentional: boolean;
   exited: Promise<void>;
@@ -89,6 +90,52 @@ export class LocalRuntime {
     private selectedCore: () => LocalCore = () => "sing-box",
     private sshHosts: () => TunSSHHost[] = () => [],
   ) {}
+  captureSession() {
+    const run = this.running;
+    if (!run || this.status.state !== "running") return;
+    return { port: run.port, valid: () => run === this.running && this.status.state === "running" };
+  }
+  siteSession() {
+    const run = this.running;
+    if (!run || this.status.state !== "running" || run.active.kind !== "policy") return;
+    return { port: run.port, activeSites: run.controller?.activeSites,
+      valid: () => run === this.running && this.status.state === "running" };
+  }
+  async liveTraffic(presets?:Policy["presets"]){
+    const run=this.running;
+    if(!run || this.status.state!=="running")return {state:"stopped"};
+    if(!run.controller || !run.exitLabels)return {state:"unsupported"};
+    const result=await run.controller.traffic(run.exitLabels,run.exitRefs??{},presets);
+    return this.running===run?result:{state:"unavailable"};
+  }
+  updateSite(route:Extract<RuntimeRoute,{build:unknown}>,nodes:ProxyNode[],matches:(host:string)=>boolean,commit:()=>void){
+    return this.exclusive(async()=>{
+      const run=this.running;
+      if(!run?.controller || run.engine!=="mihomo" || this.status.state!=="running")throw new Error("请先启动 Mihomo 规则代理");
+      const controller=run.controller;
+      const base=route.build(run.port);
+      const config=(value:Record<string,unknown>)=>structuredClone(run.tunHelper?tunConfig(value,this.sshHosts()):value);
+      const ids=await controller.matchingIds(matches,run.exitLabels??{},run.exitRefs??{});
+      const changed=JSON.stringify(base)!==JSON.stringify(run.config);
+      const extra=nodes.flatMap(n=>[n.password,n.uuid,n.obfsPassword,n.publicKey,n.wireguard?.privateKey??"",n.wireguard?.preSharedKey??""]);
+      run.secrets.push(...[...new Set([...extra,...(route.secrets??[])])].filter(s=>s&&!run.secrets.includes(s)));
+      try {
+        if(changed){
+          await controller.reload(config(base));
+          if(run.tunHelper)await verifyTun();
+        }
+        if(run!==this.running)throw new Error("本机代理已变化");
+        commit();
+      }catch(e){
+        if(changed && run===this.running)await controller.reload(config(run.config));
+        throw e;
+      }
+      run.config=base;
+      run.exitLabels=route.exitLabels;
+      run.exitRefs=route.exitRefs;
+      return changed ? controller.disconnect(ids) : 0;
+    });
+  }
   async serviceConnections(presets?: Policy["presets"]): Promise<ServiceConnections> {
     const run = this.running;
     const empty = { video: [], youtube: [], ai: [] };
@@ -152,6 +199,7 @@ export class LocalRuntime {
     secrets: string[],
     exitLabels?: Record<string,string>,
     tunHelper?: string,
+    exitRefs?:Record<string,string>,
   ) {
     await this.initialize();
     const core = await this.core(engine);
@@ -163,8 +211,9 @@ export class LocalRuntime {
     let controller: Running["controller"];
     try {
       const runtimeConfig: Record<string, unknown> = structuredClone(tunHelper ? tunConfig(config, this.sshHosts()) : config);
-      if(engine==="mihomo" && active.kind==="policy") controller=await gateController(runtimeConfig);
+      const baseRuleCount=Array.isArray(runtimeConfig.rules)?runtimeConfig.rules.length:0;
       probe = await createCoreReadiness(runtimeConfig, engine);
+      if(engine==="mihomo" && active.kind==="policy") controller=await gateController(runtimeConfig,baseRuleCount);
       const command = coreCommand(engine, dir);
       // JSON is a YAML subset and keeps configuration serialization identical across engines.
       await writeFile(command.configPath, JSON.stringify(runtimeConfig), {
@@ -184,7 +233,7 @@ export class LocalRuntime {
         command,
         dir,
         config,
-        exitLabels,
+        exitLabels,exitRefs,
         tunHelper,
         controller,
         stopProbe: async () => {await Promise.all([probe?.close(),controller?.close()]);},
@@ -358,7 +407,7 @@ export class LocalRuntime {
     try {
       // Check the final config before stopping the old core. Only local readiness
       // gates startup. Remote reachability belongs to explicit probes and groups.
-      candidate = await this.prepare(engine, base, active, port, secrets, route && "build" in route ? route.exitLabels : undefined, tunHelper);
+      candidate = await this.prepare(engine, base, active, port, secrets, route && "build" in route ? route.exitLabels : undefined, tunHelper,route && "build" in route ? route.exitRefs : undefined);
       if (!old || old.port !== port) await availablePort(port);
       if (old) {
         old.intentional = true;
@@ -399,7 +448,7 @@ export class LocalRuntime {
               old.port,
               old.secrets,
               old.exitLabels,
-              old.tunHelper,
+              old.tunHelper,old.exitRefs,
             ),
           );
           this.running = restored;

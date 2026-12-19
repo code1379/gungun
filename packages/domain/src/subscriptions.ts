@@ -1,7 +1,9 @@
 import { parse, stringify } from "yaml";
-import { nodeSchema, type ProxyNode } from "./model";
+import { parseProxyURL, proxyURL } from "./proxy-url";
+import { isProxyProtocol, nodeSchema, type ProxyNode } from "./model";
 import { parseWireGuardConfig } from "./wireguard";
 export function shareLink(n: ProxyNode) {
+  if (isProxyProtocol(n.protocol)) return proxyURL(n);
   if (n.protocol === "wireguard") throw new Error("WireGuard 请导出 Mihomo YAML");
   if (n.protocol === "snell")
     throw new Error("Snell v6 无标准 V2Ray 分享格式，请导出 Mihomo YAML");
@@ -119,7 +121,7 @@ export function parseSubscription(
     if (!Array.isArray(data.proxies)) throw new Error("YAML 缺少 proxies");
     return data.proxies.flatMap((p) => {
       if (skip && !p["dialer-proxy"] && typeof p.type === "string" &&
-          !["vmess", "vless", "hysteria2", "tuic", "anytls", "snell", "wireguard"].includes(p.type)) {
+          !["vmess", "vless", "hysteria2", "tuic", "anytls", "snell", "wireguard", "http", "https", "socks5"].includes(p.type)) {
         skip(/^[a-z0-9+-]{1,24}$/i.test(p.type) ? p.type : "未知协议");
         return [];
       }
@@ -135,6 +137,14 @@ export function parseSubscription(
   if (!lines.length) throw new Error("订阅为空");
   return lines.flatMap((line) => {
     if (/^vmess:\/\//i.test(line.trim())) return parseVmess(line.trim(), tagId, makeId(), skip);
+    if (/^(https?|socks5):\/\//i.test(line.trim())) {
+      try { return parseProxyURL(line.trim(), tagId, makeId()); }
+      catch (error) {
+        if (!skip) throw error;
+        skip("无效代理地址");
+        return [];
+      }
+    }
     const u = new URL(line.trim());
     const p = u.searchParams;
     const proto = u.protocol.slice(0, -1);
@@ -215,6 +225,16 @@ function fromMihomo(
       "含 dialer-proxy 的订阅不能扁平化为普通节点，请使用链式代理模块",
     );
   const type = String(p.type);
+  if (isProxyProtocol(type)) {
+    if (type === "socks5" && p.tls) throw new Error("暂不支持带 TLS 的 SOCKS5 代理");
+    if (p.tls !== undefined && typeof p.tls !== "boolean") throw new Error("代理 TLS 必须为布尔值");
+    const protocol = type === "http" && p.tls ? "https" : type;
+    return nodeSchema.parse({
+      id, tagId, source: "subscription", protocol, name: typeof p.name === "string" ? p.name.slice(0, 120) : p.name, address: p.server, port: p.port,
+      username: p.username ?? "", password: p.password ?? "", tls: protocol === "https",
+      sni: p.sni ?? "", insecure: p["skip-cert-verify"] ?? false, certificatePin: p.fingerprint ?? "",
+    });
+  }
   if (type === "wireguard") {
     if (p.peers !== undefined && (!Array.isArray(p.peers) || p.peers.length !== 1))
       throw new Error("WireGuard 节点需要单个 Peer");

@@ -99,6 +99,7 @@ export class GatePools {
     private benchmark: Benchmark,
     private notify: () => void,
     private validateActive: () => void,
+    private tunActive: () => boolean = () => false,
   ) {
     // Older versions saved the public server list once per front. Adopt the
     // newest one, retaining only measurements for unchanged server configs.
@@ -257,6 +258,8 @@ export class GatePools {
       id ? this.front(id) : undefined,
       this.core,
       this.helpers,
+      undefined,
+      this.tunActive(),
     )
       .then(async ({ candidates, source }) => {
         if (!candidates.length) throw new Error("清单为空，已保留原清单");

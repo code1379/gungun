@@ -230,9 +230,9 @@ try {
   ).toBeVisible();
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await expect(page.getByRole("combobox", { name: "首选网络服务" })).toHaveCount(0);
-  const proxyDiagnostics = page.locator("details").filter({ has: page.getByText("代理诊断", { exact: true }) });
+  const proxyDiagnostics = page.getByRole("region", { name: "代理诊断" });
   await expect(proxyDiagnostics).toHaveCount(1);
-  await expect(proxyDiagnostics).toHaveJSProperty("open", false);
+  await expect(proxyDiagnostics.getByRole("heading", { name: "代理诊断" })).toBeVisible();
   await page.getByRole("button",{name:"代理组",exact:true}).click();
   const selectedMember = page.locator(".policy-member").filter({hasText:"Smoke A"});
   await selectedMember.click();
@@ -368,19 +368,18 @@ try {
     await expect(page.getByText("不能注册特权辅助程序", { exact: false })).toHaveCount(0);
     await page.getByRole("button", { name: "设置", exact: true }).click();
   }
-  await proxyDiagnostics.getByText("代理诊断", { exact: true }).click();
   if (!process.env.PACKAGED_APP) {
     if (process.platform === "darwin") {
       await expect(page.getByText("开发模式支持系统代理", { exact: false })).toBeVisible();
-      await expect(proxyDiagnostics.getByText("安装 / 授权系统代理辅助程序")).toHaveCount(0);
+      await expect(proxyDiagnostics.getByRole("button", { name: "重新检测" })).toBeVisible();
     }
-    await expect(proxyDiagnostics.getByRole("button", { name: "启动本机 HTTP / SOCKS 代理", exact: true })).toBeEnabled();
+    await proxyDiagnostics.getByText("高级选项 · 手动配置 HTTP / SOCKS5").click();
+    await expect(proxyDiagnostics.getByRole("button", { name: "启动本机监听", exact: true })).toBeEnabled();
   }
   await proxyDiagnostics.getByRole("button", { name: "核心运行日志", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "本机核心日志" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog", { name: "本机核心日志" })).toBeHidden();
-  await proxyDiagnostics.getByText("代理诊断", { exact: true }).click();
   const concurrency = page.getByLabel("全局最大并发");
   const latencyUrl = page.getByLabel("真连接延迟 URL");
   const localProxyPort = page.getByLabel("本机 mixed 监听端口");

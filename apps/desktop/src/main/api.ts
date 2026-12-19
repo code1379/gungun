@@ -1,3 +1,6 @@
+import {MediaCache,type MediaTarget,measureMedia} from "./site-media";
+import { captureSites } from "./site-capture";
+import { diagnoseSite } from "./site-diagnosis";
 import { z } from "zod";
 import { inspectVps, recoverVps, type RecoveryPreview } from "./vps-recovery";
 import { GeoFiles } from "./geo-files";
@@ -6,10 +9,13 @@ import { readFile, writeFile, chmod } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isIP } from "node:net";
 import { stringify } from "yaml";
-import { clipboard, dialog, shell } from "electron";
+import { UrNetwork } from "./urnetwork";
+import { clipboard, dialog, shell, safeStorage } from "electron";
 import {
+  type LiveRoute, reconcileLiveRoutes, applyLiveRoutes, switchSite, matchesRoute,routeAvailable,
+  siteHost, siteCandidates, siteCurrentName, policyMatch,
   matchesChina, type ChinaRules,
-  chainSchema, compilePolicy, defaultPolicy, withRegions, syncDefaultSelection, policySchema, validatePolicy, type Policy, type Entry,
+  chainSchema, compilePolicy, defaultPolicy, withRegions, selectionPolicy, policySchema, validatePolicy, type Policy, type Entry,
   canonicalNode,
   exportBase64,
   exportMihomo,
@@ -22,6 +28,8 @@ import {
   parseExternalSubscription,
   resolveTag,
   serviceSchema,
+  recoveryZone,
+  matchingZone,
   settingsDefaults,
   settingsSchema,
   tagSchema,
@@ -47,7 +55,7 @@ import {
 import type { Store } from "./store";
 import { resolveSSHKeyPath, SSH } from "./ssh";
 import { TaskCenter, pooled, ConcurrencyGate, type Step } from "./tasks";
-import { Cloudflare } from "./cloudflare";
+import { Cloudflare, type Zone } from "./cloudflare";
 import { Orchestrator } from "./orchestrator";
 import { Benchmark } from "./benchmark";
 import { CloudflareResources } from "./cloudflare-resources";
@@ -94,6 +102,7 @@ export class API {
   private testGate: ConcurrencyGate;
   readonly ssh: SSH;
   readonly tasks: TaskCenter;
+  readonly ur: UrNetwork;
   readonly orchestrator: Orchestrator;
   readonly benchmark: Benchmark;
   readonly cloudflare: CloudflareResources;
@@ -103,6 +112,10 @@ export class API {
   private readonly geoFiles: GeoFiles;
   private localCore: (core: LocalCore, download?: boolean) => Promise<string>;
   private readonly coreHelpers: string;
+  private capturing?: {id:string; controller:AbortController};
+  private readonly siteMedia=new MediaCache();
+  private liveRoutes: LiveRoute[]=[];
+  private diagnosingSite = false;
   private generatingVpnGate = false;
   private readonly gates: GatePools;
   private refreshingGates=false;
@@ -143,6 +156,11 @@ export class API {
       return chain.nodeIds.some((nodeId) => store.get<ProxyNode>("nodes", nodeId).vpsId === vpsId);
     });
     this.tasks = new TaskCenter(store, notify);
+    this.ur = new UrNetwork(store, safeStorage, notify, (id) => {
+      const runtime = this.proxy.runtime.snapshot();
+      if (runtime.state === "running" && runtime.active && this.runtimeTarget(runtime.active).nodes.some(n => n.id === id))
+        throw new Error("该节点正在使用，请先停止本机代理");
+    });
     this.orchestrator = new Orchestrator(
       store,
       this.ssh,
@@ -150,14 +168,16 @@ export class API {
       notify,
       join(dataDir, "acme"),
     );
+    const tunActive = () => !!this.proxy.runtime.snapshot().tun;
     this.benchmark = new Benchmark(
       this.localCore,
       this.ssh,
+      tunActive,
     );
     this.gates=new GatePools(store,id=>this.proxyTarget({kind:"node",id}).nodes[0],()=>this.localCore("mihomo",true),this.coreHelpers,this.benchmark,notify,()=>{
       const runtime=this.proxy.runtime.snapshot();
       if(runtime.active?.kind==="policy" && runtime.state==="running") this.policyTarget();
-    });
+    }, tunActive);
     // A subscription sync can write hundreds of nodes in one transaction.
     // Compare the effective routes once after the synchronous batch commits.
     let queued = false;
@@ -189,9 +209,41 @@ export class API {
     this.proxyLane = job.catch(() => {});
     return job;
   }
+  async restoreZoneBindings(hostId?: string, supplied?: Zone[]) {
+    const s = this.store;
+    const pending = () => s.all<VPS>("vps").filter(v =>
+      (!hostId || v.id === hostId) && !v.zoneUnbound && !v.zoneId && !v.accountId && !v.tunnelId);
+    const hosts = pending();
+    if (!hosts.length) return;
+    const nodes = s.all<ProxyNode>("nodes");
+    let changed = false;
+    for (const v of hosts) {
+      const zoneName = recoveryZone(v, nodes);
+      if (!v.zoneName && zoneName) {
+        s.saveVps({ ...v, zoneName });
+        changed = true;
+      }
+    }
+    if (changed) this.notify();
+    const settings = s.settings();
+    if (!settings.cloudflareEmail || !settings.cloudflareKey || !pending().some(v => v.zoneName)) return;
+    // A failed lookup must not turn a committed host recovery into a failed one.
+    const zones = supplied ?? await new Cloudflare(settings).zones().catch(() => null);
+    const current = s.settings();
+    if (!zones || current.cloudflareEmail !== settings.cloudflareEmail || current.cloudflareKey !== settings.cloudflareKey) return;
+    let restored = false;
+    for (const v of pending()) {
+      if (!v.zoneName) continue;
+      const zone = matchingZone(v.zoneName, zones);
+      if (!zone?.id || !zone.account?.id) continue;
+      s.saveVps({ ...v, zoneId: zone.id, accountId: zone.account.id, zoneName: zone.name });
+      restored = true;
+    }
+    if (restored) this.notify();
+  }
   invoke(operation: string, input: unknown): Promise<unknown> {
     const run = () => this.execute(operation, input);
-    const serialized = ["savePolicy", "discardPolicyDraft", "applyPolicy", "importPreferredIPNodes", "applyIP", "clearEntry", "clearEntries", "delete", "activateProxy", "localProxyAction", "saveSettings", "importData", "remove", "retireVps", "setVpnGateChoice"].includes(operation);
+    const serialized = ["switchSite","savePolicy", "discardPolicyDraft", "applyPolicy", "importPreferredIPNodes", "applyIP", "clearEntry", "clearEntries", "delete", "activateProxy", "localProxyAction", "saveSettings", "importData", "remove", "retireVps", "setVpnGateChoice"].includes(operation);
     const job = serialized ? this.serializeProxy(run) : run();
     const recorded = new Set([
       "saveVps", "saveNode", "saveTag", "saveChain", "delete", "saveSettings",
@@ -397,6 +449,7 @@ export class API {
         }
       }
       case "networkServices": return this.proxy.services();
+      case "checkProxyHelper": return this.proxy.checkHelper();
       case "authorizeProxy": return this.proxy.authorize();
       case "matchGeoFiles":
         return matchesChina(z.string().max(255).parse(input), this.geoFiles.rules);
@@ -427,6 +480,92 @@ export class API {
         return { core, version: coreReleases[core].version };
       }
       case "acknowledgeProxyConflict": await this.proxy.acknowledge(z.literal(true).parse(input)); return true;
+      case "showChromeCapture": {
+        shell.showItemInFolder(join(dirname(this.coreHelpers), "chrome-capture"));
+        return true;
+      }
+      case "clearSiteMedia": {
+        this.siteMedia.clear(z.string().uuid().parse(input));
+        return true;
+      }
+      case "stopSiteCapture": {
+        if (this.capturing && this.capturing.id === input) this.capturing.controller.abort();
+        return true;
+      }
+      case "captureSites": {
+        const {id,url}=z.object({id:z.string().uuid(),url:z.string().max(8192)}).parse(input);
+        if (this.capturing || this.diagnosingSite) throw new Error("请等当前网站采集或诊断完成");
+        const session = this.proxy.runtime.captureSession();
+        if (!session) throw new Error("请先启动 Gungun 本机代理，再打开采集窗口");
+        const controller = new AbortController();
+        this.capturing = {id, controller};
+        try {
+          this.siteMedia.clear();
+          const targets=new Map<string,MediaTarget>();
+          const sites=await captureSites(url,session,controller.signal,targets);
+          this.siteMedia.save(id,targets);
+          return sites;
+        } finally { this.capturing = undefined; }
+      }
+      case "activeSites": {
+        const session = this.proxy.runtime.siteSession();
+        if (!session?.activeSites) throw new Error("查看当前连接需要运行 Mihomo 规则代理");
+        const hosts = await session.activeSites();
+        return session.valid() ? hosts : [];
+      }
+      case "diagnoseSite": {
+        if (this.diagnosingSite || this.capturing) throw new Error("请等当前网站采集或诊断完成");
+        const request = z.object({ host: z.string().max(253), includeExternal: z.boolean(), mediaId:z.string().uuid().optional() }).parse(typeof input === "string" ? {host:input,includeExternal:false}:input);
+        const host = siteHost(request.host);
+        const session = this.proxy.runtime.siteSession();
+        if (!session) throw new Error("请先启动规则代理");
+        const data = { nodes: this.effectiveNodes(), tags: s.all<Tag>("tags"), chains: s.all<Chain>("chains") };
+        const regional=withRegions(s.local<Policy>("policy") ?? defaultPolicy(), data);
+        const plan = applyLiveRoutes(regional,this.liveRoutes.filter(o=>routeAvailable(regional,data,o.target)));
+        if (plan.mode !== "rule") throw new Error("请先切换到规则模式");
+        const target = policyMatch(plan, host, matchesChina(host, this.geoFiles.rules));
+        if (target === "REJECT") throw new Error("此域名已被规则拦截");
+        const current = siteCurrentName(plan, data, target);
+        const candidates = siteCandidates(plan, data, target, request.includeExternal);
+        const settings = s.settings();
+        const media=request.mediaId ? this.siteMedia.take(request.mediaId,host) : undefined;
+        this.diagnosingSite = true;
+        try {
+          return await diagnoseSite(host, current, session, candidates, ({node,chain}, probe) =>
+            this.testGate.run(() => this.benchmark.measure(
+              chain ? data.nodes : [node], chain, null, settings, false, undefined, undefined, probe,
+            )), request.mediaId ? port=>media ? measureMedia(port,media,session.valid) :
+              Promise.resolve({speeds:[],reason:"无可用分片，需重新采集"}) : undefined);
+        } finally {
+          this.diagnosingSite = false;
+        }
+      }
+      case "liveTraffic": {
+        const plan=s.local<Policy>("policy")??defaultPolicy();
+        const live=await this.proxy.runtime.liveTraffic(plan.presets);
+        const expanded=z.object({expanded:z.boolean()}).optional().parse(input)?.expanded;
+        if(!expanded && "rows" in live)live.rows=live.rows.slice(0,1);
+        return {...live,overrides:plan.mode==="rule"?this.liveRoutes:[]};
+      }
+      case "switchSite": {
+        const q=z.object({host:z.string().max(253),ruleId:z.string().optional(),target:z.string().max(256), action:z.enum(["temporary","restore","save"])}).parse(input);
+        const snapshot=s.snapshot();
+        const plan=withRegions(s.local<Policy>("policy")??defaultPolicy(),snapshot);
+        if(q.action!=="restore" && !routeAvailable(plan,snapshot,q.target))throw new Error("所选节点或代理组不可用");
+        if(q.action==="save" && s.local("policyDraft"))throw new Error("请先处理未应用的分流草稿");
+        const next=switchSite(plan,this.liveRoutes,q.host,q.action,q.target,randomUUID());
+        if(next.scope.ruleId!==q.ruleId)throw new Error("网站规则已变化，请重新选择");
+        const saved=policySchema.parse(next.plan);
+        validatePolicy(saved);
+        const target=this.policyTarget(saved,this.entries(),this.geoFiles.rules,next.overrides);
+        const match=(host:string)=>matchesRoute(plan,next.scope,host);
+        const failed=await this.proxy.runtime.updateSite(target.route,target.nodes,match,()=>{
+          if(q.action==="save")s.saveLocal("policy",saved);
+          this.liveRoutes=next.overrides;
+        });
+        this.notify();
+        return {failed};
+      }
       case "serviceConnections": return this.proxy.runtime.serviceConnections(this.store.local<Policy>("policy")?.presets);
       case "gateSelections": return this.proxy.runtime.gateSelections();
       case "probeGateExit": {
@@ -466,7 +605,7 @@ export class API {
         if (this.generatingVpnGate) throw new Error("日韩家宽正在生成，请稍后重试");
         this.generatingVpnGate = true;
         try {
-          const candidates = await generateVpnGate(front, () => this.localCore("mihomo", true), this.coreHelpers);
+          const candidates = await generateVpnGate(front, () => this.localCore("mihomo", true), this.coreHelpers, undefined, false, !!this.proxy.runtime.snapshot().tun);
           return await this.serializeProxy(async () => {
             if (canonicalNode(front) !== canonicalNode(this.proxyTarget({kind:"node",id:frontId}).nodes[0]))
               throw new Error("前置节点配置已变化，请重新生成");
@@ -486,7 +625,7 @@ export class API {
           filters: [{ name: "Mihomo 配置", extensions: ["yaml", "yml"] }],
         });
         if (result.canceled || !result.filePath) return null;
-        const reachable = await testVpnGateExport(config, await this.localCore("mihomo", true), join(this.coreHelpers, "core-supervisor.cjs"));
+        const reachable = await testVpnGateExport(config, await this.localCore("mihomo", true), join(this.coreHelpers, "core-supervisor.cjs"), !!this.proxy.runtime.snapshot().tun);
         await writeFile(result.filePath, stringify(orderVpnGateExport(config, exit, reachable)), { mode: 0o600 });
         await chmod(result.filePath, 0o600);
         return result.filePath;
@@ -499,6 +638,7 @@ export class API {
       case "applyPolicy": {
         const plan = policySchema.parse(input);
         validatePolicy(plan);
+        const overrides = reconcileLiveRoutes(s.local<Policy>("policy")??defaultPolicy(),plan,this.liveRoutes);
         const selected = s.local<ActiveProxy>("activeProxy")?.kind === "policy";
         if (!selected && operation === "savePolicy") {
           // Editing an inactive plan must not replace the current single-node proxy.
@@ -506,13 +646,14 @@ export class API {
             s.saveLocal("policy", plan);
             s.removeLocal("policyDraft");
           });
+          this.liveRoutes=overrides;
           this.notify();
           return true;
         }
         // Publish only after the core accepts the route. Failed selections must not shadow the working policy.
         try {
           const active: ActiveProxy = { kind: "policy", id: "main" };
-          const target = this.policyTarget(plan);
+          const target = this.policyTarget(plan,this.entries(),this.geoFiles.rules,overrides);
           const port = s.settings().localProxyPort;
           let unchanged = false;
           if (selected) {
@@ -528,6 +669,7 @@ export class API {
             s.saveLocal("activeProxy", active);
             s.removeLocal("policyDraft");
           });
+          this.liveRoutes=overrides;
           return true;
         } catch (error) {
           throw new Error("切换失败，未保存本次修改。" + (error instanceof Error ? error.message : String(error)));
@@ -539,17 +681,11 @@ export class API {
         const active = z.object({ kind: z.enum(["node", "chain", "vpnGate"]), id }).parse(input);
         if (active.kind === "vpnGate" && s.settings().localCore !== "mihomo")
           throw new Error("请先在「设置 → 本机代理」选择 mihomo");
+        const plan = this.selectionPlan(active);
+        if (plan) return this.execute("applyPolicy", plan);
         const target = this.runtimeTarget(active);
         await this.proxy.switch(active, target.nodes, target.chain, s.settings().localProxyPort, target.route);
-        s.transaction(() => {
-          s.saveLocal("activeProxy", active);
-          if (active.kind === "vpnGate") return;
-          const plan = s.local<Policy>("policy") ?? defaultPolicy();
-          const next = syncDefaultSelection(plan, active, {
-            nodes: s.all<ProxyNode>("nodes"), tags: s.all<Tag>("tags"), chains: s.all<Chain>("chains"),
-          });
-          if (next !== plan) s.saveLocal("policy", next);
-        });
+        s.saveLocal("activeProxy", active);
         this.notify();
         return true;
       }
@@ -581,6 +717,7 @@ export class API {
         const snapshot = s.snapshot();
         return {
           ...snapshot,
+          urKeys: this.ur.list(),
           geoFiles: this.geoFiles.status,
           policy: withRegions(s.local<Policy>("policy") ?? defaultPolicy(), snapshot),
           policyDraft: s.local<Policy>("policyDraft"),
@@ -647,9 +784,27 @@ export class API {
           ...raw,
           publicAddress: raw.publicAddress || address,
         });
+        const existing = s.all<VPS>("vps").find(host => host.id === q.id);
+        const recovery = await inspectVps(this.ssh, q);
+        if (recovery && recovery.hostId !== existing?.id) return { recovery };
+        if (JSON.stringify(existing) !== JSON.stringify(s.all<VPS>("vps").find(host => host.id === q.id)))
+          throw new Error("主机信息已变化，请刷新列表");
+        // A VPS edit opened before automatic recovery must not undo the binding.
+        if (existing?.zoneId && !q.zoneId && !q.zoneUnbound) {
+          q.zoneId = existing.zoneId;
+          q.zoneName = existing.zoneName;
+          q.accountId = existing.accountId;
+        }
+        if (q.zoneId) q.zoneUnbound = false;
         value = s.saveVps(q);
         break;
       }
+      case "urHealth": return this.ur.health(id.parse(input));
+      case "urPools": return this.ur.pools();
+      case "urAdd": value = this.ur.add(input); break;
+      case "urRemove": this.ur.remove(id.parse(input)); break;
+      case "urRelease": await this.ur.release(id.parse(input)); break;
+      case "urStart": value = this.ur.start(input); break;
       case "saveNode":
         value = s.saveNode(input);
         break;
@@ -690,6 +845,7 @@ export class API {
           if ((active?.id === q.id) || target?.nodes.some((n) => n.id === q.id || (q.kind === "tags" && n.tagId === q.id) || (q.kind === "vps" && n.vpsId === q.id))) throw new Error("该资源正被本机代理使用，请先停止本机核心再删除");
         }
         value = s.remove(q.kind, q.id, q.confirmAffected);
+        this.pruneEmptyRegions();
         break;
       }
       case "affectedChains":
@@ -704,11 +860,19 @@ export class API {
           if (q.localCore !== previous.localCore) throw new Error("请先停止本机代理，再更改内核");
         }
         value = s.saveSettings(q);
+        if (q.cloudflareEmail !== previous.cloudflareEmail || q.cloudflareKey !== previous.cloudflareKey)
+          await this.restoreZoneBindings();
         value = { ...q, cloudflareKey: q.cloudflareKey ? "********" : "" };
         break;
       }
-      case "zones":
-        return new Cloudflare(s.settings()).zones();
+      case "zones": {
+        const settings = s.settings();
+        const zones = await new Cloudflare(settings).zones();
+        const current = s.settings();
+        if (settings.cloudflareEmail === current.cloudflareEmail && settings.cloudflareKey === current.cloudflareKey)
+          await this.restoreZoneBindings(undefined, zones);
+        return zones;
+      }
       case "sshKeyStatus": {
         const q = z.object({ path: z.string().min(1).max(1024).optional() }).optional().parse(input);
         return this.ssh.keyStatus(q?.path || s.settings().sshKeyPath || DEFAULT_SSH_KEY_PATH);
@@ -757,16 +921,22 @@ export class API {
         const q = z.object({ draft: vpsSchema, expected: z.custom<RecoveryPreview>(v => !!v && typeof v === "object") }).parse(input);
         const result = await recoverVps(s, this.ssh, q.draft, q.expected);
         this.notify();
+        await this.restoreZoneBindings(result.id);
         return result;
+      }
+      case "sshCheck": {
+        const host = s.get<VPS>("vps", id.parse(input));
+        await this.ssh.run(host, "true", "", 10000);
+        return true;
       }
       case "sshTest": {
         const v = vpsSchema.parse(input);
         const result = await this.ssh.test(v);
-        if (s.all<VPS>("vps").some(host => host.id === v.id)) return result;
         try {
-          return { ...result, recovery: await inspectVps(this.ssh, v) };
+          const recovery = await inspectVps(this.ssh, v);
+          return { ...result, recovery: recovery?.hostId === v.id ? null : recovery };
         } catch {
-          return { ...result, warning: "无法读取 fq 配置，请检查版本和权限后重试。保存新主机不会恢复旧配置。" };
+          return { ...result, warning: "无法读取 fq 配置，请检查版本和权限后重试。检测成功后才能保存。" };
         }
       }
       case "installSSHKey": {
@@ -809,7 +979,7 @@ export class API {
       }
       case "cancelTask": {
         const q = z.object({ id }).parse(input);
-        const cancelled = this.tasks.cancel(q.id);
+        const cancelled = this.ur.tasks.cancel(q.id) || this.tasks.cancel(q.id);
         if (cancelled && this.nodeTests.has(q.id) && s.get<Task>("tasks", q.id).state === "cancelled")
           this.nodeTests.delete(q.id);
         if (cancelled && q.id === this.cloudflareIPScanId)
@@ -1024,6 +1194,7 @@ export class API {
           parseSubscription(q.text, q.tagId, randomUUID),
           q.replace,
         );
+        this.pruneEmptyRegions();
         break;
       }
       case "updateSubscription": {
@@ -1057,6 +1228,7 @@ export class API {
               Buffer.concat(chunks).toString(), tag.id, randomUUID,
             );
             const imported = s.importNodes(tag.id, nodes, true);
+            this.pruneEmptyRegions();
             this.notify();
             return { imported, skipped: summary };
           }),
@@ -1569,19 +1741,58 @@ export class API {
     this.store.saveLocal("nodeEntries",entries);
     this.notify();
   }
-  private policyTarget(plan=this.store.local<Policy>("policy") ?? defaultPolicy(),entries=this.entries(),china=this.geoFiles.rules) {
+  private selectionPlan(active: ActiveProxy) {
+    if (active.kind !== "node" && active.kind !== "chain") return;
+    const s = this.store;
+    return selectionPolicy(s.local<Policy>("policy") ?? defaultPolicy(), active, {
+      nodes: s.all<ProxyNode>("nodes"), tags: s.all<Tag>("tags"), chains: s.all<Chain>("chains"),
+    });
+  }
+
+  pruneEmptyRegions() {
+    const s = this.store;
+    const plan = s.local<Policy>("policy");
+    if (!plan?.groups.some(g => g.region)) return;
+    const resolved = withRegions(plan, {
+      nodes: s.all<ProxyNode>("nodes"), tags: s.all<Tag>("tags"), chains: s.all<Chain>("chains"),
+    });
+    const remaining = new Set(resolved.groups.map(g => g.id));
+    if (plan.groups.some(g => !remaining.has(g.id))) s.saveLocal("policy", resolved);
+  }
+
+  restoreRuleSelection() {
+    const s = this.store;
+    const active = s.local<ActiveProxy>("activeProxy");
+    if (!active) return;
+    const plan = this.selectionPlan(active);
+    if (plan?.mode !== "rule") return;
+    try {
+      validatePolicy(plan);
+      this.policyTarget(plan);
+    } catch {
+      // Keep a usable legacy selection if its saved rules cannot be compiled.
+      return;
+    }
+    s.transaction(() => {
+      s.saveLocal("policy", plan);
+      s.saveLocal("activeProxy", { kind: "policy", id: "main" });
+    });
+  }
+
+  private policyTarget(plan=this.store.local<Policy>("policy") ?? defaultPolicy(),entries=this.entries(),china=this.geoFiles.rules,overrides=this.liveRoutes) {
     const settings=this.store.settings();
     const data={nodes:this.effectiveNodes(entries),chains:this.store.all<Chain>("chains"),tags:this.store.all<Tag>("tags")};
-    const resolved = withRegions(plan, data);
+    const regional=withRegions(plan,data);
+    const resolved = applyLiveRoutes(regional,overrides.filter(o=>routeAvailable(regional,data,o.target)));
     const compile=(port:number)=>compilePolicy(resolved,data,settings.localCore,port,settings.latencyUrl,(front,country,filter)=>{
       const pool=this.gates.get(front);
       if(!pool)throw new Error("VPN Gate 国家清单缺失，请先刷新");
       return {candidates:pool.candidates,scores:pool.results[gateRankKey(country,filter,true)]?.scores??[],latency:pool.results[gateRankKey(country,filter)]?.scores??[]};
     },china);
-    const {nodes,gates,secrets,config,exitLabels}=compile(settings.localProxyPort);
+    const {nodes,gates,secrets,config,exitLabels,exitRefs}=compile(settings.localProxyPort);
     const build=(port:number)=>settings.localCore==="mihomo"?{...config,"mixed-port":port}:
       {...config,inbounds:(config.inbounds as object[]).map(item=>({...item,listen_port:port}))};
-    return {nodes,gates,chain:undefined,route:{build,secrets,exitLabels}};
+    return {nodes,gates,chain:undefined,route:{build,secrets,exitLabels,exitRefs}};
   }
   private runtimeTarget(active:ActiveProxy,entries=this.entries()){
     if(active.kind==="policy")return this.policyTarget(undefined,entries);

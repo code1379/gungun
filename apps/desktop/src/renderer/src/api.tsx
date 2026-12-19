@@ -7,6 +7,8 @@ import {
   type ReactNode,
 } from "react";
 import type { Snapshot } from "@gungun/domain";
+import type { UrKey } from "../../ur-types";
+type DesktopSnapshot = Snapshot & { urKeys: UrKey[] };
 declare global {
   interface Window {
     gungun: {
@@ -30,7 +32,7 @@ export async function invoke<T>(op: string, input?: unknown): Promise<T> {
 }
 interface Context {
   resolvedTheme: "light" | "dark";
-  data: Snapshot | null;
+  data: DesktopSnapshot | null;
   refresh: () => Promise<void>;
   call: typeof invoke;
   run: (fn: () => Promise<unknown>, success?: string) => Promise<void>;
@@ -40,7 +42,7 @@ interface Context {
 }
 const AppContext = createContext<Context | null>(null);
 export function Provider({ children }: { children: ReactNode }) {
-  const [data, setData] = useState<Snapshot | null>(null);
+  const [data, setData] = useState<DesktopSnapshot | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [systemDark, setSystemDark] = useState(
@@ -61,7 +63,7 @@ export function Provider({ children }: { children: ReactNode }) {
     document.documentElement.dataset.theme = resolvedTheme;
   }, [resolvedTheme]);
   const refresh = useCallback(async () => {
-    setData(await invoke<Snapshot>("snapshot"));
+    setData(await invoke<DesktopSnapshot>("snapshot"));
   }, []);
   const run = useCallback(
     async (fn: () => Promise<unknown>, success = "") => {

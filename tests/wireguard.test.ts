@@ -30,6 +30,19 @@ describe("WireGuard nodes", () => {
     expect(() => singboxConfig([node])).toThrow(/mihomo/i);
   });
 
+  it("prefers IPv6 inside an IPv6-only tunnel with a hostname peer", () => {
+    const config = route64.replace("192.0.2.10", "peer.example.org")
+      .replace("[Peer]", "DNS = 2001:db8::53\n[Peer]");
+    const node = parseWireGuardConfig(config, "local", "test");
+    expect(mihomoConfig([node]).proxies[0]).toMatchObject({
+      "ip-version": "ipv6-prefer", "remote-dns-resolve": true, dns: ["2001:db8::53"],
+      peers: [{ server: "peer.example.org", port: 51820 }],
+    });
+    const dual = config.replace("Address = ", "Address = 10.0.0.2/32, ")
+      .replace("AllowedIPs = ", "AllowedIPs = 0.0.0.0/0, ");
+    expect(toMihomo(parseWireGuardConfig(dual, "local", "test"))["ip-version"]).toBeUndefined();
+  });
+
   it("round-trips edits to DNS, MTU and an IPv6 endpoint through YAML", () => {
     const node = parseWireGuardConfig(route64, "local", "test", "Route64");
     const edited = formatWireGuardConfig(node)

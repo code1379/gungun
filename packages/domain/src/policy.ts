@@ -98,10 +98,11 @@ export const policySchema = z.object({
       z.object({
         id: key,
         type: z.enum(["domain", "suffix"]),
+        enabled: z.boolean().optional(),
         name: z.string().trim().max(80).optional(),
         value: domain,
         additionalDomains: z.array(domain).max(499).optional(),
-        target: key,
+        target: z.union([key,z.string().max(256).regex(/^node:.+$/)]),
       }),
     )
     .max(1000),
@@ -222,19 +223,23 @@ export function policyMembers(group: PolicyGroup, data: Catalog) {
   for (const id of group.excluded) members.delete(id);
   return [...members];
 }
-// Single-node mode remains independent of routing rules. Carry its selection
-// into the default manual group only when that group already offers the item.
 export function syncDefaultSelection(plan: Policy, active: ActiveProxy | null | undefined, data: Catalog): Policy {
-  if (!active || (active.kind !== "node" && active.kind !== "chain")) return plan;
+  return selectionPolicy(plan, active, data) ?? plan;
+}
+
+// An already selected member can still require activation of the policy.
+export function selectionPolicy(plan: Policy, active: ActiveProxy | null | undefined, data: Catalog): Policy | undefined {
+  if (!active || (active.kind !== "node" && active.kind !== "chain")) return undefined;
   const root = plan.groups.find(g => g.id === "default");
   const selected = active.kind + ":" + active.id;
-  if (!root || root.strategy !== "select" || root.gate || root.selected === selected) return plan;
+  if (!root || root.strategy !== "select" || root.gate) return undefined;
   try {
-    if (!policyMembers(root, data).includes(selected)) return plan;
+    if (!policyMembers(root, data).includes(selected)) return undefined;
   } catch {
     // A broken tag in an inactive plan must not prevent single-node use.
-    return plan;
+    return undefined;
   }
+  if (root.selected === selected) return plan;
   return { ...plan, groups: plan.groups.map(g => g === root ? { ...g, selected } : g) };
 }
 
@@ -284,7 +289,7 @@ export function validatePolicy(plan: Policy) {
   }
   const seen = new Set<string>();
   for (const r of plan.rules) {
-    if (!["DIRECT", "REJECT"].includes(r.target)) visit(r.target, []);
+    if (!r.target.startsWith("node:") && !["DIRECT", "REJECT"].includes(r.target)) visit(r.target, []);
     for (const value of [r.value, ...(r.additionalDomains ?? [])]) {
       const id = r.type + ":" + value;
       if (seen.has(id)) throw new Error("重复规则 · " + value);
@@ -342,6 +347,7 @@ export function compilePolicy(
   const proxies: Record<string, unknown>[] = [];
   const groups: Record<string, unknown>[] = [];
   const names = new Map<string, string>();
+  const exitRefs:Record<string,string>={};
   const exitLabels: Record<string,string> = { DIRECT: "直连" };
   const used = new Set<string>();
   const gates = new Set<string>();
@@ -375,6 +381,7 @@ export function compilePolicy(
     }
     const exit = node ?? nodeMap.get(chain!.nodeIds.at(-1)!)!;
     const region = regionOf(exit, data);
+    exitRefs[last]=ref;
     exitLabels[last] = [region && region !== "OTHER" ? regionNames[region] : "", chain?.name, exit.name].filter(Boolean).join(" · ");
     names.set(ref, last);
     return last;
@@ -506,7 +513,7 @@ export function compilePolicy(
       : group(plan.mode === "global" ? plan.global : "default");
   const rules =
     plan.mode === "rule"
-      ? policyRules(plan).map((r) => ({ ...r, target: group(r.target) }))
+      ? policyRules(plan).map((r) => ({ ...r, target: r.target.startsWith("node:") ? member(r.target) : group(r.target) }))
       : [];
   const cn = plan.mode === "rule" && plan.presets?.cn?.enabled
     ? group(plan.presets.cn.target) : undefined;
@@ -563,7 +570,7 @@ export function compilePolicy(
       };
   return {
     config,
-    exitLabels,
+    exitLabels,exitRefs,
     gates: [...gates],
     secrets: proxies.flatMap((p) =>
       typeof p.key === "string" ? p.key.split(/\r?\n/) : [],

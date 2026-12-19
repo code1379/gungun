@@ -1,3 +1,4 @@
+import { recoveryZone } from "@gungun/domain";
 import type { RecoveryPreview } from "../../../main/vps-recovery";
 import { isTaskActive, PageTasks, usePageTasks } from "../components/PageTasks";
 import { VpsServiceStatus } from "../components/VpsServiceStatus";
@@ -55,6 +56,14 @@ function parseHostKeyChallenge(error: unknown): HostKeyChallenge | null {
     return null;
   }
 }
+const sshLabels = {
+  unknown: "尚未测试 SSH 连接",
+  checking: "正在检查 SSH 连接",
+  connected: "最近一次 SSH 测试成功",
+  failed: "最近一次 SSH 测试失败",
+  untrusted: "请在编辑 VPS 时测试连接并核验 SSH 主机指纹",
+};
+
 export default function Vps({ visible }: { visible: boolean }) {
   const { data, call, run } = useApp();
   const pageTasks = usePageTasks();
@@ -70,9 +79,32 @@ export default function Vps({ visible }: { visible: boolean }) {
   const [retirementPreview, setRetirementPreview] = useState<VpsRemovalPreview | null>(null);
   const [removeCloudflare, setRemoveCloudflare] = useState(true);
   const [uninstallRemote, setUninstallRemote] = useState(true);
-  const [connectionStatus, setConnectionStatus] = useState<Record<string, "connected" | "failed">>({});
+  const [connectionStatus, setConnectionStatus] = useState<Record<string, keyof typeof sshLabels>>({});
+  const startedChecks = useRef(false);
+  useEffect(() => {
+    if (!visible || !data?.vps.length || startedChecks.current) return;
+    startedChecks.current = true;
+    const ids = data.vps.map((host) => host.id);
+    setConnectionStatus(Object.fromEntries(ids.map((id) => [id, "checking" as const])));
+    // Share the queue across workers to limit simultaneous SSH handshakes.
+    const queue = ids.values();
+    const checkHosts = async () => {
+      for (const id of queue) {
+        let status: keyof typeof sshLabels = "connected";
+        try {
+          await call("sshCheck", id);
+        } catch (error) {
+          status = parseHostKeyChallenge(error) ? "untrusted" : "failed";
+        }
+        // A newer manual test takes precedence.
+        setConnectionStatus((old) => old[id] === "checking" ? { ...old, [id]: status } : old);
+      }
+    };
+    for (let i = 0; i < Math.min(ids.length, 4); i++) void checkHosts();
+  }, [visible, data?.vps, call]);
   if (!data) return null;
   const current = data.vps.find((v) => v.id === selected);
+  const zoneName = current && recoveryZone(current, data.nodes);
   const latestHostTask = current && data.tasks.findLast((task) => task.vpsId === current.id);
   const canTestOrSave = editing && (authMethod === "password" ? !!editing.password
     : authMethod === "privateKey" ? !!editing.keyPath.trim()
@@ -91,7 +123,6 @@ export default function Vps({ visible }: { visible: boolean }) {
     password: authMethod === "password" ? vps.password : "",
   });
   const recovery = testResult?.status === "success" && editing &&
-    !data.vps.some(v => v.id === editing.id) &&
     JSON.stringify(testResult.draft) === JSON.stringify(connectionDraft(editing))
     ? testResult.recovery : null;
   const needsRetest = testResult?.status === "success" && !!testResult.recovery && !recovery;
@@ -216,13 +247,7 @@ export default function Vps({ visible }: { visible: boolean }) {
               <h2 className="flex items-center gap-2">
                 <span
                   className={`ssh-status-dot ${connectionStatus[current.id] || "unknown"}`}
-                  title={
-                    connectionStatus[current.id] === "connected"
-                      ? "最近一次 SSH 测试成功"
-                      : connectionStatus[current.id] === "failed"
-                        ? "最近一次 SSH 测试失败"
-                        : "尚未测试 SSH 连接"
-                  }
+                  title={sshLabels[connectionStatus[current.id] || "unknown"]}
                 />
                 {current.name}
               </h2>
@@ -360,8 +385,8 @@ export default function Vps({ visible }: { visible: boolean }) {
             <dd className="namespace-detail">
               <code className="namespace-code">{current.namespace}</code>
               <span className="muted">
-                {current.zoneName
-                  ? `绑定 Zone：${current.zoneName}`
+                {zoneName
+                  ? current.zoneId ? `绑定 Zone：${zoneName}` : `原 Zone：${zoneName}（待绑定）`
                   : "尚未绑定 Cloudflare Zone"}
               </span>
             </dd>
@@ -477,13 +502,7 @@ export default function Vps({ visible }: { visible: boolean }) {
                 <span className="flex items-center gap-2">
                   <span
                     className={`ssh-status-dot ${connectionStatus[v.id] || "unknown"}`}
-                    title={
-                      connectionStatus[v.id] === "connected"
-                        ? "最近一次 SSH 测试成功"
-                        : connectionStatus[v.id] === "failed"
-                          ? "最近一次 SSH 测试失败"
-                          : "尚未测试 SSH 连接"
-                    }
+                    title={sshLabels[connectionStatus[v.id] || "unknown"]}
                   />
                   <strong>{v.name}</strong>
                 </span>
@@ -507,12 +526,12 @@ export default function Vps({ visible }: { visible: boolean }) {
       ) : (
         <Empty title="还没有 VPS">
           添加主机后即可测试 SSH
-          连接。连接测试失败也可以保存，稍后再配置跳板机。
+          连接。新增和编辑时都会检查服务器上的 fq 配置。
         </Empty>
       )}
       <Modal
         open={!!editing}
-        onClose={() => { stopWaiting(); setEditing(null); }}
+        onClose={() => { if (!pendingAction) { stopWaiting(); setEditing(null); } }}
         title={
           data.vps.some((v) => v.id === editing?.id) ? "编辑 VPS" : "添加 VPS"
         }
@@ -554,13 +573,26 @@ export default function Vps({ visible }: { visible: boolean }) {
                     });
                     setSelected(result.id);
                   } else {
-                    await call("saveVps", connectionDraft(editing));
+                    const draft = connectionDraft(editing);
+                    const start = performance.now();
+                    const result = await call<VPS | { recovery: RecoveryPreview }>("saveVps", draft);
+                    if ("recovery" in result) {
+                      setTestResult({
+                        status: "success", draft, recovery: result.recovery,
+                        latencyMs: Math.round(performance.now() - start), output: "", jumpSummary: "",
+                      });
+                      return;
+                    }
                   }
                   setEditing(null);
+                } catch (error) {
+                  const challenge = parseHostKeyChallenge(error);
+                  if (!challenge) throw error;
+                  setTestResult({ status: "host-key", challenge });
                 } finally {
                   setPendingAction(null);
                 }
-              }, recovery ? "已恢复 VPS 和节点" : "VPS 已保存");
+              }, recovery ? "已恢复 VPS 和节点" : "");
             }}
           >
             <div className="form-grid">
@@ -807,7 +839,11 @@ export default function Vps({ visible }: { visible: boolean }) {
                         {testResult.recovery && !recovery && <span>表单已变更，请重新测试后恢复。</span>}
                         {recovery && <>
                           <strong>发现已有主机 · {recovery.name}</strong>
-                          <code className="mono break-all">{recovery.hostId}</code>
+                          {data.vps.some(v => v.id === editing?.id) && <>
+                            <span>本地 ID 与远端不一致。确认后替换本地身份，旧节点保留在独立分组。</span>
+                            <code className="mono break-all">本地 ID · {editing?.id}</code>
+                          </>}
+                          <code className="mono break-all">远端 ID · {recovery.hostId}</code>
                           <span>已部署 {recovery.serviceCount} 个服务 · 域名空间 {recovery.namespace}</span>
                           <span>恢复将沿用服务器上的主机信息，仅写入本地，不会重新部署。</span>
                         </>}

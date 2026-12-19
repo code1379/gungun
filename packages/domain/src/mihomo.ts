@@ -1,8 +1,17 @@
 import { stringify } from "yaml";
-import { z } from "zod";
-import { settingsDefaults, type Chain, type ProxyNode } from "./model";
+import { isProxyProtocol, settingsDefaults, type Chain, type ProxyNode } from "./model";
 import { validateChain } from "./chains";
 export function toMihomo(n: ProxyNode, name = n.name): Record<string, unknown> {
+  if (isProxyProtocol(n.protocol)) {
+    return {
+      name, type: n.protocol === "socks5" ? "socks5" : "http", server: n.address, port: n.port,
+      ...(n.username ? { username: n.username, password: n.password } : {}),
+      ...(n.protocol === "https" ? {
+        tls: true, sni: n.sni || n.address, "skip-cert-verify": n.insecure,
+        fingerprint: n.certificatePin || undefined,
+      } : {}),
+    };
+  }
   if (n.protocol === "wireguard") {
     const wg = n.wireguard!;
     const defaultDNS = "2606:4700:4700::1111";
@@ -10,11 +19,11 @@ export function toMihomo(n: ProxyNode, name = n.name): Record<string, unknown> {
       wg.allowedIPs.includes("::/0") ||
       (wg.allowedIPs.includes("::/1") && wg.allowedIPs.includes("8000::/1"))
     ) ? [defaultDNS] : [];
-    // Mihomo applies this policy to the outer endpoint too, so IPv4 must stay available.
-    const literalEndpoint = z.ipv4().safeParse(n.address).success || z.ipv6().safeParse(n.address).success;
+    // Prefer AAAA for destinations even when the peer is a hostname.
+    // A strict IPv6 policy would also block IPv4-only peer endpoints.
     return {
       name, type: "wireguard", ip: wg.ipv4, ipv6: wg.ipv6,
-      "ip-version": !wg.ipv4 && literalEndpoint ? "ipv6-prefer" : undefined,
+      "ip-version": !wg.ipv4 ? "ipv6-prefer" : undefined,
       "private-key": wg.privateKey, mtu: wg.mtu, "persistent-keepalive": wg.keepalive, udp: wg.udp,
       "remote-dns-resolve": dns.length > 0, dns: dns.length ? dns : undefined,
       peers: [{

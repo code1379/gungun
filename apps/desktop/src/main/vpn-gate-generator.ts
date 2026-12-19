@@ -5,11 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
+  mihomoConfig,
   type Candidate,
   parseVpnGate,
   vpnGateMaxBytes,
   type ProxyNode,
 } from "@gungun/domain";
+import { probeEgress } from "./tun";
 import { availablePort, LocalRuntime } from "./local-runtime";
 
 const exec = promisify(execFile);
@@ -75,6 +77,7 @@ export async function loadGateCatalog(
   core: () => Promise<string>,
   helpers: string,
   load: typeof generateVpnGate = generateVpnGate,
+  tun = false,
 ) {
   const sources: GateSource[] = [
     ...(front
@@ -97,6 +100,7 @@ export async function loadGateCatalog(
         helpers,
         source.url,
         true,
+        tun,
       );
       if (!candidates.length) throw new Error("无兼容出口");
       return { candidates, source: source.name };
@@ -122,6 +126,7 @@ export async function generateVpnGate(
   helpers: string,
   source = listSource,
   worldwide = false,
+  tun = false,
 ): Promise<Candidate[]> {
   const python = await findPython();
   const work = await mkdtemp(join(tmpdir(), "gungun-vpngate-"));
@@ -141,11 +146,13 @@ export async function generateVpnGate(
       let proxy = "";
       if (front && runtime) {
         const port = await availablePort();
+        const egress = await probeEgress(tun);
         await runtime.start(
           { kind: "node", id: front.id },
           [front],
           undefined,
           port,
+          egress ? { build: p => ({ ...mihomoConfig([front], undefined, p), ...egress }) } : undefined,
         );
         proxy = "socks5h://127.0.0.1:" + port;
       }
