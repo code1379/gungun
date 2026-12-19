@@ -1,5 +1,6 @@
 import {
   createHash,
+  createECDH,
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
@@ -33,10 +34,27 @@ const ip = (v: unknown, n: number) => {
 const der = (s: string) =>
   Buffer.from(s.replace(/-----[^-]+-----/g, "").replace(/\s/g, ""), "base64");
 function privateKey(key: string) {
+  let bytes = der(key);
+  // RFC 5915 permits omitting the public point. Electron's BoringSSL
+  // requires it. Only expand the exact P-256 named-curve encoding.
+  if (
+    bytes.length === 51 &&
+    bytes.subarray(0, 7).equals(Buffer.from("30310201010420", "hex")) &&
+    bytes.subarray(39).equals(Buffer.from("a00a06082a8648ce3d030107", "hex"))
+  ) {
+    const ec = createECDH("prime256v1");
+    ec.setPrivateKey(bytes.subarray(7, 39));
+    bytes = Buffer.concat([
+      Buffer.from([0x30, 0x77]),
+      bytes.subarray(2),
+      Buffer.from("a144034200", "hex"),
+      ec.getPublicKey(),
+    ]);
+  }
   try {
-    return createPrivateKey({ key: der(key), format: "der", type: "sec1" });
+    return createPrivateKey({ key: bytes, format: "der", type: "sec1" });
   } catch {
-    return createPrivateKey({ key: der(key), format: "der", type: "pkcs8" });
+    return createPrivateKey({ key: bytes, format: "der", type: "pkcs8" });
   }
 }
 export function fingerprint(a: Pending) {
@@ -73,8 +91,14 @@ export function parseAccount(text: string, kind?: AccountKind): Account {
   const ipv4 = ip(raw.ipv4, 4),
     ipv6 = ip(raw.ipv6, 6);
   if (!ipv4 && !ipv6) throw new Error("账户缺少有效的隧道地址");
+  let key;
   try {
-    const key = privateKey(clean(raw.private_key ?? raw.privateKey));
+    key = privateKey(clean(raw.private_key ?? raw.privateKey));
+    if (key.asymmetricKeyType !== "ec") throw new Error();
+  } catch {
+    throw new Error("无法解析 MASQUE 设备私钥，请检查 private_key 字段");
+  }
+  try {
     const peer = createPublicKey({
       key: der(
         clean(raw.endpoint_pub_key ?? raw.endpointPubKey ?? raw.public_key),
@@ -82,8 +106,7 @@ export function parseAccount(text: string, kind?: AccountKind): Account {
       format: "der",
       type: "spki",
     });
-    if (key.asymmetricKeyType !== "ec" || peer.asymmetricKeyType !== "ec")
-      throw new Error();
+    if (peer.asymmetricKeyType !== "ec") throw new Error();
     return {
       type,
       ipv4,
@@ -100,7 +123,7 @@ export function parseAccount(text: string, kind?: AccountKind): Account {
       endpoint_h2_v6: ip(raw.endpoint_h2_v6, 6),
     };
   } catch {
-    throw new Error("MASQUE 设备私钥或端点公钥格式有误，请使用账户配置");
+    throw new Error("无法解析 MASQUE 端点公钥，请检查 endpoint_pub_key 字段");
   }
 }
 

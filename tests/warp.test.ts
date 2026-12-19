@@ -255,3 +255,24 @@ it("keeps the local key private and reloads an imported account without Electron
   await expect(next.invoke({ action: "scan", id })).rejects.toThrow("无法解密");
   next.shutdown();
 });
+
+it("normalizes compact P-256 SEC1 without changing device identity", () => {
+  const compact = Buffer.from(private_key, "base64").subarray(0, 51);
+  compact[1] = 49;
+  const parse = () =>
+    parseAccount(
+      JSON.stringify({
+        ...config,
+        private_key: compact.toString("base64"),
+        endpoint_pub_key: pair.publicKey
+          .export({ type: "spki", format: "der" })
+          .toString("base64"),
+      }),
+    );
+  expect(parse().private_key).toBe(private_key);
+  compact.fill(0, 7, 39);
+  expect(parse).toThrow("设备私钥");
+  expect(() =>
+    parseAccount(JSON.stringify({ ...config, endpoint_pub_key: "bad" })),
+  ).toThrow("端点公钥");
+});

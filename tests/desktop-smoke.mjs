@@ -91,9 +91,12 @@ try {
   await warpDialog.getByRole("button", {name: "导入配置"}).click();
   await expect(warpDialog.getByRole("button", {name: "验证并导入"})).toBeDisabled();
   const warpPair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  // Match the converter's 51-byte SEC1 form without the optional point.
+  const compactKey = warpPair.privateKey.export({type:"sec1",format:"der"}).subarray(0,51);
+  compactKey[1] = 49;
   const warpSample = JSON.stringify({
     type: "zt", ipv4: "100.96.0.1",
-    private_key: warpPair.privateKey.export({type:"sec1",format:"der"}).toString("base64"),
+    private_key: compactKey.toString("base64"),
     endpoint_pub_key: warpPair.publicKey.export({type:"spki",format:"der"}).toString("base64"),
   });
   await warpDialog.locator("textarea").fill(warpSample);
