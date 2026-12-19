@@ -1,6 +1,13 @@
-import { safeStorage, dialog, shell } from "electron";
+import { dialog, shell } from "electron";
 import { writeFile } from "node:fs/promises";
-import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync, existsSync, lstatSync } from "node:fs";
+import { join } from "node:path";
+import {
+  createCipheriv,
+  createDecipheriv,
+  randomBytes,
+  randomUUID,
+} from "node:crypto";
 import { z } from "zod";
 import type { ProxyNode } from "@gungun/domain";
 import type { Store } from "./store";
@@ -60,20 +67,6 @@ type Row = {
   mode: "H3" | "H2" | "自动";
   custom: string;
 };
-function seal(value: Pending) {
-  if (!safeStorage.isEncryptionAvailable())
-    throw new Error("macOS 钥匙串不可用");
-  return safeStorage.encryptString(JSON.stringify(value)).toString("base64");
-}
-function read(row: Row): Account {
-  try {
-    return JSON.parse(
-      safeStorage.decryptString(Buffer.from(row.sealed, "base64")),
-    );
-  } catch {
-    throw new Error("无法解密账户，请检查本机钥匙串");
-  }
-}
 export class Warp {
   private live = new Map<string, { tunnel: Tunnel; result: Result }>();
   private jobs = new Set<Tunnel>();
@@ -87,7 +80,54 @@ export class Warp {
     private store: Store,
     private resources: string,
     private notify: () => void,
+    private dataDir: string,
   ) {}
+  private key(create = false) {
+    const path = join(this.dataDir, "warp.key");
+    if (create && !existsSync(path)) {
+      if (this.rows().some((r) => r.sealed.startsWith("v1.")))
+        throw new Error("原有 WARP 密钥文件缺失，请先恢复 warp.key");
+      writeFileSync(path, randomBytes(32), { mode: 0o600, flag: "wx" });
+    }
+    const info = lstatSync(path);
+    if (!info.isFile() || info.size !== 32 || info.mode & 0o077)
+      throw new Error("WARP 本地密钥文件格式或权限异常");
+    return readFileSync(path);
+  }
+  private seal(value: Pending) {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", this.key(true), iv);
+    const data = Buffer.concat([
+      cipher.update(JSON.stringify(value), "utf8"),
+      cipher.final(),
+    ]);
+    return (
+      "v1." + Buffer.concat([iv, cipher.getAuthTag(), data]).toString("base64")
+    );
+  }
+  private read(row: Row): Account {
+    if (!row.sealed.startsWith("v1."))
+      throw new Error(
+        "旧版账户需从原始 JSON 重新导入，当前版本不读取系统钥匙串",
+      );
+    try {
+      const buf = Buffer.from(row.sealed.slice(3), "base64");
+      const cipher = createDecipheriv(
+        "aes-256-gcm",
+        this.key(),
+        buf.subarray(0, 12),
+      );
+      cipher.setAuthTag(buf.subarray(12, 28));
+      return JSON.parse(
+        Buffer.concat([
+          cipher.update(buf.subarray(28)),
+          cipher.final(),
+        ]).toString("utf8"),
+      );
+    } catch {
+      throw new Error("无法解密 WARP 账户，请检查本地 warp.key 文件");
+    }
+  }
   private rows() {
     return this.store.local<Row[]>("warpAccounts") ?? [];
   }
@@ -133,7 +173,7 @@ export class Warp {
       const front = row.front
         ? this.store.get<ProxyNode>("nodes", row.front)
         : undefined;
-      const result = { ...e, ...(await tunnel.open(read(row), e, front)) };
+      const result = { ...e, ...(await tunnel.open(this.read(row), e, front)) };
       if (this.cancelled) throw new Error("已取消");
       return { tunnel, result };
     } catch (err) {
@@ -209,7 +249,7 @@ export class Warp {
     }
   }
   private async scan(row: Row, download: boolean) {
-    const pool = candidates(read(row), row.mode, row.custom);
+    const pool = candidates(this.read(row), row.mode, row.custom);
     const results: Result[] = [];
     for (const e of pool) {
       if (this.cancelled) throw new Error("已取消");
@@ -282,8 +322,7 @@ export class Warp {
           (!q.consent || (q.kind === "Zero Trust" && !q.input))
         )
           throw new Error("请确认条款并完成所需授权");
-        if (!safeStorage.isEncryptionAvailable())
-          throw new Error("请先解锁 macOS 钥匙串");
+        if (registering) this.key(true);
         const port = await availablePort();
         const a = registering
           ? await register(q.kind === "Zero Trust" ? q.input : "")
@@ -296,7 +335,7 @@ export class Warp {
           name: q.name || a.type + " " + (this.rows().length + 1),
           kind: a.type,
           hash,
-          sealed: seal(a),
+          sealed: this.seal(a),
           pending: registering,
           port,
           password: randomBytes(18).toString("hex"),
@@ -308,7 +347,7 @@ export class Warp {
         this.save(row);
         if (registering) {
           try {
-            row.sealed = seal(await enroll(a));
+            row.sealed = this.seal(await enroll(a));
           } catch (e) {
             throw new Error(
               "设备已注册，请关闭弹窗并在账户列表重试绑定。" +
@@ -335,7 +374,7 @@ export class Warp {
       }
       if (row.pending) {
         if (q.action !== "retry") throw new Error("请先完成设备绑定");
-        row.sealed = seal(await enroll(read(row)));
+        row.sealed = this.seal(await enroll(this.read(row)));
         row.pending = false;
         this.save(row);
         await this.scan(row, false);
@@ -350,7 +389,7 @@ export class Warp {
           await writeFile(
             file.filePath,
             JSON.stringify(
-              { ...read(row), type: row.kind === "WARP" ? "warp" : "zt" },
+              { ...this.read(row), type: row.kind === "WARP" ? "warp" : "zt" },
               null,
               2,
             ),

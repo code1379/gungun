@@ -1,6 +1,6 @@
 import { vi, it, expect, afterEach } from "vitest";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -26,13 +26,6 @@ import { Warp } from "../apps/desktop/src/main/warp";
 
 vi.mock("../apps/desktop/src/main/local-runtime", () => ({
   availablePort: async () => 33333,
-}));
-vi.mock("../apps/desktop/node_modules/electron/index.js", () => ({
-  safeStorage: {
-    isEncryptionAvailable: () => true,
-    encryptString: (s: string) => Buffer.from(s),
-    decryptString: (s: Buffer) => s.toString(),
-  },
 }));
 const pair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
 const private_key = pair.privateKey
@@ -65,13 +58,13 @@ const cleanup: (() => void)[] = [];
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "ggwarp-"));
   const db = new Store(join(dir, "test.db"));
-  const warp = new Warp(db, "", () => {});
+  const warp = new Warp(db, "", () => {}, dir);
   cleanup.push(() => {
     warp.shutdown();
     db.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { warp, db };
+  return { warp, db, dir };
 }
 afterEach(() => {
   for (const fn of cleanup.splice(0)) fn();
@@ -241,4 +234,24 @@ it("uses the Zero Trust SNI and account-specific default endpoint, with a short 
   expect(tunnelInput(a, e, 30000, "local").args).toContain(
     "zt-masque.cloudflareclient.com",
   );
+});
+
+it("keeps the local key private and reloads an imported account without Electron Keychain access", async () => {
+  const { warp, db, dir } = fixture();
+  const id = await warp.invoke({ action: "import", input });
+  expect(statSync(join(dir, "warp.key")).mode & 0o777).toBe(0o600);
+  const rows = db.local<{ sealed: string }[]>("warpAccounts")!;
+  expect(rows[0].sealed).toMatch(/^v1\./);
+  const next = new Warp(db, "", () => {}, dir);
+  vi.spyOn(Tunnel.prototype, "open").mockResolvedValue({
+    exit: "192.0.2.2",
+    country: "HK",
+    ms: 5,
+  });
+  await next.invoke({ action: "scan", id, mode: "H2" });
+  expect(next.list().rows[0].results[0].country).toBe("HK");
+  rows[0].sealed = "v1." + Buffer.alloc(40).toString("base64");
+  db.saveLocal("warpAccounts", rows);
+  await expect(next.invoke({ action: "scan", id })).rejects.toThrow("无法解密");
+  next.shutdown();
 });

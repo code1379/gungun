@@ -3,7 +3,7 @@ import { mkdtemp, rm, mkdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { desktopSSHFixture } from "./desktop-ssh-fixture.mjs";
 const dir = await mkdtemp(join(tmpdir(), "gungun-smoke-"));
@@ -90,7 +90,18 @@ try {
   await expect(warpDialog.locator('input[type="password"]')).toBeVisible();
   await warpDialog.getByRole("button", {name: "导入配置"}).click();
   await expect(warpDialog.getByRole("button", {name: "验证并导入"})).toBeDisabled();
-  await warpDialog.getByRole("button", {name: "取消"}).click();
+  const warpPair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const warpSample = JSON.stringify({
+    type: "zt", ipv4: "100.96.0.1",
+    private_key: warpPair.privateKey.export({type:"sec1",format:"der"}).toString("base64"),
+    endpoint_pub_key: warpPair.publicKey.export({type:"spki",format:"der"}).toString("base64"),
+  });
+  await warpDialog.locator("textarea").fill(warpSample);
+  await warpDialog.getByRole("button", {name: "验证并导入"}).click();
+  await expect(warpDialog).toBeHidden();
+  await expect(page.getByText("已保存 · 未连接", {exact:true})).toBeVisible();
+  console.log("WARP smoke passed: offline Zero Trust import without Keychain.");
+
   await page.getByRole("button", { name: "VPS 管理", exact: true }).click();
   await page.getByRole("button", { name: "添加 VPS", exact: true }).click();
   await expect(page.getByRole("dialog")).toBeVisible();

@@ -159,7 +159,7 @@ export class API {
       return chain.nodeIds.some((nodeId) => store.get<ProxyNode>("nodes", nodeId).vpsId === vpsId);
     });
     this.tasks = new TaskCenter(store, notify);
-    this.warp = new Warp(store, resources, notify);
+    this.warp = new Warp(store, resources, notify, dataDir);
     this.ur = new UrNetwork(store, notify, (id) => {
       const runtime = this.proxy.runtime.snapshot();
       if (runtime.state === "running" && runtime.active && this.runtimeTarget(runtime.active).nodes.some(n => n.id === id))
