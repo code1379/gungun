@@ -1,3 +1,4 @@
+import { useNodeWidths } from "../components/NodeWidths";
 import { isTaskActive, PageTasks, usePageTasks } from "../components/PageTasks";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
 import { SubscriptionExport, type SubscriptionExportRequest } from "../components/SubscriptionExport";
@@ -18,6 +19,7 @@ const nodeProtocolLabel = (protocol: ProxyNode["protocol"]) =>
 export default function Nodes() {
   const { data, call, run } = useApp();
   const pageTasks = usePageTasks();
+  const widths = useNodeWidths();
   const [tagId, changeGroup] = useState("all");
   const [sourceIds, setSourceIds] = useState(["local"]);
   const [displaySource, setDisplaySource] = useState(() => data?.nodeTests?.[0]?.items[0]?.sourceId ?? "local");
@@ -112,6 +114,7 @@ export default function Nodes() {
           onClick={() => setSort(next)}>
           {label}<Icon size={13} aria-hidden />
         </button>
+        {widths.handle(first === "latency" ? "latency" : "speed", label)}
       </TableHead>
     );
   }
@@ -272,6 +275,7 @@ export default function Nodes() {
         onValueChange={(value) => setTagId(String(value))}
         orientation="vertical"
         className="nodes-layout"
+        style={widths.style}
       >
         <aside className="nodes-groups-panel">
           <div className="nodes-groups-heading">分组</div>
@@ -290,7 +294,7 @@ export default function Nodes() {
                       data.tags.find((tag) => tag.id === t.id)?.kind === "vps" ? <Server size={15} /> :
                         <TagIcon size={15} />}
             </span>
-            <span className="node-group-name">{t.name}</span>
+            <span className="node-group-name" title={t.name}>{t.name}</span>
             <small className="node-group-count">
               {t.id === "all"
                 ? data.nodes.length
@@ -307,6 +311,7 @@ export default function Nodes() {
           </TabsTrigger>
         ))}
           </TabsList>
+          {widths.handle("groups", "分组")}
         </aside>
         <TabsContent value={tagId} className="nodes-main">
       <div className="toolbar wrap">
@@ -454,6 +459,13 @@ export default function Nodes() {
       {visible.length ? (
         <div className="table-wrap [&>[data-slot=table-container]]:overflow-visible">
           <Table className="node-table">
+            <colgroup>
+              <col style={{width: 40}} />
+              {["current", "name", "address", "latency", "speed"].map(key =>
+                <col key={key} style={{width: "var(--nodes-" + key + ")"}} />
+              )}
+              <col />
+            </colgroup>
             <TableHeader>
               <TableRow>
                 <TableHead className="w-10 text-center">
@@ -466,9 +478,9 @@ export default function Nodes() {
                     }
                   />
                 </TableHead>
-                <TableHead>当前选择</TableHead>
-                <TableHead>{isChain ? "链路名称" : "节点名称"}</TableHead>
-                <TableHead>{isChain ? "连接顺序" : "协议 / 地址"}</TableHead>
+                <TableHead>当前选择{widths.handle("current", "当前选择")}</TableHead>
+                <TableHead>{isChain ? "链路名称" : "节点名称"}{widths.handle("name", isChain ? "链路名称" : "节点名称")}</TableHead>
+                <TableHead>{isChain ? "连接顺序" : "协议 / 地址"}{widths.handle("address", isChain ? "连接顺序" : "协议 / 地址")}</TableHead>
                 {sortHeader("真连接延迟", "latency", "latency-desc", "latency")}
                 {sortHeader("下载速度", "speed-asc", "speed", "speed")}
                 <TableHead aria-label="操作" />
@@ -481,6 +493,9 @@ export default function Nodes() {
                 const testing = rowTests.get(n.id);
                 const checked = selectedIds.includes(n.id);
                 const active = activeId === n.id;
+                const endpoint = "nodeIds" in n
+                  ? n.nodeIds.map(id => nodeById.get(id)?.name ?? "节点已删除").join(" → ")
+                  : (entry?.address ?? n.address) + ":" + n.port;
                 const switching = pendingAction === `activate:${n.id}`;
                 return (
                   <TableRow
@@ -524,7 +539,7 @@ export default function Nodes() {
                         {switching ? "切换中" : active ? "当前" : "选用"}
                       </Button>
                     </TableCell>
-                    <TableCell>
+                    <TableCell title={n.name}>
                       <strong>{n.name}</strong>
                       {"nodeIds" in n ? (
                         <Badge tone="blue">{n.nodeIds.length} 跳</Badge>
@@ -536,36 +551,28 @@ export default function Nodes() {
                     </TableCell>
                     <TableCell>
                       {"nodeIds" in n ? (
-                        <span className="muted">
-                          {n.nodeIds
-                            .map(
-                              (id) =>
-                                data.nodes.find((x) => x.id === id)?.name ||
-                                "节点已删除",
-                            )
-                            .join(" → ")}
-                        </span>
+                        <span className="muted" title={endpoint}>{endpoint}</span>
                       ) : (
                         <>
-                          <span>{nodeProtocolLabel(n.protocol)}</span>
-                          {entry?.mode === "fixed" && <Badge tone="blue">固定 IP</Badge>}
-                          {preferredIPConnection(n) && (
-                            <span className="ml-2 inline-flex rounded-md bg-muted p-0.5" onDoubleClick={e => e.stopPropagation()}>
-                              {(["自动优选", "原始地址"] as const).map((label, index) => {
-                                const selected = index === 0 ? entry?.mode === "auto" : !entry;
-                                return <button key={label} type="button" aria-pressed={selected}
-                                  aria-label={label + " · " + n.name} disabled={!!pendingAction || (index === 1 && !entry)}
-                                  className="cursor-pointer rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:text-primary aria-pressed:bg-background aria-pressed:text-primary aria-pressed:shadow-sm"
-                                  onClick={() => runAction("entry:" + n.id, () => call(index ? "clearEntry" : "autoEntry", n.id),
-                                    index ? "已恢复原始地址" : "已应用实测延迟最低的入口")}>
-                                  {pendingAction === "entry:" + n.id && !index ? "测试中…" : label}
-                                </button>;
-                              })}
-                            </span>
-                          )}
-                          <small className="address">
-                            {entry?.address ?? n.address}:{n.port}
-                          </small>
+                          <div className="flex flex-wrap items-center gap-y-1">
+                            <span>{nodeProtocolLabel(n.protocol)}</span>
+                            {entry?.mode === "fixed" && <Badge tone="blue">固定 IP</Badge>}
+                            {preferredIPConnection(n) && (
+                              <span className="ml-2 inline-flex rounded-md bg-muted p-0.5" onDoubleClick={e => e.stopPropagation()}>
+                                {(["自动优选", "原始地址"] as const).map((label, index) => {
+                                  const selected = index === 0 ? entry?.mode === "auto" : !entry;
+                                  return <button key={label} type="button" aria-pressed={selected}
+                                    aria-label={label + " · " + n.name} disabled={!!pendingAction || (index === 1 && !entry)}
+                                    className="cursor-pointer rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:text-primary aria-pressed:bg-background aria-pressed:text-primary aria-pressed:shadow-sm"
+                                    onClick={() => runAction("entry:" + n.id, () => call(index ? "clearEntry" : "autoEntry", n.id),
+                                      index ? "已恢复原始地址" : "已应用实测延迟最低的入口")}>
+                                    {pendingAction === "entry:" + n.id && !index ? "测试中…" : label}
+                                  </button>;
+                                })}
+                              </span>
+                            )}
+                          </div>
+                          <small className="address" title={endpoint}>{endpoint}</small>
                         </>
                       )}
                     </TableCell>

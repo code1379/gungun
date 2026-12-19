@@ -12,8 +12,14 @@ import {
 } from "@gungun/domain";
 import type { Store } from "./store";
 import { TaskCenter } from "./tasks";
-import type { UrFilter, UrKey, UrProgress, UrPool } from "../ur-types";
-import type { SafeStorage } from "electron";
+import type {
+  UrRemote,
+  UrQuota,
+  UrFilter,
+  UrKey,
+  UrProgress,
+  UrPool,
+} from "../ur-types";
 
 const filterSchema = z.object({
   country: z.string().regex(/^[A-Z]{2}$/),
@@ -121,7 +127,8 @@ export async function api(
   signal?: AbortSignal,
 ) {
   const timeout = AbortSignal.timeout(30000);
-  const response = await fetch("https://api.bringyour.com/network/" + method, {
+  const path = method === "subscription/balance" ? method : "network/" + method;
+  const response = await fetch("https://api.bringyour.com/" + path, {
     method: body === undefined ? "GET" : "POST",
     redirect: "error",
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -319,11 +326,24 @@ function manualTag(store: Store) {
   return tag;
 }
 
-type Secret = { id: string; suffix: string; cipher: string };
-type Vault = Pick<
-  SafeStorage,
-  "encryptString" | "decryptString" | "isEncryptionAvailable"
->;
+function remoteClients(result: Record<string, unknown>) {
+  const list = z
+    .array(
+      z.object({
+        client_id: z.string().min(1),
+        proxy_client: z.unknown(),
+        exit: z.object({ country_code: z.string().optional() }).nullish(),
+      }),
+    )
+    .safeParse(result.clients === null ? [] : result.clients);
+  if (!list.success) throw new Error("无法识别 ur.io 代理列表，请稍后刷新");
+  return list.data;
+}
+
+// Legacy records are recognized by their fingerprint without reading the keychain.
+type Secret = { id: string; suffix: string } & (
+  { key: string } | { cipher: string }
+);
 const defaultFilter: UrFilter = {
   country: "US",
   mode: "home",
@@ -337,7 +357,6 @@ export class UrNetwork {
   private stopping = false;
   constructor(
     private store: Store,
-    private vault: Vault,
     private notify: () => void,
     private guard: (id: string) => void,
     private request = api,
@@ -381,9 +400,8 @@ export class UrNetwork {
   private secret(id: string) {
     const entry = this.keys().find((k) => k.id === id);
     if (!entry) throw new Error("Key 不存在");
-    if (!this.vault.isEncryptionAvailable())
-      throw new Error("系统钥匙串不可用");
-    return this.vault.decryptString(Buffer.from(entry.cipher, "base64"));
+    if (!("key" in entry)) throw new Error("请点击「添加 Key」重新输入原 Key");
+    return entry.key;
   }
   private client(id: string) {
     return this.store.local<string>("urClient:" + id);
@@ -408,13 +426,17 @@ export class UrNetwork {
       throw new Error("此 Key 正在执行任务");
   }
   list(): UrKey[] {
-    return this.keys().map(({ id, suffix }) => ({
-      id,
-      suffix,
-      filter: this.store.local<UrFilter>("urFilter:" + id) ?? defaultFilter,
-      occupied: !!this.client(id),
-      taskId: this.store.local<string>("urTask:" + id),
-    }));
+    return this.keys().map((entry) => {
+      const { id, suffix } = entry;
+      return {
+        id,
+        suffix,
+        needsInput: !("key" in entry),
+        filter: this.store.local<UrFilter>("urFilter:" + id) ?? defaultFilter,
+        occupied: !!this.client(id),
+        taskId: this.store.local<string>("urTask:" + id),
+      };
+    });
   }
   add(input: unknown) {
     if (typeof input !== "string" || !/^urn_[\w.-]{5,2044}$/.test(input.trim()))
@@ -422,14 +444,14 @@ export class UrNetwork {
     const key = input.trim(),
       id = "ur-" + createHash("sha256").update(key).digest("hex");
     const keys = this.keys();
-    if (keys.some((k) => k.id === id)) throw new Error("此 Key 已添加");
-    if (!this.vault.isEncryptionAvailable())
-      throw new Error("系统钥匙串不可用，无法安全保存 Key");
-    const cipher = this.vault.encryptString(key).toString("base64");
-    this.store.saveLocal("urKeys", [
-      ...keys,
-      { id, suffix: key.slice(-4), cipher },
-    ]);
+    const index = keys.findIndex((k) => k.id === id);
+    const record = { id, suffix: key.slice(-4), key };
+    if (index < 0) keys.push(record);
+    else {
+      if ("key" in keys[index]) throw new Error("此 Key 已添加");
+      keys[index] = record;
+    }
+    this.store.saveLocal("urKeys", keys);
     return id;
   }
   remove(id: string) {
@@ -442,6 +464,94 @@ export class UrNetwork {
     );
     this.store.removeLocal("urFilter:" + id);
     this.store.removeLocal("urTask:" + id);
+  }
+  private saveProxy(node: ProxyNode) {
+    const tag =
+      manualTag(this.store) ??
+      this.store.saveTag({ id: randomUUID(), name: "ur.io", kind: "manual" });
+    this.store.saveNode({ ...node, tagId: tag.id });
+  }
+
+  // The API returns all cloud proxies on the network, not just this application's.
+  // Only allow importing an unambiguous proxy, and never expose its credentials in a preview.
+  async discover(id: string, expected?: string): Promise<UrRemote> {
+    this.busy(id);
+    const key = this.secret(id);
+    const clients = remoteClients(
+      await this.request(key, "proxies", undefined),
+    );
+    this.busy(id);
+    const local = this.client(id);
+    if (this.node(id) || this.secret(id) !== key)
+      throw new Error("本地状态已变化，请刷新");
+    const matches = local
+      ? clients.filter((c) => c.client_id === local)
+      : clients;
+    if (matches.length !== 1) {
+      if (expected || local) throw new Error("远端节点已变化，请刷新后核对");
+      return { count: clients.length };
+    }
+    const client = matches[0];
+    const fingerprint = createHash("sha256")
+      .update(client.client_id)
+      .digest("hex");
+    if (expected && expected !== fingerprint)
+      throw new Error("远端节点已变化，请刷新后核对");
+    if (
+      this.keys().some(
+        (k) => k.id !== id && this.client(k.id) === client.client_id,
+      )
+    )
+      throw new Error("该远端节点已关联其他 Key，请勿重复导入");
+    const node = issuedNode(client.proxy_client, id);
+    const code = client.exit?.country_code?.toUpperCase();
+    const country = code && /^[A-Z]{2}$/.test(code) ? code : undefined;
+    if (expected) {
+      node.name = [
+        "ur.io",
+        country,
+        "已导入",
+        node.protocol.toUpperCase(),
+        id.slice(-6),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      this.store.transaction(() => {
+        this.saveProxy(node);
+        this.store.saveLocal("urClient:" + id, client.client_id);
+        this.store.removeLocal("urTask:" + id);
+      });
+    }
+    return {
+      count: 1,
+      fingerprint,
+      protocol: node.protocol.toUpperCase(),
+      country,
+    };
+  }
+  async quota(id: string): Promise<UrQuota> {
+    const bytes = z.number().int().nonnegative();
+    const result = z
+      .object({
+        start_balance_byte_count: bytes,
+        balance_byte_count: bytes,
+        open_transfer_byte_count: bytes,
+      })
+      .safeParse(
+        await this.request(this.secret(id), "subscription/balance", undefined),
+      );
+    if (!result.success) throw new Error("平台未返回有效的流量额度");
+    const {
+      start_balance_byte_count: total,
+      balance_byte_count: remaining,
+      open_transfer_byte_count: pending,
+    } = result.data;
+    return {
+      total,
+      remaining,
+      pending,
+      used: Math.max(0, total - remaining - pending),
+    };
   }
   async pools() {
     return onlinePools(
@@ -524,6 +634,11 @@ export class UrNetwork {
             }
           }
         };
+        if (!occupied) {
+          report("正在检查远端已有代理");
+          if (remoteClients(await call("proxies", undefined)).length)
+            throw new Error("平台已有代理，请先导入已有节点");
+        }
         let pool: UrPool | undefined;
         while (!pool) {
           pool = onlinePools(
@@ -618,16 +733,7 @@ export class UrNetwork {
                 .filter(Boolean)
                 .join(" · ")
                 .slice(0, 120);
-              this.store.transaction(() => {
-                const tag =
-                  manualTag(this.store) ??
-                  this.store.saveTag({
-                    id: randomUUID(),
-                    name: "ur.io",
-                    kind: "manual",
-                  });
-                this.store.saveNode({ ...node, tagId: tag.id });
-              });
+              this.store.transaction(() => this.saveProxy(node));
               keep = true;
               report("已保存 · " + info.query + " · " + info.mbps + " Mbps");
               return { count: 1, mbps: info.mbps, ip: info.query };

@@ -38,11 +38,6 @@ const config = {
 };
 const filter = { mode: "home", country: "US", minimum: 0, strict: false };
 const key = "urn_test_12345";
-const vault = {
-  encryptString: (s: string) => Buffer.from(s),
-  decryptString: (v: Buffer) => v.toString(),
-  isEncryptionAvailable: () => true,
-};
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0)) await close();
@@ -52,6 +47,7 @@ function fixture() {
   const store = new Store(join(dir, "db"));
   let n = 0;
   const req = vi.fn<typeof api>(async (_key, method) => {
+    if (method === "proxies") return { clients: [] };
     if (method === "provider-locations") return { locations: [location] };
     if (method === "find-providers2")
       return {
@@ -68,7 +64,6 @@ function fixture() {
   const test = vi.fn<typeof verify>(async () => exit);
   const ur = new UrNetwork(
     store,
-    vault,
     () => {},
     () => {},
     req,
@@ -199,6 +194,7 @@ it("签发期间取消仍等待客户端 ID 并且释放，不进入测速", asy
     finish = resolve;
   });
   req
+    .mockResolvedValueOnce({ clients: [] })
     .mockResolvedValueOnce({ locations: [location] })
     .mockResolvedValueOnce({ providers: [{ client_id: "one" }] })
     .mockImplementationOnce(async () => {
@@ -207,7 +203,7 @@ it("签发期间取消仍等待客户端 ID 并且释放，不进入测速", asy
     });
   const job = ur.start({ id, filter, replace: false });
   try {
-    await vi.waitFor(() => expect(req).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(req).toHaveBeenCalledTimes(4));
     ur.tasks.cancel(job);
   } finally {
     finish();
@@ -235,4 +231,95 @@ it("没有新候选时保留原节点，手动停止可中断等待", async () =
   await wait(job, "cancelled");
   expect(store.snapshot().nodes).toHaveLength(1);
   expect(req.mock.calls.some((c) => c[1] === "remove-client")).toBe(false);
+});
+
+it("旧版记录无需访问钥匙串，同一 Key 重新输入后保留节点和设置", async () => {
+  const { store, ur, id, wait } = fixture();
+  await wait(ur.start({ id, filter, replace: false }), "success");
+  store.saveLocal("urKeys", [{ id, suffix: key.slice(-4), cipher: "legacy" }]);
+  expect(ur.list()[0]).toMatchObject({ needsInput: true, occupied: true });
+  expect(() => ur.start({ id, filter, replace: true })).toThrow("重新输入");
+  expect(ur.add(key)).toBe(id);
+  expect(ur.list()).toMatchObject([
+    { id, filter, needsInput: false, occupied: true },
+  ]);
+  expect(store.local("urKeys")).toEqual([{ id, key, suffix: key.slice(-4) }]);
+  expect(store.snapshot().nodes[0].id).toBe(id);
+  expect(JSON.stringify([ur.list(), store.snapshot()])).not.toContain(key);
+  await ur.release(id);
+});
+
+it("远端已占用时只读发现，导入既有 HTTPS 节点且不签发或释放", async () => {
+  const { ur, id, req, store, wait, task } = fixture();
+  req.mockResolvedValue({
+    clients: [{ client_id: "existing", proxy_client: config }],
+  });
+  const job = ur.start({ id, filter, replace: false });
+  await wait(job, "failed");
+  expect(task(job).error).toContain("已有代理");
+  const info = await ur.discover(id);
+  expect(info).toMatchObject({ count: 1, protocol: "HTTPS" });
+  expect(JSON.stringify(info)).not.toContain("token");
+  expect(store.snapshot().nodes).toHaveLength(0);
+  await ur.discover(id, info.fingerprint!);
+  const { nodes, tags } = store.snapshot();
+  expect(nodes).toMatchObject([
+    { id, protocol: "https", tagId: tags.find((t) => t.name === "ur.io")?.id },
+  ]);
+  expect(ur.list()[0]).toMatchObject({ occupied: true, taskId: undefined });
+  expect(req.mock.calls.every((c) => c[1] === "proxies")).toBe(true);
+  expect(store.local("urClient:" + id)).toBe("existing");
+});
+it("查询失败、多个代理或导入前代理已变化时不覆盖任何节点", async () => {
+  const { ur, id, req, store } = fixture();
+  const a = { client_id: "a", proxy_client: config },
+    b = { ...a, client_id: "b" };
+  req
+    .mockResolvedValueOnce({})
+    .mockResolvedValueOnce({ clients: [a, b] })
+    .mockResolvedValueOnce({ clients: [a] })
+    .mockResolvedValueOnce({ clients: [b] });
+  await expect(ur.discover(id)).rejects.toThrow();
+  expect(await ur.discover(id)).toEqual({ count: 2 });
+  const info = await ur.discover(id);
+  await expect(ur.discover(id, info.fingerprint!)).rejects.toThrow("变化");
+  expect(store.snapshot().nodes).toHaveLength(0);
+  expect(ur.list()[0].occupied).toBe(false);
+});
+it("每个 Key 分别查询实际额度，待结算不重复计入已用，不返回其他账户字段", async () => {
+  const { ur, id, req } = fixture();
+  const second = ur.add("urn_second_8888");
+  const mib = 1024 ** 2;
+  req
+    .mockResolvedValueOnce({
+      start_balance_byte_count: 30 * 1024 * mib,
+      balance_byte_count: 30 * 1024 * mib - 40 * mib,
+      open_transfer_byte_count: 3 * mib,
+      active_transfer_balances: [{ purchase_token: "private" }],
+    })
+    .mockResolvedValueOnce({
+      start_balance_byte_count: 5 * mib,
+      balance_byte_count: 0,
+      open_transfer_byte_count: 0,
+    })
+    .mockResolvedValueOnce({});
+  expect(await ur.quota(id)).toEqual({
+    total: 30 * 1024 * mib,
+    remaining: 30 * 1024 * mib - 40 * mib,
+    pending: 3 * mib,
+    used: 37 * mib,
+  });
+  expect(await ur.quota(second)).toEqual({
+    total: 5 * mib,
+    remaining: 0,
+    pending: 0,
+    used: 5 * mib,
+  });
+  expect(req).toHaveBeenNthCalledWith(
+    2,
+    "urn_second_8888",
+    "subscription/balance",
+    undefined,
+  );
+  await expect(ur.quota(id)).rejects.toThrow("额度");
 });

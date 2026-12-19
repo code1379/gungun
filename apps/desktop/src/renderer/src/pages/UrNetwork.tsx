@@ -1,6 +1,13 @@
 import { useState, useEffect } from "react";
 import { Check, Plus, RefreshCw, KeyRound, Gauge, House } from "lucide-react";
-import type { UrFilter, UrPool, UrKey, UrProgress } from "../../../ur-types";
+import type {
+  UrRemote,
+  UrQuota,
+  UrFilter,
+  UrPool,
+  UrKey,
+  UrProgress,
+} from "../../../ur-types";
 import { useApp } from "../api";
 import {
   Badge,
@@ -13,6 +20,94 @@ import {
   Select,
 } from "../components/ui";
 import { isTaskActive, taskLabels } from "../components/PageTasks";
+
+function formatBytes(bytes: number) {
+  if (bytes === 0) return "0 MiB";
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 ** 2) return (bytes / 1024).toFixed(1) + " KiB";
+  if (bytes < 1024 ** 3) return (bytes / 1024 ** 2).toFixed(2) + " MiB";
+  return (bytes / 1024 ** 3).toFixed(2) + " GiB";
+}
+
+function Quota({
+  id,
+  revision,
+  visible,
+  active,
+}: {
+  id: string;
+  revision: number;
+  visible: boolean;
+  active: boolean;
+}) {
+  const { call } = useApp();
+  const [quota, setQuota] = useState<UrQuota>();
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    if (!visible) return;
+    let stopped = false;
+    const update = async () => {
+      try {
+        const response = await call<UrQuota>("urQuota", id);
+        if (!stopped) {
+          setQuota(response);
+          setError(false);
+        }
+      } catch {
+        if (!stopped) setError(true);
+      }
+    };
+    void update();
+    const timer = setInterval(() => void update(), 60000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [call, id, revision, visible, active]);
+  if (!quota)
+    return (
+      <p className="mt-2 text-xs text-muted-foreground">
+        {error ? "额度查询失败，请刷新重试" : "正在查询今日额度…"}
+      </p>
+    );
+  const { total, remaining, used, pending } = quota;
+  const width = (n: number) =>
+    total > 0 ? Math.min(100, (n / total) * 100) + "%" : "0%";
+  return (
+    <div className="mt-3 text-xs tabular-nums text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <span>今日额度 {formatBytes(total)}</span>
+        <span>已用约 {formatBytes(used)}</span>
+        {pending > 0 && <span>待结算 {formatBytes(pending)}</span>}
+        <strong
+          className={
+            "ml-auto " +
+            (remaining <= total * 0.1 ? "text-destructive" : "text-foreground")
+          }
+        >
+          剩余 {formatBytes(remaining)}
+        </strong>
+      </div>
+      <div
+        className="mt-2 flex h-1.5 overflow-hidden rounded-full bg-muted"
+        role="meter"
+        aria-label="今日已用及待结算流量"
+        aria-valuemin={0}
+        aria-valuemax={total || 1}
+        aria-valuenow={Math.min(total, used + pending)}
+        aria-valuetext={
+          "已用约 " + formatBytes(used) + "，待结算 " + formatBytes(pending)
+        }
+      >
+        <div className="bg-primary" style={{ width: width(used) }} />
+        <div className="bg-primary/45" style={{ width: width(pending) }} />
+      </div>
+      {error && (
+        <p className="mt-1 text-destructive">刷新失败，显示上次查询结果</p>
+      )}
+    </div>
+  );
+}
 
 function Elapsed({ start }: { start: string }) {
   const [now, tick] = useState(Date.now);
@@ -99,8 +194,35 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
       stopped = true;
     };
   }, [visible, revision, call]);
+  const keys = data?.urKeys ?? [];
+  const [remote, setRemote] = useState<
+    Record<string, UrRemote | { error: string }>
+  >({});
+  // Recheck when an attempt ends or a Key is added, independent of unrelated snapshot updates.
+  const targets = JSON.stringify(
+    keys
+      .filter((k) => !k.needsInput && !data?.nodes.some((n) => n.id === k.id))
+      .flatMap((k) => {
+        const t = data?.tasks.find((t) => t.id === k.taskId);
+        return t && isTaskActive(t) ? [] : [{ id: k.id, task: k.taskId }];
+      }),
+  );
+  useEffect(() => {
+    if (!visible) return;
+    let stopped = false;
+    setRemote({});
+    for (const { id } of JSON.parse(targets) as { id: string }[]) {
+      void call<UrRemote>("urDiscover", id)
+        .catch((e) => ({ error: e.message as string }))
+        .then((result) => {
+          if (!stopped) setRemote((prev) => ({ ...prev, [id]: result }));
+        });
+    }
+    return () => {
+      stopped = true;
+    };
+  }, [visible, targets, revision, call]);
   if (!data) return null;
-  const keys = data.urKeys ?? [];
   const current = keys.find((k) => k.id === selected) ?? keys[0];
   const task = (k: UrKey) => data.tasks.find((t) => t.id === k.taskId);
   const node = (k: UrKey) => data.nodes.find((n) => n.id === k.id);
@@ -111,7 +233,15 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
   const draft = (k: UrKey) => filters[k.id] ?? k.filter;
   const filter = current ? draft(current) : null;
   const pool = pools.find((p) => p.code === filter?.country);
-  const locked = !current || active(current) || pending;
+  const check = current ? remote[current.id] : undefined;
+  const needsCheck =
+    current && !node(current) && !active(current) && !current.needsInput;
+  const locked =
+    (needsCheck && (!check || "error" in check || check.count > 0)) ||
+    !current ||
+    current.needsInput ||
+    active(current) ||
+    pending;
   const patch = (values: Partial<UrFilter>) => {
     if (current)
       edit({ ...filters, [current.id]: { ...draft(current), ...values } });
@@ -153,7 +283,20 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
         }
       />
       <section className="rounded-xl border border-border bg-card p-5">
-        <h2>我的 Key</h2>
+        <div className="flex items-center justify-between">
+          <h2>我的 Key</h2>
+          {keys.length > 0 && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={loading || pending}
+              onClick={() => refresh(revision + 1)}
+            >
+              <RefreshCw />
+              刷新节点与额度
+            </Button>
+          )}
+        </div>
         {!keys.length && (
           <p className="muted mt-2">
             添加 ur.io API Key 后，选择国家和筛选方式。
@@ -163,6 +306,12 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
           {keys.map((k, i) => {
             const t = task(k),
               p = t?.progressDetail as UrProgress | undefined;
+            const info = remote[k.id];
+            const remoteOnly = !active(k) && !node(k) && !k.needsInput;
+            const found =
+              remoteOnly && info && "count" in info && info.count > 0
+                ? info
+                : null;
             const f = active(k) || node(k) ? k.filter : draft(k);
             return (
               <div
@@ -202,18 +351,28 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
                             ? "blue"
                             : node(k)
                               ? "good"
-                              : k.occupied
-                                ? "bad"
-                                : "neutral"
+                              : found
+                                ? "blue"
+                                : k.occupied
+                                  ? "bad"
+                                  : "neutral"
                         }
                       >
                         {active(k) && t
                           ? taskLabels[t.state]
                           : node(k)
                             ? "已保留 1/1"
-                            : k.occupied
-                              ? "待释放"
-                              : "空闲 0/1"}
+                            : found
+                              ? "远端已占用"
+                              : k.needsInput
+                                ? "待输入"
+                                : remoteOnly && !info
+                                  ? "查询中…"
+                                  : remoteOnly && info && "error" in info
+                                    ? "状态未知"
+                                    : k.occupied
+                                      ? "待释放"
+                                      : "空闲 0/1"}
                       </Badge>
                     </span>
                   </button>
@@ -230,7 +389,7 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
                     <Button
                       variant="ghost"
                       size="sm"
-                      disabled={pending}
+                      disabled={pending || (k.needsInput && k.occupied)}
                       onClick={() => {
                         select(k.id);
                         show(k.occupied ? "release" : "remove");
@@ -240,7 +399,58 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
                     </Button>
                   )}
                 </div>
-                {t?.error && <p className="error-text mt-2">{t.error}</p>}
+                {!k.needsInput && (
+                  <Quota
+                    id={k.id}
+                    visible={visible}
+                    revision={revision}
+                    active={active(k)}
+                  />
+                )}
+                {found && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm">
+                    {found.fingerprint ? (
+                      <>
+                        <span>
+                          发现已有 {found.protocol} 节点
+                          {found.country ? " · " + found.country : ""}
+                          ，可直接导入 ur.io 标签。
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="default"
+                          disabled={pending}
+                          onClick={() => {
+                            select(k.id);
+                            perform("urImport", {
+                              id: k.id,
+                              fingerprint: found.fingerprint,
+                            });
+                          }}
+                        >
+                          导入已有节点
+                        </Button>
+                      </>
+                    ) : (
+                      <span>
+                        平台有 {found.count} 个代理，无法确定对应节点，请在
+                        ur.io 核对。
+                      </span>
+                    )}
+                  </div>
+                )}
+                {remoteOnly && info && "error" in info && (
+                  <p className="error-text mt-2">远端查询失败 · {info.error}</p>
+                )}
+                {k.needsInput && (
+                  <p className="mt-2 text-sm text-destructive">
+                    旧版 Key 需要重新输入。点击「添加 Key」输入原 Key
+                    即可保留已有节点和设置。
+                  </p>
+                )}
+                {!found && t?.error && (
+                  <p className="error-text mt-2">{t.error}</p>
+                )}
                 {active(k) && p && (
                   <p className="muted mt-2 tabular-nums" aria-live="polite">
                     {p.status} · {t && <Elapsed start={t.createdAt} />} · 已尝试{" "}
@@ -381,12 +591,16 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
             disabled={locked || !pool}
             onClick={() => (current.occupied ? show("replace") : start())}
           >
-            {current && active(current)
-              ? "持续筛选中"
-              : current?.occupied
-                ? "重新筛选"
-                : "开始筛选"}
-            {pool ? " · " + pool.name : ""}
+            {needsCheck && locked
+              ? check && "count" in check && check.count
+                ? "平台已有代理"
+                : "等待远端确认"
+              : current && active(current)
+                ? "持续筛选中"
+                : current?.occupied
+                  ? "重新筛选"
+                  : "开始筛选"}
+            {pool && !(needsCheck && locked) ? " · " + pool.name : ""}
           </Button>
           <p className="muted mt-2">
             不限次数，可随时停止。离线只报错，不自动更换。
@@ -458,7 +672,7 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
         {dialog === "add" ? (
           <Field
             label="ur.io API Key"
-            hint="使用系统钥匙串加密后保存在本机，列表仅显示末四位。"
+            hint="Key 以明文保存在本机数据库，列表仅显示末四位。"
           >
             <Input
               type="password"

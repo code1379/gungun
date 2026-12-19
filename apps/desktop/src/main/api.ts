@@ -10,7 +10,7 @@ import { basename, dirname, join } from "node:path";
 import { isIP } from "node:net";
 import { stringify } from "yaml";
 import { UrNetwork } from "./urnetwork";
-import { clipboard, dialog, shell, safeStorage } from "electron";
+import { clipboard, dialog, shell } from "electron";
 import {
   type LiveRoute, reconcileLiveRoutes, applyLiveRoutes, switchSite, matchesRoute,routeAvailable,
   siteHost, siteCandidates, siteCurrentName, policyMatch,
@@ -156,7 +156,7 @@ export class API {
       return chain.nodeIds.some((nodeId) => store.get<ProxyNode>("nodes", nodeId).vpsId === vpsId);
     });
     this.tasks = new TaskCenter(store, notify);
-    this.ur = new UrNetwork(store, safeStorage, notify, (id) => {
+    this.ur = new UrNetwork(store, notify, (id) => {
       const runtime = this.proxy.runtime.snapshot();
       if (runtime.state === "running" && runtime.active && this.runtimeTarget(runtime.active).nodes.some(n => n.id === id))
         throw new Error("该节点正在使用，请先停止本机代理");
@@ -797,6 +797,13 @@ export class API {
         }
         if (q.zoneId) q.zoneUnbound = false;
         value = s.saveVps(q);
+        break;
+      }
+      case "urQuota": return this.ur.quota(id.parse(input));
+      case "urDiscover": return this.ur.discover(id.parse(input));
+      case "urImport": {
+        const q = z.object({ id, fingerprint: z.string().regex(/^[a-f0-9]{64}$/) }).parse(input);
+        await this.ur.discover(q.id, q.fingerprint);
         break;
       }
       case "urHealth": return this.ur.health(id.parse(input));

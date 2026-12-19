@@ -15,6 +15,7 @@ export type UrKey = {
   suffix: string;
   filter: UrFilter;
   occupied: boolean;
+  needsInput: boolean;
   taskId?: string;
 };
 export type UrProgress = {
@@ -23,4 +24,16 @@ export type UrProgress = {
   slow: number;
   failed: number;
   status: string;
+};
+export type UrRemote = {
+  count: number;
+  fingerprint?: string;
+  protocol?: string;
+  country?: string;
+};
+export type UrQuota = {
+  total: number;
+  remaining: number;
+  pending: number;
+  used: number;
 };

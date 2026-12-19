@@ -173,6 +173,31 @@ try {
   await expect(
     page.getByRole("cell", { name: "Smoke A", exact: true }),
   ).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const layoutWidths = () => page.locator(".nodes-groups-panel, .node-table th")
+    .evaluateAll((items) => items.map((item) => Math.round(item.getBoundingClientRect().width)));
+  const originalWidths = await layoutWidths();
+  for (const name of ["分组宽度", "节点名称宽度"]) {
+    const handle = page.getByRole("separator", { name, exact: true });
+    await handle.scrollIntoViewIfNeeded();
+    await handle.hover();
+    const box = await handle.boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 32, y, { steps: 5 });
+    await page.mouse.up();
+  }
+  const resizedWidths = await layoutWidths();
+  expect(resizedWidths[0]).toBe(originalWidths[0] + 32);
+  expect(resizedWidths[3]).toBe(originalWidths[3] + 32);
+  await page.getByRole("tab", { name: /所有节点/ }).click();
+  await expect.poll(layoutWidths).toEqual(resizedWidths);
+  await page.getByRole("tab", { name: /Smoke Manual/ }).click();
+  await expect.poll(layoutWidths).toEqual(resizedWidths);
+  for (const name of ["分组宽度", "节点名称宽度"])
+    await page.getByRole("separator", { name, exact: true }).dblclick();
+  await expect.poll(layoutWidths).toEqual(originalWidths);
   await page.getByRole("checkbox", { name: "Mac 本机", exact: true }).uncheck();
   await page.getByRole("checkbox", { name: "Smoke NAT", exact: true }).check();
   const smokeA = page.getByRole("row", { name: /Smoke A/ });
