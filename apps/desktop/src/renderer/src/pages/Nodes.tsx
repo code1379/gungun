@@ -548,6 +548,7 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
                     </TableCell>
                     <TableCell title={n.name}>
                       <strong>{n.name}</strong>
+                      {"masque" in n && n.masque?.exit && <small className="block truncate text-muted-foreground" title={n.masque.exit}>出口 {n.masque.exit}</small>}
                       {"nodeIds" in n ? (
                         <Badge tone="blue">{n.nodeIds.length} 跳</Badge>
                       ) : (

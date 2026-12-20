@@ -75,7 +75,7 @@ export const ruleOptions = [
   "全部代理",
   "中国大陆直连",
 ] as const;
-export const ccOptions = ["bbr", "cubic", "reno", "new_reno", "bbr3"] as const;
+export const ccOptions = ["bbr", "cubic", "new_reno"] as const;
 export function usesIPv6(dns: string[], hosts: string[]) {
   return [...dns, ...hosts].some(
     (host) => host.includes(":") && !host.includes("://"),

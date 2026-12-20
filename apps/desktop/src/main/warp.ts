@@ -26,10 +26,17 @@ import {
 import {
   buildWarpYaml,
   generateNodes,
+  endpointName,
   exportSchema,
   type Generated,
 } from "./warp-export";
-import { exportDefaults, type ExportSettings } from "../warp-sources";
+import { pooled } from "./tasks";
+import type { WarpProbe } from "./warp-probe";
+import {
+  ccOptions,
+  exportDefaults,
+  type ExportSettings,
+} from "../warp-sources";
 import {
   defaultWarpOptions,
   warpSources,
@@ -117,7 +124,22 @@ function digest(value: unknown) {
 function signature(n: ProxyNode) {
   return digest([n.address, n.port, n.sni, n.masque]);
 }
+const regions = new Intl.DisplayNames("zh-CN", { type: "region" });
+function exitLabel(r: Result) {
+  if (!r.exit) return "出口检测失败";
+  if (
+    !r.country ||
+    !/^[A-Z]{2}$/.test(r.country) ||
+    ["XX", "ZZ"].includes(r.country)
+  )
+    return "出口地区未知";
+  const flag = String.fromCodePoint(
+    ...Array.from(r.country, (c) => 127397 + c.charCodeAt(0)),
+  );
+  return [flag, regions.of(r.country), r.country].join(" ");
+}
 export class Warp {
+  private probing?: AbortController;
   private live = new Map<string, { tunnel: Tunnel; result: Result }>();
   private jobs = new Set<Tunnel>();
   private busy = false;
@@ -131,6 +153,7 @@ export class Warp {
     private resources: string,
     private notify: () => void,
     private dataDir: string,
+    private probe?: WarpProbe,
   ) {
     for (const row of this.rows()) {
       if (
@@ -155,6 +178,8 @@ export class Warp {
       if (!n.masque) continue;
       const row = rows.get(n.masque.accountId);
       if (!row || row.catalog?.[n.id] !== signature(n)) continue;
+      if (!ccOptions.some((cc) => cc === n.masque?.cc))
+        n.masque.cc = exportDefaults.cc;
       bindMasque(n, () => {
         const account = cache.get(row.id) ?? this.read(row);
         cache.set(row.id, account);
@@ -163,7 +188,7 @@ export class Warp {
     }
     return nodes;
   }
-  private sync(row: Row) {
+  private sync(row: Row, measured?: Map<Generated, Result>) {
     this.store.transaction(() => {
       const tag = this.store
         .all<{ id: string; kind: string; name: string }>("tags")
@@ -178,6 +203,7 @@ export class Warp {
       const next: Record<string, string> = {};
       for (const e of row.generated ?? []) {
         const id = "warp-" + digest([row.id, e.protocol, e.ip, e.port]);
+        const result = measured?.get(e);
         const node = this.store.saveNode({
           id,
           tagId: "warp",
@@ -188,11 +214,26 @@ export class Warp {
           sni: e.sni,
           masque: {
             accountId: row.id,
+            exit: result?.exit,
+            country: result?.country,
             protocol: e.protocol,
             dns: e.dns,
             cc: row.settings?.cc ?? exportDefaults.cc,
           },
         });
+        if (result)
+          this.store.result({
+            kind: "node",
+            sourceId: "local",
+            subjectId: id,
+            latencyMs: result.ms ?? null,
+            speedMBps:
+              result.speed === undefined
+                ? null
+                : (result.speed * 1024) / 1000000,
+            error: result.error ?? null,
+            testedAt: new Date().toISOString(),
+          });
         next[id] = signature(node);
       }
       const active = this.store.local<{ id: string }>("activeProxy");
@@ -265,6 +306,8 @@ export class Warp {
     // Legacy Auto scans could mix H3 and H2. Keep a pinned choice or
     // the best verified protocol, and never fail over across protocols.
     for (const row of rows) {
+      if (row.settings && !ccOptions.includes(row.settings.cc))
+        row.settings.cc = "bbr";
       if (row.front) {
         row.results = [];
         row.fixed = undefined;
@@ -312,6 +355,7 @@ export class Warp {
   }
   shutdown() {
     this.quitting = this.cancelled = true;
+    this.probing?.abort();
     clearInterval(this.timer);
     for (const job of this.jobs) job.close();
     for (const id of this.live.keys()) this.stop(id);
@@ -415,6 +459,58 @@ export class Warp {
     if (this.cancelled) throw new Error("已取消");
     return generateNodes(pool, row.kind, row.settings ?? exportDefaults);
   }
+  private async generate(row: Row, download: boolean) {
+    this.status = "正在准备端点…";
+    const pool = await this.prepare(row);
+    const account = this.read(row);
+    const measured = new Map<Generated, Result>();
+    const controller = (this.probing = new AbortController());
+    const progress = () => {
+      this.status = "正在检测 WARP 出口 " + measured.size + " / " + pool.length;
+    };
+    progress();
+    try {
+      await pooled(
+        pool,
+        Math.min(4, this.store.settings().concurrency),
+        async (e) => {
+          if (controller.signal.aborted) return;
+          let r: Result;
+          try {
+            if (!this.probe) throw new Error("未配置测速");
+            r = await this.probe(
+              account,
+              e,
+              row.settings?.cc ?? "bbr",
+              download,
+              controller.signal,
+            );
+          } catch {
+            r = { ...e, error: "出口检测失败，请检查 Mihomo 和网络后重试" };
+          }
+          measured.set(e, r);
+          progress();
+        },
+      );
+      if (this.cancelled || controller.signal.aborted)
+        throw new Error("已取消");
+      for (const e of pool)
+        e.name = endpointName(row.kind, e, exitLabel(measured.get(e)!));
+      row.generated = pool;
+      row.results = pool
+        .map((e) => measured.get(e)!)
+        .sort(
+          (a, b) =>
+            (b.speed ?? 0) - (a.speed ?? 0) ||
+            (a.ms ?? Infinity) - (b.ms ?? Infinity),
+        );
+      row.fixed = undefined;
+      this.sync(row, measured);
+      return String(pool.length);
+    } finally {
+      this.probing = undefined;
+    }
+  }
   private async scan(row: Row, download: boolean) {
     const pool = await this.prepare(row);
     row.catalog ??= {};
@@ -491,6 +587,7 @@ export class Warp {
     }
     if (q.action === "cancel") {
       this.cancelled = true;
+      this.probing?.abort();
       for (const t of this.jobs) t.close();
       return;
     }
@@ -625,11 +722,7 @@ export class Warp {
         row.options = q.options;
         row.settings = q.settings;
         if (q.action === "generate") {
-          row.generated = await this.prepare(row);
-          row.results = [];
-          row.fixed = undefined;
-          this.sync(row);
-          return String(row.generated.length);
+          return await this.generate(row, q.download);
         }
         await this.scan(row, q.download);
       }

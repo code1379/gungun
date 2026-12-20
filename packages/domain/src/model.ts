@@ -97,7 +97,7 @@ export const nodeSchema = z.object({
     alterId: z.number().int().min(0).max(65535),
     serviceName: z.string(),
   }).optional(),
-  masque: z.object({ accountId:z.string().min(1), protocol:z.enum(["H2","H3"]), dns:z.array(z.string()), cc:z.string() }).optional(),
+  masque: z.object({ accountId:z.string().min(1), exit:z.string().optional(), country:z.string().optional(), protocol:z.enum(["H2","H3"]), dns:z.array(z.string()), cc:z.string() }).optional(),
   wireguard: wireGuardSchema.optional(),
   tagId: z.string().min(1),
   vpsId: z.string().nullable().default(null),

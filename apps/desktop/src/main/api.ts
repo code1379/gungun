@@ -10,6 +10,7 @@ import { basename, dirname, join } from "node:path";
 import { isIP } from "node:net";
 import { stringify } from "yaml";
 import { Warp } from "./warp";
+import { createWarpProbe } from "./warp-probe";
 import { UrNetwork } from "./urnetwork";
 import { clipboard, dialog, shell } from "electron";
 import {
@@ -159,7 +160,7 @@ export class API {
       return chain.nodeIds.some((nodeId) => store.get<ProxyNode>("nodes", nodeId).vpsId === vpsId);
     });
     this.tasks = new TaskCenter(store, notify);
-    this.warp = new Warp(store, resources, notify, dataDir);
+
     this.ur = new UrNetwork(store, notify, (id) => {
       const runtime = this.proxy.runtime.snapshot();
       if (runtime.state === "running" && runtime.active && this.runtimeTarget(runtime.active).nodes.some(n => n.id === id))
@@ -178,6 +179,8 @@ export class API {
       this.ssh,
       tunActive,
     );
+    const probeWarp = createWarpProbe(this.benchmark, () => store.settings());
+    this.warp = new Warp(store, resources, notify, dataDir, (...args) => this.testGate.run(() => probeWarp(...args)));
     this.gates=new GatePools(store,id=>this.proxyTarget({kind:"node",id}).nodes[0],()=>this.localCore("mihomo",true),this.coreHelpers,this.benchmark,notify,()=>{
       const runtime=this.proxy.runtime.snapshot();
       if(runtime.active?.kind==="policy" && runtime.state==="running") this.policyTarget();

@@ -69,10 +69,10 @@ const bound = {
   },
 };
 const cleanup: (() => void)[] = [];
-function fixture() {
+function fixture(probe?: ConstructorParameters<typeof Warp>[4]) {
   const dir = mkdtempSync(join(tmpdir(), "ggwarp-"));
   const db = new Store(join(dir, "test.db"));
-  const warp = new Warp(db, "", () => {}, dir);
+  const warp = new Warp(db, "", () => {}, dir, probe);
   cleanup.push(() => {
     warp.shutdown();
     db.close();
@@ -321,8 +321,14 @@ it("keeps legacy fixed H2 choices, rejects implicit upstream routing and only sc
   expect(warp.list().rows[0].front).toBeUndefined();
 });
 
-it("generates without a tunnel or subscription request and keeps official IPv4 when adding sources", async () => {
-  const { warp } = fixture();
+it("checks each generated route and syncs verified exit labels and local latency without a persistent tunnel", async () => {
+  const probe = vi.fn<NonNullable<ConstructorParameters<typeof Warp>[4]>>(
+    async (_a, e) => {
+      if (e.port === 8443) throw new Error("offline");
+      return { ...e, ms: 51, country: "JP", exit: "192.0.2.3" };
+    },
+  );
+  const { warp, db } = fixture(probe);
   const id = await warp.invoke({ action: "import", input });
   const open = vi
     .spyOn(Tunnel.prototype, "open")
@@ -351,7 +357,26 @@ it("generates without a tunnel or subscription request and keeps official IPv4 w
   expect(row.generated?.some((n) => n.ip === "1.1.1.1")).toBe(true);
   expect(open).not.toHaveBeenCalled();
   expect(request).not.toHaveBeenCalled();
-  expect(row.results).toHaveLength(0);
+  expect(probe).toHaveBeenCalledTimes(29);
+  expect(row.results).toHaveLength(29);
+  const nodes = db.all<ProxyNode>("nodes");
+  expect(
+    nodes
+      .filter((n) => n.port === 443)
+      .every(
+        (n) => n.name.includes("🇯🇵 日本 JP") && n.masque?.exit === "192.0.2.3",
+      ),
+  ).toBe(true);
+  expect(
+    nodes
+      .filter((n) => n.port === 8443)
+      .every((n) => n.name.includes("出口检测失败") && !n.masque?.exit),
+  ).toBe(true);
+  expect(db.results()).toHaveLength(29);
+  expect(db.results().find((r) => r.subjectId === nodes[0].id)?.latencyMs).toBe(
+    51,
+  );
+  expect(toMihomo(warp.bindLocal(nodes)[0]).type).toBe("masque");
   expect(JSON.stringify(row)).not.toContain(private_key);
   await warp.invoke({ action: "connectGenerated", id, index: 0 });
   expect(open).toHaveBeenCalledOnce();
@@ -423,7 +448,7 @@ it("migrates saved endpoints once, keeps stable nodes and resolves keys only loc
     settings: {
       ...exportDefaults,
       dns: "DoT · Cloudflare + Google",
-      cc: "bbr3",
+      cc: "bbr",
     },
   };
   await warp.invoke(q);
@@ -437,7 +462,7 @@ it("migrates saved endpoints once, keeps stable nodes and resolves keys only loc
   expect(toMihomo(local[0])).toMatchObject({
     type: "masque",
     "private-key": private_key,
-    "congestion-controller": "bbr3",
+    "congestion-controller": "bbr",
     dns: ["tls://1.1.1.1", "tls://8.8.8.8"],
   });
   expect(JSON.stringify(local)).not.toContain(private_key);
@@ -481,4 +506,23 @@ it("keeps DNS transport separate from IPv6 and exports the selected Geo and MRS 
       buildWarpYaml(account, generated, { ...settings, dns: "Google IPv6" }),
     ).ipv6,
   ).toBe(true);
+});
+it("cancels generation without replacing the last verified catalog", async () => {
+  const { db, warp } = fixture(async (_a, e, _cc, _download, signal) => {
+    if (e.protocol === "H2")
+      await new Promise((_, reject) =>
+        signal.addEventListener("abort", () => reject(new Error("abort"))),
+      );
+    return { ...e, exit: "192.0.2.7", ms: 12, country: "DE" };
+  });
+  const id = await warp.invoke({ action: "import", input });
+  await warp.invoke({ action: "generate", id });
+  const before = db.all("nodes"),
+    results = db.results();
+  const next = warp.invoke({ action: "generate", mode: "H2", id });
+  await new Promise((r) => setTimeout(r, 10));
+  await warp.invoke({ action: "cancel" });
+  await expect(next).rejects.toThrow("已取消");
+  expect(db.all("nodes")).toEqual(before);
+  expect(db.results()).toEqual(results);
 });

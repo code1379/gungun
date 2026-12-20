@@ -29,21 +29,28 @@ export const exportSchema = z.object({
   tolerance: z.number().int().min(0).max(500),
 });
 
+export function endpointName(
+  kind: Account["type"],
+  e: Endpoint,
+  region = e.region,
+) {
+  return [
+    kind === "WARP" ? "WARP" : "ZT",
+    e.protocol,
+    region,
+    e.ip.includes(":") ? "[" + e.ip + "]" : e.ip,
+    e.port,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 export function generateNodes(
   pool: Endpoint[],
   kind: Account["type"],
   settings: ExportSettings,
 ) {
   return pool.map((e) => {
-    const name = [
-      kind === "WARP" ? "WARP" : "ZT",
-      e.protocol,
-      e.region,
-      e.ip.includes(":") ? "[" + e.ip + "]" : e.ip,
-      e.port,
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    const name = endpointName(kind, e);
     const sni =
       settings.sni === "账户默认"
         ? kind === "WARP"

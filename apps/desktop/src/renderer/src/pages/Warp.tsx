@@ -93,12 +93,20 @@ export default function Warp({
         select(result);
         open("");
       }
-      if (action === "generate")
+      if (action === "generate") {
+        const latest = await call<State>("warp", { action: "list" });
+        const verified =
+          latest.rows
+            .find((r) => r.id === row?.id)
+            ?.results.filter((r) => r.exit).length ?? 0;
         note(
-          "已生成 " +
+          "已同步 " +
             result +
-            " 个节点，已同步到「节点与订阅 → WARP」，可直接选择使用。",
+            " 个节点到「节点与订阅 → WARP」，其中 " +
+            verified +
+            " 个已验证出口。",
         );
+      }
       if (action === "saveYaml" && result) note("已保存到 " + result);
       if (action === "diagnose") note(host + " · " + result);
 
@@ -376,7 +384,7 @@ export default function Warp({
                 )}
                 <p className="text-sm">
                   由本机直接向 Cloudflare
-                  注册设备并绑定公钥。注册后可直接生成节点，不会自动测试或切换系统代理。
+                  注册设备并绑定公钥。生成节点时会检测出口，不会切换系统代理。
                 </p>
                 <div className="flex items-center gap-2">
                   <Checkbox checked={consent} onCheckedChange={agree} />
@@ -481,9 +489,9 @@ function Routes({
     "Cloudflare 双栈": "Cloudflare IPv4 + IPv6",
     bbr: "性能模式 · BBR",
     cubic: "均衡模式 · CUBIC",
-    reno: "兼容模式 · RENO",
+
     new_reno: "兼容模式 · New Reno",
-    bbr3: "性能模式 · BBRv3 Google",
+
     "consumer-masque.cloudflareclient.com":
       "MASQUE 官方 · consumer-masque.cloudflareclient.com",
     "zt-masque.cloudflareclient.com":
@@ -536,6 +544,10 @@ function Routes({
           </Button>
         )}
       </div>
+      <p className="text-xs text-muted-foreground">
+        生成时逐条检测延迟和出口地区，完成后同步至「节点与订阅 →
+        WARP」。失败的线路仍会保留。
+      </p>
       <fieldset className="space-y-2">
         <legend className="text-sm font-medium">连接协议</legend>
         <div className="grid grid-cols-2 gap-2">
@@ -684,7 +696,6 @@ function Routes({
             {ipv6 ? "已开启" : "未开启"} · 随端点和 DNS 自动配置
           </div>
         </Field>
-        {mode === "H3" && option("cc", "拥塞控制", ccOptions)}
       </div>
       {dnsOptions[settings.dns].some((d) => d.includes("://")) && (
         <p className="text-xs text-muted-foreground">
@@ -692,11 +703,12 @@ function Routes({
           DNS。
         </p>
       )}
-      <details open className="rounded-lg border p-3 text-sm">
+      <details className="rounded-lg border p-3 text-sm">
         <summary className="cursor-pointer font-medium">
-          Mihomo 导出设置 · 分流、DNS 与自动优选
+          高级设置 · {mode === "H3" ? "拥塞控制、" : ""}分流与自动优选
         </summary>
         <div className="mt-3 grid grid-cols-2 gap-3">
+          {mode === "H3" && option("cc", "拥塞控制（本机 H3 上行）", ccOptions)}
           {option("url", "延迟测试地址", testUrls)}
           {option("rule", "分流规则", ruleOptions)}
           {option("resolution", "解析模式", ["fake-ip", "redir-host"])}
@@ -728,7 +740,7 @@ function Routes({
             </Button>
           </div>
           <p className="text-xs text-muted-foreground">
-            文件含私钥，请勿公开分享。生成配置无需先测速。
+            文件含私钥，请勿公开分享。出口地区为生成时的检测结果。
           </p>
           <div className="max-h-64 overflow-auto">
             {row.generated.map((e, index) => (
@@ -754,13 +766,15 @@ function Routes({
         </section>
       )}
       <div className="flex flex-wrap items-center gap-3 border-t pt-4 text-sm">
-        <Button
-          disabled={disabled}
-          onClick={() => void perform("scan", params)}
-        >
-          <Gauge />
-          测试端点（可选）
-        </Button>
+        {!!row.generated?.length && (
+          <Button
+            disabled={disabled}
+            onClick={() => void perform("generate", params)}
+          >
+            <Gauge />
+            重新生成并测速
+          </Button>
+        )}
         <Checkbox
           disabled={locked}
           checked={download}
@@ -772,6 +786,11 @@ function Routes({
         通过实际隧道请求 Cloudflare
         Trace，记录请求耗时和出口信息。测试不影响系统代理。
       </p>
+      {!dirty && row.results.length > 0 && !row.results.some((r) => r.exit) && (
+        <p className="text-destructive text-sm">
+          未验证到可用出口，请检查本机 Mihomo 核心和网络后重新生成。
+        </p>
+      )}
       {dirty && !!row.results.length && (
         <p className="text-sm text-muted-foreground">
           参数已修改，请重新生成或测试。
