@@ -9,7 +9,7 @@ export function validateChain(chain: Chain, nodes: ProxyNode[]): ProxyNode[] {
     return n;
   });
   for (let i = 1; i < ordered.length; i++) {
-    if (ordered[i].id.startsWith("warp-") && ordered[i].address === "127.0.0.1")
+    if (ordered[i].masque || (ordered[i].id.startsWith("warp-") && ordered[i].address === "127.0.0.1"))
       throw new Error("本机 WARP 仅支持作为链路第一跳。需要 WARP 出口时，请在 VPS 安装 WARP 并选择协议出站");
     if (["hysteria2", "tuic", "wireguard"].includes(ordered[i].protocol))
       throw new Error(

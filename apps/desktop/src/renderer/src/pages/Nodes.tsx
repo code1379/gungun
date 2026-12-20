@@ -14,9 +14,9 @@ import { useApp } from "../api";
 import { Badge, Button, Confirm, Empty, Field, Modal, PageHeader, protocolLabels, Checkbox, Select, Input, Table, TableHeader, TableRow, TableHead, TableBody, TableCell, Textarea } from "../components/ui";
 const clientLabels: Record<string, string> = { ...protocolLabels, vmess: "VMess", http: "HTTP", https: "HTTPS", socks5: "SOCKS5" };
 const nodeProtocolLabel = (protocol: ProxyNode["protocol"]) =>
-  protocol === "wireguard" ? "WireGuard" : clientLabels[protocol];
+  protocol === "masque" ? "MASQUE" : protocol === "wireguard" ? "WireGuard" : clientLabels[protocol];
 
-export default function Nodes() {
+export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
   const { data, call, run } = useApp();
   const pageTasks = usePageTasks();
   const widths = useNodeWidths();
@@ -33,6 +33,13 @@ export default function Nodes() {
     changeGroup(id);
     updateSearch("");
   };
+  useEffect(() => {
+    if (warpVisit) {
+      changeGroup("warp");
+      setSearch("");
+      setSelectedIds([]);
+    }
+  }, [warpVisit]);
   const [sort, setSort] = useState<NodeSort>("name");
   const [editing, setEditing] = useState<ProxyNode | null>(null);
   const [wireGuardConfig, setWireGuardConfig] = useState("");
@@ -610,7 +617,7 @@ export default function Nodes() {
                         aria-label={`测速 · ${n.name}`} disabled={testDisabled} onClick={() => test(true, [n.id])}>
                         <Gauge />
                       </Button>
-                      <Button size="icon-sm" variant="ghost" title={isChain ? "编辑链路" : "编辑节点"}
+                      <Button size="icon-sm" variant="ghost" disabled={"masque" in n && !!n.masque} title={isChain ? "编辑链路" : "编辑节点"}
                         aria-label={`编辑 · ${n.name}`} onClick={() => editSubject(n)}>
                         <Pencil />
                       </Button>
@@ -670,7 +677,7 @@ export default function Nodes() {
             >
               查看详情与测试结果
             </button>
-            <button
+            <button disabled={!!menuSubject && "masque" in menuSubject && !!menuSubject.masque}
               onClick={() => {
                 if (menuSubject) editSubject(menuSubject);
                 setMenu(null);

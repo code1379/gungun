@@ -5,6 +5,7 @@ export function toSingBox(
   node: ProxyNode,
   tag: string,
 ): Record<string, unknown> {
+  if (node.masque) throw new Error("WARP 节点请使用本机 Mihomo");
   if (node.protocol === "wireguard")
     throw new Error(`${node.name}：WireGuard 节点请用本机 mihomo 连接或测速`);
   if (node.certificatePin)

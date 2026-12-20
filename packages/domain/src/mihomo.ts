@@ -1,7 +1,35 @@
 import { stringify } from "yaml";
 import { isProxyProtocol, settingsDefaults, type Chain, type ProxyNode } from "./model";
 import { validateChain } from "./chains";
+// Only local runtime nodes receive a resolver. Catalog copies and IPC snapshots cannot serialize it.
+type MasqueCredentials = { private_key: string; endpoint_pub_key: string; ipv4?: string; ipv6?: string };
+const masqueKeys = new WeakMap<ProxyNode, () => MasqueCredentials>();
+export function bindMasque(node: ProxyNode, resolve: () => MasqueCredentials) {
+  masqueKeys.set(node, resolve);
+}
+export function masqueOutbound(account: MasqueCredentials, endpoint: {
+  name: string; ip: string; port: number; sni: string; dns: string[]; protocol: "H2" | "H3"; cc: string;
+}) {
+  return {
+    name: endpoint.name, type: "masque", server: endpoint.ip, port: endpoint.port, sni: endpoint.sni,
+    "private-key": account.private_key, "public-key": account.endpoint_pub_key.replace(/-----[^-]+-----|\s/g, ""),
+    ip: account.ipv4 || undefined, ipv6: account.ipv6 || undefined, uri: "https://cloudflareaccess.com",
+    mtu: 1280, udp: true, "remote-dns-resolve": true, dns: endpoint.dns,
+    ...(endpoint.protocol === "H2" ? { network: "h2" } : { "congestion-controller": endpoint.cc }),
+  };
+}
+export function needsMihomoIPv6(proxy: Record<string, unknown>) {
+  if (proxy.type === "wireguard") return !!proxy.ipv6;
+  if (proxy.type !== "masque") return false;
+  return [proxy.server, ...(Array.isArray(proxy.dns) ? proxy.dns : [])].some(ip =>
+    typeof ip === "string" && ip.includes(":") && !ip.includes("://"));
+}
 export function toMihomo(n: ProxyNode, name = n.name): Record<string, unknown> {
+  if (n.masque) {
+    const account = masqueKeys.get(n)?.();
+    if (!account) throw new Error("请在本机使用 WARP 节点，导出请前往 WARP 页面");
+    return masqueOutbound(account, { name, ip:n.address, port:n.port, sni:n.sni, ...n.masque });
+  }
   if (isProxyProtocol(n.protocol)) {
     return {
       name, type: n.protocol === "socks5" ? "socks5" : "http", server: n.address, port: n.port,
@@ -108,7 +136,7 @@ export function mihomoConfig(nodes: ProxyNode[], chain?: Chain, port = settingsD
     "allow-lan": false,
     "bind-address": "127.0.0.1",
     "log-level": "warning",
-    ...(proxies.some((proxy) => proxy.type === "wireguard" && proxy.ipv6) ? { ipv6: true } : {}),
+    ...(proxies.some(needsMihomoIPv6) ? { ipv6: true } : {}),
     mode: "rule",
     proxies,
     rules: [`MATCH,${proxies.at(-1)!.name}`, "MATCH,REJECT"],
@@ -128,7 +156,7 @@ export function exportMihomo(nodes: ProxyNode[], chains: Chain[] = [], namesById
   return stringify({
     "mixed-port": settingsDefaults.localProxyPort,
     "allow-lan": false,
-    ...(proxies.some((proxy) => proxy.type === "wireguard" && proxy.ipv6) ? { ipv6: true } : {}),
+    ...(proxies.some(needsMihomoIPv6) ? { ipv6: true } : {}),
     mode: "rule",
     proxies,
     "proxy-groups": [{ name: "Gungun", type: "select", proxies: names }],

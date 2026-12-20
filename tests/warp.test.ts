@@ -18,7 +18,12 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { validateChain, chainSchema, type ProxyNode } from "@gungun/domain";
+import {
+  toMihomo,
+  validateChain,
+  chainSchema,
+  type ProxyNode,
+} from "@gungun/domain";
 import {
   parseAccount,
   register,
@@ -124,7 +129,7 @@ it("rejects unverified exits and invalid endpoints", () => {
   expect(trace("ip=1.1.1.1\nwarp=plus\nloc=HK").country).toBe("HK");
   expect(
     candidates(account, "H3", "[2606:4700::1]:443,1.1.1.1,1.1.1.1"),
-  ).toHaveLength(4);
+  ).toHaveLength(13);
   expect(() => candidates(account, "H2", "192.0.2.4:65536")).toThrow("端口");
 });
 it("uses H2 directly and does not give the tunnel a device token", () => {
@@ -307,7 +312,12 @@ it("keeps legacy fixed H2 choices, rejects implicit upstream routing and only sc
     .spyOn(Tunnel.prototype, "open")
     .mockResolvedValue({ exit: "192.0.2.2", country: "HK", ms: 5 });
   await warp.invoke({ action: "scan", id, mode: "H2" });
-  expect(open.mock.calls.map((c) => c[1].protocol)).toEqual(["H2"]);
+  expect(open.mock.calls.map((c) => c[1].protocol)).toEqual([
+    "H2",
+    "H2",
+    "H2",
+    "H2",
+  ]);
   expect(warp.list().rows[0].front).toBeUndefined();
 });
 
@@ -404,3 +414,71 @@ it.each(["H2", "H3"] as const)(
     });
   },
 );
+it("migrates saved endpoints once, keeps stable nodes and resolves keys only locally", async () => {
+  const { db, warp, dir } = fixture();
+  const id = await warp.invoke({ action: "import", input });
+  const q = {
+    action: "generate",
+    id,
+    settings: {
+      ...exportDefaults,
+      dns: "DoT · Cloudflare + Google",
+      cc: "bbr3",
+    },
+  };
+  await warp.invoke(q);
+  const nodes = () => db.all<ProxyNode>("nodes");
+  const before = nodes();
+  expect(before).toHaveLength(8);
+  expect(before.every((n) => n.tagId === "warp")).toBe(true);
+  expect(JSON.stringify(before)).not.toContain(private_key);
+  expect(() => toMihomo(before[0])).toThrow("本机");
+  const local = warp.bindLocal(nodes());
+  expect(toMihomo(local[0])).toMatchObject({
+    type: "masque",
+    "private-key": private_key,
+    "congestion-controller": "bbr3",
+    dns: ["tls://1.1.1.1", "tls://8.8.8.8"],
+  });
+  expect(JSON.stringify(local)).not.toContain(private_key);
+  await warp.invoke(q);
+  expect(
+    nodes()
+      .map((n) => n.id)
+      .sort(),
+  ).toEqual(before.map((n) => n.id).sort());
+  await expect(warp.invoke({ action: "delete", id })).rejects.toThrow("移除");
+  const rows = db.local<{ catalog?: unknown }[]>("warpAccounts")!;
+  delete rows[0].catalog;
+  db.saveLocal("warpAccounts", rows);
+  db.remove("tags", "warp");
+  new Warp(db, "", () => {}, dir).shutdown();
+  expect(nodes()).toHaveLength(8);
+  db.remove("nodes", before[0].id);
+  new Warp(db, "", () => {}, dir).shutdown();
+  expect(nodes()).toHaveLength(7);
+});
+it("keeps DNS transport separate from IPv6 and exports the selected Geo and MRS rules", () => {
+  const settings = {
+    ...exportDefaults,
+    dns: "DoH · Cloudflare + Google",
+    rule: "MetaCubeX Geo 四件套 + MRS 混合",
+    cc: "new_reno",
+  } as const;
+  const generated = generateNodes(
+    candidates(account, "H3", ""),
+    account.type,
+    settings,
+  );
+  const yaml = parse(buildWarpYaml(account, generated, settings));
+  expect(yaml.ipv6).toBe(false);
+  expect(yaml["geox-url"].asn).toContain("GeoLite2-ASN.mmdb");
+  expect(yaml["rule-providers"].cn.format).toBe("mrs");
+  expect(yaml.proxies[0]["congestion-controller"]).toBe("new_reno");
+  expect(yaml.proxies[0].dns[0]).toBe("https://1.1.1.1/dns-query");
+  expect(
+    parse(
+      buildWarpYaml(account, generated, { ...settings, dns: "Google IPv6" }),
+    ).ipv6,
+  ).toBe(true);
+});

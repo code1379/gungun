@@ -1279,7 +1279,7 @@ export class API {
           throw new Error("没有可导出的节点");
         const content =
           q.format === "mihomo"
-            ? exportMihomo(nodes, chains, preferredNames)
+            ? exportMihomo(this.warp.bindLocal(nodes), chains, preferredNames)
             : exportBase64(nodes, chains.length > 0);
         if (q.format === "base64") {
           clipboard.writeText(content);
@@ -1735,7 +1735,7 @@ export class API {
   }
   private effectiveNodes(entries = this.entries()) {
     const byId = new Map(entries.map(entry => [entry.nodeId,entry]));
-    return this.store.all<ProxyNode>("nodes").map(node=>{
+    return this.warp.bindLocal(this.store.all<ProxyNode>("nodes")).map(node=>{
       const entry=byId.get(node.id);
       if(!entry || entry.profile!==preferredIPProbeProfile(node)?.key) return node;
       return withPreferredAddress(node,entry.address);

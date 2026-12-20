@@ -16,6 +16,9 @@ import {
   warpPorts,
   exportDefaults,
   dnsOptions,
+  ruleOptions,
+  ccOptions,
+  usesIPv6,
   sniOptions,
   testUrls,
   type ExportSettings,
@@ -26,7 +29,13 @@ import type { Warp as Manager } from "../../../main/warp";
 type State = ReturnType<Manager["list"]>;
 type Row = State["rows"][number];
 const modes = ["免费注册", "导入配置", "Zero Trust"];
-export default function Warp({ visible }: { visible: boolean }) {
+export default function Warp({
+  visible,
+  openNodes,
+}: {
+  visible: boolean;
+  openNodes: () => void;
+}) {
   const { data, call, run } = useApp();
   const [state, set] = useState<State>({ busy: false, status: "", rows: [] });
   const [id, select] = useState("");
@@ -39,7 +48,7 @@ export default function Warp({ visible }: { visible: boolean }) {
   const [pending, wait] = useState("");
   const [message, note] = useState("");
   const [error, warn] = useState("");
-  const [tag, setTag] = useState("");
+
   const [host, site] = useState("www.cloudflare.com");
   const row = state.rows.find((r) => r.id === id) ?? state.rows[0];
   const busy = !!pending || state.busy;
@@ -85,11 +94,14 @@ export default function Warp({ visible }: { visible: boolean }) {
         open("");
       }
       if (action === "generate")
-        note("已生成 " + result + " 个节点，可直接保存 YAML 或连接单条线路。");
+        note(
+          "已生成 " +
+            result +
+            " 个节点，已同步到「节点与订阅 → WARP」，可直接选择使用。",
+        );
       if (action === "saveYaml" && result) note("已保存到 " + result);
       if (action === "diagnose") note(host + " · " + result);
-      if (action === "publish")
-        note("已加入节点与订阅，可在代理组和分流规则中选择该线路。");
+
       if (action === "delete") open("");
     } catch (e) {
       if (action === "register") {
@@ -131,7 +143,12 @@ export default function Warp({ visible }: { visible: boolean }) {
           {error}
         </p>
       )}
-      {message && <p className="text-sm text-primary">{message}</p>}
+      <div className="flex items-center justify-between gap-3">
+        {message && <p className="text-sm text-primary">{message}</p>}
+        {data?.nodes.some(
+          (n) => n.masque?.accountId === row?.id && n.masque,
+        ) && <Button onClick={openNodes}>查看 WARP 节点</Button>}
+      </div>
       {state.status && (
         <div className="flex items-center justify-between rounded-lg border p-3 text-sm">
           {state.status}
@@ -212,24 +229,6 @@ export default function Warp({ visible }: { visible: boolean }) {
           {row.active && (
             <section className="space-y-4 rounded-xl border bg-card p-5">
               <h2 className="font-semibold">线路使用</h2>
-              <div className="flex gap-2">
-                <Select value={tag} onValueChange={setTag}>
-                  <option value="">WARP 专用分组</option>
-                  {data?.tags
-                    .filter((t) => t.kind === "manual" && t.id !== "warp")
-                    .map((t) => (
-                      <option value={t.id} key={t.id}>
-                        {t.name}
-                      </option>
-                    ))}
-                </Select>
-                <Button
-                  disabled={busy}
-                  onClick={() => void perform("publish", { tag })}
-                >
-                  加入节点
-                </Button>
-              </div>
               <div className="flex gap-2">
                 <Input
                   value={host}
@@ -466,6 +465,30 @@ function Routes({
         options.ports.length === 1 ? ip + ":" + options.ports[0] : ip,
       )
       .join(" · ");
+  const ipv6 =
+    options.ipv6 ||
+    options.third6 ||
+    usesIPv6(
+      dnsOptions[settings.dns],
+      input
+        .split(/[,，\s]+/)
+        .filter((x) => x.startsWith("[") || x.split(":").length > 2),
+    );
+  const labels: Record<string, string> = {
+    Cloudflare: "Cloudflare 1.1.1.1",
+    Google: "Google 8.8.8.8",
+    Quad9: "Quad9 9.9.9.9",
+    "Cloudflare 双栈": "Cloudflare IPv4 + IPv6",
+    bbr: "性能模式 · BBR",
+    cubic: "均衡模式 · CUBIC",
+    reno: "兼容模式 · RENO",
+    new_reno: "兼容模式 · New Reno",
+    bbr3: "性能模式 · BBRv3 Google",
+    "consumer-masque.cloudflareclient.com":
+      "MASQUE 官方 · consumer-masque.cloudflareclient.com",
+    "zt-masque.cloudflareclient.com":
+      "Zero Trust 官方 · zt-masque.cloudflareclient.com",
+  };
   function option(
     key: keyof ExportSettings,
     label: string,
@@ -486,8 +509,9 @@ function Routes({
         >
           {choices.map((v) => (
             <option key={v} value={String(v)}>
-              {v}
+              {labels[v] ?? v}
               {suffix}
+              {exportDefaults[key] === v ? " · 默认" : ""}
             </option>
           ))}
         </Select>
@@ -648,17 +672,35 @@ function Routes({
       </fieldset>
       <div className="grid grid-cols-2 gap-3">
         {option("dns", "远程 DNS", Object.keys(dnsOptions))}
-        {option("sni", "SNI", sniOptions)}
+        {option("sni", "SNI", [...sniOptions.slice(1), sniOptions[0]])}
+        <Field label="IPv6">
+          <div className="flex items-center gap-2 rounded-lg border px-3 py-2 text-xs">
+            <span
+              className={
+                "size-2 rounded-full " +
+                (ipv6 ? "bg-green-500" : "bg-muted-foreground")
+              }
+            />
+            {ipv6 ? "已开启" : "未开启"} · 随端点和 DNS 自动配置
+          </div>
+        </Field>
+        {mode === "H3" && option("cc", "拥塞控制", ccOptions)}
       </div>
-      <details className="rounded-lg border p-3 text-sm">
+      {dnsOptions[settings.dns].some((d) => d.includes("://")) && (
+        <p className="text-xs text-muted-foreground">
+          DoH / DoT 请在「节点与订阅」中通过 Mihomo 使用，本页临时隧道仅支持 IP
+          DNS。
+        </p>
+      )}
+      <details open className="rounded-lg border p-3 text-sm">
         <summary className="cursor-pointer font-medium">
           Mihomo 导出设置 · 分流、DNS 与自动优选
         </summary>
         <div className="mt-3 grid grid-cols-2 gap-3">
           {option("url", "延迟测试地址", testUrls)}
-          {option("rule", "分流规则", ["全部代理", "中国大陆直连"])}
+          {option("rule", "分流规则", ruleOptions)}
           {option("resolution", "解析模式", ["fake-ip", "redir-host"])}
-          {mode === "H3" && option("cc", "拥塞控制", ["bbr", "cubic", "reno"])}
+
           {option(
             "interval",
             "自动组测试间隔",
@@ -673,8 +715,8 @@ function Routes({
           )}
         </div>
         <p className="mt-2 text-xs text-muted-foreground">
-          IPv6 随端点和 DNS 自动启用。以上设置只写入导出的配置，不改变 Gungun
-          的分流规则。
+          IPv6 显示配置状态，未检测系统连通性。分流和自动优选只写入 YAML，不改变
+          Gungun 的分流规则。
         </p>
       </details>
       {!dirty && !!row.generated?.length && (

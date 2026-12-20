@@ -4,6 +4,7 @@ import { isProxyProtocol, nodeSchema, type ProxyNode } from "./model";
 import { parseWireGuardConfig } from "./wireguard";
 export function shareLink(n: ProxyNode) {
   if (isProxyProtocol(n.protocol)) return proxyURL(n);
+  if (n.masque) throw new Error("请在 WARP 页面导出 Mihomo YAML");
   if (n.protocol === "wireguard") throw new Error("WireGuard 请导出 Mihomo YAML");
   if (n.protocol === "snell")
     throw new Error("Snell v6 无标准 V2Ray 分享格式，请导出 Mihomo YAML");

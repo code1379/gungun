@@ -19,7 +19,7 @@ import { shellQuote, type SSH } from "./ssh";
 import { createCoreReadiness } from "./core-readiness";
 import { coreCommand, localCoreConfig } from "./local-core";
 import { probeEgress } from "./tun";
-import { redactLog } from "./local-runtime";
+import { redactLog, masqueSecrets } from "./local-runtime";
 const exec = promisify(execFile);
 // A private Unix socket keeps the temporary core controller off the network.
 // URLTest passes its own deadline to OpenVPN, unlike a normal SOCKS dial.
@@ -527,6 +527,7 @@ export class Benchmark {
       const secrets = nodes.flatMap(({ wireguard, username, password }) => [
         username ?? "", password ?? "", wireguard?.privateKey ?? "", wireguard?.preSharedKey ?? "",
       ]);
+      secrets.push(...masqueSecrets(config));
       const detail = redactLog(`${String(e)}${runtimeLog ? `\n核心日志：${runtimeLog}` : ""}`, secrets);
       if (
         snellNode &&

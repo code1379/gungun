@@ -36,6 +36,8 @@ export function tunnelInput(
     "-w",
     password,
   ];
+  if (e.dns?.some((d) => !isIP(d)))
+    throw new Error("DoH / DoT 请通过节点与订阅中的 Mihomo 节点使用");
   for (const dns of e.dns ?? []) args.push("-d", dns);
   if (e.sni) args.push("-s", e.sni);
   else if (a.type === "Zero Trust")

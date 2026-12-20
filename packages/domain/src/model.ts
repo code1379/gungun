@@ -12,7 +12,7 @@ export const proxyProtocols = ["http", "https", "socks5"] as const;
 export function isProxyProtocol(protocol: string): protocol is typeof proxyProtocols[number] {
   return proxyProtocols.some((p) => p === protocol);
 }
-export const nodeProtocolSchema = protocolSchema.or(z.enum(["wireguard", "vmess", ...proxyProtocols]));
+export const nodeProtocolSchema = protocolSchema.or(z.enum(["masque", "wireguard", "vmess", ...proxyProtocols]));
 const wireGuardKey = z.string().regex(/^[A-Za-z0-9+/]{43}=$/, "WireGuard 密钥应为 32 字节 Base64");
 export const wireGuardSchema = z.object({
   privateKey: wireGuardKey,
@@ -97,6 +97,7 @@ export const nodeSchema = z.object({
     alterId: z.number().int().min(0).max(65535),
     serviceName: z.string(),
   }).optional(),
+  masque: z.object({ accountId:z.string().min(1), protocol:z.enum(["H2","H3"]), dns:z.array(z.string()), cc:z.string() }).optional(),
   wireguard: wireGuardSchema.optional(),
   tagId: z.string().min(1),
   vpsId: z.string().nullable().default(null),
@@ -108,6 +109,7 @@ export const nodeSchema = z.object({
   (!node.password || !!node.username) && !/[\r\n\0]/.test((node.username ?? "") + node.password)
   && (node.protocol === "socks5" || !node.username?.includes(":"))
 ), { message: "请检查代理用户名和密码，使用密码时必须填写用户名" })
+.refine(node => (node.protocol === "masque") === !!node.masque, {message:"MASQUE 需要 WARP 账户"})
 .refine((node) => (node.protocol === "wireguard") === !!node.wireguard, {
   path: ["wireguard"], message: "WireGuard 节点需要完整的隧道配置",
 }).refine((n) => n.protocol !== "vmess" || (n.vmess && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(n.uuid)), {

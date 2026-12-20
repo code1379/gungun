@@ -50,6 +50,7 @@ const navigation = [
   { id: "help", label: "帮助与文档", icon: CircleHelp },
 ];
 export default function App() {
+  const [warpVisit, visitWarpNodes] = useState(0);
   const [page, setPage] = useState("dashboard");
   const [settingsTab, setSettingsTab] = useState("proxy");
   const [visitedPages, setVisitedPages] = useState<Set<string>>(() => new Set(["dashboard"]));
@@ -140,8 +141,8 @@ export default function App() {
               : item.id === "cloudflare" ? <Cloudflare />
               : item.id === "network" ? <Network />
               : item.id === "proxies" ? <Proxies navigate={navigate} visible={page === "proxies"} />
-              : item.id === "nodes" ? <Nodes />
-              : item.id === "warp" ? <Warp visible={page === "warp"} />
+              : item.id === "nodes" ? <Nodes warpVisit={warpVisit} />
+              : item.id === "warp" ? <Warp openNodes={()=>{visitWarpNodes(v=>v+1);navigate("nodes")}} visible={page === "warp"} />
               : item.id === "ur" ? <UrNetwork visible={page === "ur"} />
               : item.id === "preferred-ip" ? <PreferredIP />
               : item.id === "tasks" ? <Tasks />

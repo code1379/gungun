@@ -105,9 +105,9 @@ try {
   await expect(page.getByText("已保存 · 未连接", {exact:true})).toBeVisible();
   await expect(page.getByRole("button",{name:"H3 · QUIC / UDP"})).toHaveAttribute("aria-pressed","true");
   await expect(page.getByText("前置节点",{exact:true})).toHaveCount(0);
-  await expect(page.getByText(/162\.159\.197\.1:443/)).toBeVisible();
+  await expect(page.getByText(/162\.159\.197\.1/)).toBeVisible();
   await page.getByRole("button",{name:"H2 · HTTP/2 / TCP"}).click();
-  await expect(page.getByText("162.159.197.2:443",{exact:true})).toBeVisible();
+  await expect(page.getByText("162.159.197.2",{exact:true})).toBeVisible();
   const officialIPv4 = page.getByRole("checkbox", {name:"官方 IPv4",exact:true});
   await expect(officialIPv4).toBeChecked();
   await expect(officialIPv4).toBeDisabled();
@@ -115,9 +115,14 @@ try {
   await page.getByRole("checkbox",{name:/第三方 IPv6/}).check();
   await page.getByRole("button",{name:"生成节点配置",exact:true}).click();
   await expect(page.getByRole("button",{name:"保存 Mihomo YAML"})).toBeVisible();
-  await expect(page.getByText("已生成 14 个节点",{exact:true})).toBeVisible();
+  await expect(page.getByText("已生成 56 个节点",{exact:true})).toBeVisible();
   await expect(officialIPv4).toBeChecked();
   await expect(page.getByText("已保存 · 未连接", {exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"查看 WARP 节点"}).click();
+  await expect(page.getByRole("tab",{name:/WARP.*56/})).toHaveAttribute("aria-selected","true");
+  await expect(page.getByText("MASQUE",{exact:true}).first()).toBeVisible();
+  await page.getByRole("tab",{name:/所有节点/}).click();
+  await page.evaluate(()=>window.gungun.invoke("delete",{kind:"tags",id:"warp"}));
   console.log("WARP smoke passed: offline Zero Trust import and generation without a tunnel.");
 
   await page.getByRole("button", { name: "VPS 管理", exact: true }).click();

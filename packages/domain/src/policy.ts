@@ -10,7 +10,7 @@ import {
   type Tag,
 } from "./model";
 import { vpnGateHealthCheck, type Candidate } from "./vpn-gate";
-import { mihomoConfig } from "./mihomo";
+import { mihomoConfig, needsMihomoIPv6 } from "./mihomo";
 import { singboxConfig } from "./singbox";
 
 const key = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/);
@@ -527,7 +527,7 @@ export function compilePolicy(
         ...(gateTargets.size
           ? { dns: gatePolicyDns(gateTargets, last, rules) }
           : {}),
-        ...(proxies.some((p) => p.type === "wireguard" && p.ipv6)
+        ...(proxies.some(needsMihomoIPv6)
           ? { ipv6: true }
           : {}),
         proxies,

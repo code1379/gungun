@@ -5,11 +5,12 @@ import { join } from "node:path";
 import {
   createCipheriv,
   createDecipheriv,
+  createHash,
   randomBytes,
   randomUUID,
 } from "node:crypto";
 import { z } from "zod";
-import type { ProxyNode } from "@gungun/domain";
+import { bindMasque, type ProxyNode } from "@gungun/domain";
 import type { Store } from "./store";
 import { availablePort } from "./local-runtime";
 import {
@@ -108,7 +109,14 @@ type Row = {
   options?: WarpOptions;
   settings?: ExportSettings;
   generated?: Generated[];
+  catalog?: Record<string, string>;
 };
+function digest(value: unknown) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+function signature(n: ProxyNode) {
+  return digest([n.address, n.port, n.sni, n.masque]);
+}
 export class Warp {
   private live = new Map<string, { tunnel: Tunnel; result: Result }>();
   private jobs = new Set<Tunnel>();
@@ -123,7 +131,89 @@ export class Warp {
     private resources: string,
     private notify: () => void,
     private dataDir: string,
-  ) {}
+  ) {
+    for (const row of this.rows()) {
+      if (
+        row.catalog ||
+        row.pending ||
+        !row.generated?.length ||
+        !row.sealed.startsWith("v1.")
+      )
+        continue;
+      try {
+        this.sync(row);
+      } catch {
+        this.errors.set(row.id, "旧节点同步失败，请检查 WARP 标签后重新生成");
+      }
+    }
+  }
+  bindLocal(nodes: ProxyNode[]) {
+    if (!nodes.some((n) => n.masque)) return nodes;
+    const rows = new Map(this.rows().map((r) => [r.id, r]));
+    const cache = new Map<string, Account>();
+    for (const n of nodes) {
+      if (!n.masque) continue;
+      const row = rows.get(n.masque.accountId);
+      if (!row || row.catalog?.[n.id] !== signature(n)) continue;
+      bindMasque(n, () => {
+        const account = cache.get(row.id) ?? this.read(row);
+        cache.set(row.id, account);
+        return account;
+      });
+    }
+    return nodes;
+  }
+  private sync(row: Row) {
+    this.store.transaction(() => {
+      const tag = this.store
+        .all<{ id: string; kind: string; name: string }>("tags")
+        .find((t) => t.id === "warp");
+      if (tag && tag.kind !== "manual")
+        throw new Error("WARP 标签已被其他来源占用");
+      if (tag?.name !== "WARP")
+        this.store.saveTag({ id: "warp", name: "WARP", kind: "manual" });
+      const old = this.store
+        .all<ProxyNode>("nodes")
+        .filter((n) => n.masque?.accountId === row.id);
+      const next: Record<string, string> = {};
+      for (const e of row.generated ?? []) {
+        const id = "warp-" + digest([row.id, e.protocol, e.ip, e.port]);
+        const node = this.store.saveNode({
+          id,
+          tagId: "warp",
+          name: (row.name.slice(0, 28) + " · " + e.name).slice(0, 120),
+          protocol: "masque",
+          address: e.ip,
+          port: e.port,
+          sni: e.sni,
+          masque: {
+            accountId: row.id,
+            protocol: e.protocol,
+            dns: e.dns,
+            cc: row.settings?.cc ?? exportDefaults.cc,
+          },
+        });
+        next[id] = signature(node);
+      }
+      const active = this.store.local<{ id: string }>("activeProxy");
+      const policy = JSON.stringify(this.store.local("policy") ?? {});
+      for (const n of old) {
+        if (next[n.id]) continue;
+        if (
+          active?.id === n.id ||
+          policy.includes(n.id) ||
+          this.store.affectedChains(n.id).length
+        )
+          throw new Error(
+            "旧节点仍被引用，请先调整代理、分流或链路：" + n.name,
+          );
+        this.store.remove("nodes", n.id);
+      }
+      row.catalog = next;
+      this.save(row);
+      this.errors.delete(row.id);
+    });
+  }
   private key(create = false) {
     const path = join(this.dataDir, "warp.key");
     if (create && !existsSync(path)) {
@@ -327,6 +417,7 @@ export class Warp {
   }
   private async scan(row: Row, download: boolean) {
     const pool = await this.prepare(row);
+    row.catalog ??= {};
     row.generated = pool;
     const results: Result[] = [];
     for (const e of pool) {
@@ -453,7 +544,11 @@ export class Warp {
       const row = this.rows().find((r) => r.id === q.id);
       if (!row) throw new Error("请选择账户");
       if (q.action === "delete") {
-        if (this.store.all<ProxyNode>("nodes").some((n) => n.id === q.id))
+        if (
+          this.store
+            .all<ProxyNode>("nodes")
+            .some((n) => n.id === q.id || n.masque?.accountId === q.id)
+        )
           throw new Error("请先在节点管理中移除该线路");
         this.stop(q.id);
         this.store.saveLocal(
@@ -533,7 +628,7 @@ export class Warp {
           row.generated = await this.prepare(row);
           row.results = [];
           row.fixed = undefined;
-          this.save(row);
+          this.sync(row);
           return String(row.generated.length);
         }
         await this.scan(row, q.download);

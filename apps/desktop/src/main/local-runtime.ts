@@ -37,6 +37,9 @@ export async function availablePort(port = 0) {
   await new Promise<void>((resolve) => server.close(() => resolve()));
   return bound;
 }
+export function masqueSecrets(config: Record<string,unknown>):string[]{
+  return Array.isArray(config.proxies) ? config.proxies.flatMap(p=>p.type==="masque" && typeof p["private-key"]==="string"?[p["private-key"]]:[]) : [];
+}
 export function redactLog(line: string, secrets: string[] = []) {
   for (const secret of secrets
     .filter((s) => s.length > 2)
@@ -119,7 +122,7 @@ export class LocalRuntime {
       const ids=await controller.matchingIds(matches,run.exitLabels??{},run.exitRefs??{});
       const changed=JSON.stringify(base)!==JSON.stringify(run.config);
       const extra=nodes.flatMap(n=>[n.password,n.uuid,n.obfsPassword,n.publicKey,n.wireguard?.privateKey??"",n.wireguard?.preSharedKey??""]);
-      run.secrets.push(...[...new Set([...extra,...(route.secrets??[])])].filter(s=>s&&!run.secrets.includes(s)));
+      run.secrets.push(...[...new Set([...extra,...masqueSecrets(base),...(route.secrets??[])])].filter(s=>s&&!run.secrets.includes(s)));
       try {
         if(changed){
           await controller.reload(config(base));
@@ -398,6 +401,7 @@ export class LocalRuntime {
       n.wireguard?.privateKey ?? "",
       n.wireguard?.preSharedKey ?? "",
     ]);
+    secrets.push(...masqueSecrets(base));
     if (route && "build" in route && route.secrets) secrets.push(...route.secrets);
     if (vpnGate) secrets.push(...vpnGate.profile.candidates.flatMap(({ proxy }) => proxy.key?.split(/\r?\n/) ?? []));
     const old = this.running;
