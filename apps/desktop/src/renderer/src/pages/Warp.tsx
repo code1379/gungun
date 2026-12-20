@@ -740,7 +740,8 @@ function Routes({
             </Button>
           </div>
           <p className="text-xs text-muted-foreground">
-            文件含私钥，请勿公开分享。出口地区为生成时的检测结果。
+            文件含私钥，请勿公开分享。机房为响应 Trace 请求的数据中心，IP
+            归属地单独显示。
           </p>
           <div className="max-h-64 overflow-auto">
             {row.generated.map((e, index) => (
@@ -751,7 +752,7 @@ function Routes({
                 <span>
                   {e.name}
                   <small className="block text-muted-foreground">
-                    {e.source} · {e.sni}
+                    {e.source} · {e.ip} · {e.sni}
                   </small>
                 </span>
                 <Button
@@ -850,6 +851,7 @@ function Routes({
                         {r.exit ? (
                           <div>
                             Trace · {r.country} {r.exit}
+                            {r.colo ? " · 响应机房 " + r.colo : ""}
                           </div>
                         ) : r.geo ? (
                           "WARP 状态未核实"

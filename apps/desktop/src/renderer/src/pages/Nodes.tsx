@@ -12,6 +12,14 @@ import { dnsEditor, dnsPresets } from "./wireguard-dns";
 import { nodeComparator, type NodeSort } from "./node-sort";
 import { useApp } from "../api";
 import { Badge, Button, Confirm, Empty, Field, Modal, PageHeader, protocolLabels, Checkbox, Select, Input, Table, TableHeader, TableRow, TableHead, TableBody, TableCell, Textarea } from "../components/ui";
+const regionNames = new Intl.DisplayNames("zh-CN",{type:"region"});
+function warpDetail(m:NonNullable<ProxyNode["masque"]>) {
+  const country=m.geo?.country??m.country;
+  const label=country && /^[A-Z]{2}$/.test(country) ? regionNames.of(country)+" "+country : "地区未核实";
+  const ip=m.geo?.ip??m.exit;
+  if(!ip)return "未获取出口 IP";
+  return "出口 "+ip+" · "+label+" · "+(m.geo?.provider??"Trace")+(m.geo && m.exit && m.exit!==ip?" · Trace "+m.exit:"");
+}
 const clientLabels: Record<string, string> = { ...protocolLabels, vmess: "VMess", http: "HTTP", https: "HTTPS", socks5: "SOCKS5" };
 const nodeProtocolLabel = (protocol: ProxyNode["protocol"]) =>
   protocol === "masque" ? "MASQUE" : protocol === "wireguard" ? "WireGuard" : clientLabels[protocol];
@@ -128,7 +136,7 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
   const query = search.trim().toLowerCase();
   const nodeById = new Map(data.nodes.map((node) => [node.id, node]));
   const matchesNode = (node: ProxyNode) =>
-    [node.name, node.address + ":" + node.port, node.protocol, nodeProtocolLabel(node.protocol)]
+    [node.name, node.address + ":" + node.port, node.protocol, nodeProtocolLabel(node.protocol), node.masque ? warpDetail(node.masque) : ""]
       .some((value) => value.toLowerCase().includes(query));
   const visible = subjects
     .filter((n) => {
@@ -548,8 +556,7 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
                     </TableCell>
                     <TableCell title={n.name}>
                       <strong>{n.name}</strong>
-                      {"masque" in n && n.masque?.geo && <small className="block truncate text-muted-foreground" title={n.masque.exit ? "Trace 出口 "+n.masque.exit : "仅查询到归属地，WARP 状态未核实"}>{n.masque.geo.provider} 出口 {n.masque.geo.ip}</small>}
-                      {"masque" in n && !n.masque?.geo && n.masque?.exit && <small className="block truncate text-muted-foreground" title="Cloudflare Trace 返回的 IP 和地区，其他网站的判断可能不同">Trace 出口 {n.masque.exit}</small>}
+                      {"masque" in n && n.masque && <small className="block truncate text-muted-foreground" title={warpDetail(n.masque)}>{warpDetail(n.masque)}</small>}
                       {"nodeIds" in n ? (
                         <Badge tone="blue">{n.nodeIds.length} 跳</Badge>
                       ) : (

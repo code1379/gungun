@@ -1,3 +1,4 @@
+import { cityNames } from "./preferred-ip-name";
 import { dialog, shell } from "electron";
 import { writeFile } from "node:fs/promises";
 import { readFileSync, writeFileSync, existsSync, lstatSync } from "node:fs";
@@ -26,7 +27,6 @@ import {
 import {
   buildWarpYaml,
   generateNodes,
-  endpointName,
   exportSchema,
   type Generated,
 } from "./warp-export";
@@ -124,19 +124,73 @@ function digest(value: unknown) {
 function signature(n: ProxyNode) {
   return digest([n.address, n.port, n.sni, n.masque]);
 }
-const regions = new Intl.DisplayNames("zh-CN", { type: "region" });
-function exitLabel(r: Result) {
-  const country = r.geo?.country ?? r.country;
-  if (!r.exit && !r.geo) return r.ms != null ? "地区未核实" : "出口检测失败";
-  if (!country || !/^[A-Z]{2}$/.test(country) || ["XX", "ZZ"].includes(country))
-    return "出口地区未知";
-  const flag = String.fromCodePoint(
-    ...Array.from(country, (c) => 127397 + c.charCodeAt(0)),
-  );
-  return (
-    [flag, regions.of(country), country].join(" ") +
-    (r.geo ? " · " + r.geo.provider : "")
-  );
+const cityCountries: Record<string, string> = {
+  AKL: "NZ",
+  AMS: "NL",
+  ARN: "SE",
+  ATL: "US",
+  BKK: "TH",
+  BOM: "IN",
+  BOS: "US",
+  CDG: "FR",
+  DFW: "US",
+  DUB: "IE",
+  DXB: "AE",
+  EWR: "US",
+  FRA: "DE",
+  GRU: "BR",
+  HKG: "HK",
+  HNL: "US",
+  IAD: "US",
+  ICN: "KR",
+  IST: "TR",
+  JNB: "ZA",
+  KIX: "JP",
+  KUL: "MY",
+  LAX: "US",
+  LHR: "GB",
+  MAD: "ES",
+  MEL: "AU",
+  MIA: "US",
+  MRS: "FR",
+  MXP: "IT",
+  NRT: "JP",
+  ORD: "US",
+  SEA: "US",
+  SFO: "US",
+  SIN: "SG",
+  SJC: "US",
+  SYD: "AU",
+  TPE: "TW",
+  VIE: "AT",
+  WAW: "PL",
+  YYZ: "CA",
+  ZRH: "CH",
+};
+function responseSite(r: Result) {
+  if (!r.colo)
+    return r.exit || r.geo
+      ? "机房未知"
+      : r.ms != null
+        ? "地区未核实"
+        : "出口检测失败";
+  const code = cityCountries[r.colo];
+  const flag = code
+    ? String.fromCodePoint(...Array.from(code, (c) => 127397 + c.charCodeAt(0)))
+    : "";
+  return [flag, cityNames[r.colo], r.colo].filter(Boolean).join(" ");
+}
+function routeName(row: Row, e: Generated, r: Result, index: number) {
+  const account = row.name
+    .replace(/^Zero Trust (\d+)$/, "ZT$1")
+    .replace(/^WARP (\d+)$/, "WARP$1")
+    .slice(0, 28);
+  return [
+    account,
+    e.protocol,
+    responseSite(r),
+    e.port + " #" + (index + 1),
+  ].join(" · ");
 }
 export class Warp {
   private probing?: AbortController;
@@ -191,7 +245,7 @@ export class Warp {
   recordRetest(
     subject: ProxyNode,
     test: TestResult,
-    info: Pick<Result, "exit" | "country" | "geo">,
+    info: Pick<Result, "exit" | "country" | "geo" | "colo">,
   ) {
     const row = this.rows().find((r) => r.id === subject.masque?.accountId);
     if (
@@ -213,6 +267,7 @@ export class Warp {
     if (!e || e.sni !== subject.sni) return false;
     const r: Result = {
       ...e,
+      colo: info.colo,
       geo: info.geo,
       exit: info.exit,
       country: info.country,
@@ -223,16 +278,17 @@ export class Warp {
           : Math.round((test.speedMBps * 1000000) / 1024),
       error: test.latencyMs == null ? "连接失败" : undefined,
     };
-    e.name = endpointName(row.kind, e, exitLabel(r));
+    e.name = routeName(row, e, r, row.generated!.indexOf(e));
     const index = row.results.findIndex(matches);
     if (index >= 0) row.results[index] = r;
     else row.results.push(r);
     this.store.transaction(() => {
       const saved = this.store.saveNode({
         ...current,
-        name: (row.name.slice(0, 28) + " · " + e.name).slice(0, 120),
+        name: e.name,
         masque: {
           ...current.masque,
+          colo: r.colo,
           geo: r.geo,
           exit: r.exit,
           country: r.country,
@@ -263,13 +319,16 @@ export class Warp {
         const node = this.store.saveNode({
           id,
           tagId: "warp",
-          name: (row.name.slice(0, 28) + " · " + e.name).slice(0, 120),
+          name: result
+            ? e.name
+            : (row.name.slice(0, 28) + " · " + e.name).slice(0, 120),
           protocol: "masque",
           address: e.ip,
           port: e.port,
           sni: e.sni,
           masque: {
             accountId: row.id,
+            colo: result?.colo,
             geo: result?.geo,
             exit: result?.exit,
             country: result?.country,
@@ -551,8 +610,9 @@ export class Warp {
       );
       if (this.cancelled || controller.signal.aborted)
         throw new Error("已取消");
-      for (const e of pool)
-        e.name = endpointName(row.kind, e, exitLabel(measured.get(e)!));
+      pool.forEach((e, i) => {
+        e.name = routeName(row, e, measured.get(e)!, i);
+      });
       row.generated = pool;
       row.results = pool
         .map((e) => measured.get(e)!)

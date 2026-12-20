@@ -2,7 +2,7 @@ import type { CloudflareIPCandidate } from "@gungun/domain";
 
 // Cloudflare ingress codes for commonly used cities.
 // https://developers.cloudflare.com/network-interconnect/locations/
-const cityNames: Readonly<Record<string, string>> = {
+export const cityNames: Readonly<Record<string, string>> = {
   AKL: "奥克兰",
   AMS: "阿姆斯特丹",
   ARN: "斯德哥尔摩",

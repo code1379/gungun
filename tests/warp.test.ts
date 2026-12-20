@@ -365,7 +365,10 @@ it("checks each generated route and syncs verified exit labels and local latency
     nodes
       .filter((n) => n.port === 443)
       .every(
-        (n) => n.name.includes("🇯🇵 日本 JP") && n.masque?.exit === "192.0.2.3",
+        (n) =>
+          n.name.includes("机房未知") &&
+          n.masque?.country === "JP" &&
+          n.masque?.exit === "192.0.2.3",
       ),
   ).toBe(true);
   expect(
@@ -546,12 +549,17 @@ it("refreshes failed WARP labels on local retests and separates unknown geograph
   };
   expect(original.name).toContain("出口检测失败");
   expect(
-    warp.recordRetest(original, test, { exit: "192.0.2.4", country: "JP" }),
+    warp.recordRetest(original, test, {
+      exit: "192.0.2.4",
+      country: "JP",
+      colo: "HKG",
+    }),
   ).toBe(true);
   const verified = first();
-  expect(verified.name).toContain("日本 JP");
+  expect(verified.name).toBe("ZT1 · H3 · 🇭🇰 香港 HKG · 443 #1");
+  expect(verified.masque?.country).toBe("JP");
   expect(verified.masque?.exit).toBe("192.0.2.4");
-  expect(warp.list().rows[0].generated?.[0].name).toContain("日本 JP");
+  expect(warp.list().rows[0].generated?.[0].name).toContain("香港 HKG");
   expect(toMihomo(warp.bindLocal([verified])[0]).type).toBe("masque");
   expect(warp.recordRetest(original, test, {})).toBe(false);
   expect(warp.recordRetest(verified, test, {})).toBe(true);
@@ -562,10 +570,13 @@ it("refreshes failed WARP labels on local retests and separates unknown geograph
   );
 });
 it("does not contact other providers when Trace returns a valid region", async () => {
-  const request = vi.fn().mockResolvedValue("ip=192.0.2.2\nloc=CN\nwarp=on");
+  const request = vi
+    .fn()
+    .mockResolvedValue("ip=192.0.2.2\nloc=CN\nwarp=on\ncolo=NRT");
   expect(await observeExit(new AbortController().signal, request)).toEqual({
     exit: "192.0.2.2",
     country: "CN",
+    colo: "NRT",
   });
   expect(request).toHaveBeenCalledTimes(1);
 });
@@ -583,7 +594,7 @@ it("labels Ping0 from the same route without treating geolocation as WARP verifi
   const id = await warp.invoke({ action: "import", input });
   await warp.invoke({ action: "generate", id });
   const n = db.all<ProxyNode>("nodes")[0];
-  expect(n.name).toContain("Ping0");
+  expect(n.name).toContain("机房未知");
   expect(n.masque?.geo).toEqual(info.geo);
   expect(n.masque?.exit).toBeUndefined();
   expect(toMihomo(warp.bindLocal([n])[0]).type).toBe("masque");
@@ -612,4 +623,26 @@ it("keeps IP.SB and Trace IPs distinct, handles blocked responses and cancellati
   });
   await expect(observeExit(controller.signal, cancel)).rejects.toThrow();
   expect(cancel).toHaveBeenCalledOnce();
+});
+it("uses distinct compact WARP names for a shared Trace colo, without inferring a city from IP geolocation", async () => {
+  const { db, warp } = fixture(async (_a, e) => ({
+    ...e,
+    exit: "192.0.2.4",
+    country: "CN",
+    colo: "NRT",
+    ms: 32,
+  }));
+  const id = await warp.invoke({
+    action: "import",
+    input: JSON.stringify({ ...config, type: "warp" }),
+  });
+  await warp.invoke({ action: "generate", id });
+  const nodes = db.all<ProxyNode>("nodes");
+  expect(new Set(nodes.map((n) => n.name)).size).toBe(nodes.length);
+  expect(nodes[0].name).toContain("WARP1 · H3 · 🇯🇵 东京 NRT");
+  expect(nodes[0].name).not.toContain(nodes[0].address);
+  expect(nodes[0].masque).toMatchObject({ country: "CN", colo: "NRT" });
+  expect(
+    trace("ip=192.0.2.4\nloc=CN\nwarp=on\ncolo=invalid").colo,
+  ).toBeUndefined();
 });

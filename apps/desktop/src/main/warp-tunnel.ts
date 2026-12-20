@@ -12,6 +12,7 @@ export type Result = Endpoint & {
   speed?: number;
   exit?: string;
   country?: string;
+  colo?: string;
   geo?: NonNullable<ProxyNode["masque"]>["geo"];
   error?: string;
 };
@@ -61,7 +62,11 @@ export function tunnelInput(
     },
   };
 }
-export function trace(text: string) {
+export function trace(text: string): {
+  exit: string;
+  country: string;
+  colo?: string;
+} {
   const data = Object.fromEntries(
     text
       .trim()
@@ -70,7 +75,11 @@ export function trace(text: string) {
   );
   if (!["on", "plus"].includes(data.warp) || !isIP(data.ip))
     throw new Error("出口未验证为 WARP");
-  return { exit: data.ip, country: data.loc };
+  return {
+    exit: data.ip,
+    country: data.loc,
+    colo: /^[A-Z]{3}$/.test(data.colo ?? "") ? data.colo : undefined,
+  };
 }
 export class Tunnel {
   private children = new Set<ChildProcess>();

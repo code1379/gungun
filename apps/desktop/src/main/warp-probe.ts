@@ -16,7 +16,7 @@ export type WarpProbe = (
   signal: AbortSignal,
 ) => Promise<Result>;
 
-type Observation = Pick<Result, "exit" | "country" | "geo">;
+type Observation = Pick<Result, "exit" | "country" | "geo" | "colo">;
 const regions = new Intl.DisplayNames("zh-CN", {
   type: "region",
   fallback: "none",
@@ -81,6 +81,7 @@ export async function observeExit(
       await request("https://www.cloudflare.com/cdn-cgi/trace"),
     );
     info.exit = result.exit;
+    if (result.colo) info.colo = result.colo;
     if (/^[A-Z]{2}$/.test(result.country) && codes.has(result.country)) {
       info.country = result.country;
       return info;
