@@ -126,17 +126,17 @@ function signature(n: ProxyNode) {
 }
 const regions = new Intl.DisplayNames("zh-CN", { type: "region" });
 function exitLabel(r: Result) {
-  if (!r.exit) return r.ms != null ? "地区未核实" : "出口检测失败";
-  if (
-    !r.country ||
-    !/^[A-Z]{2}$/.test(r.country) ||
-    ["XX", "ZZ"].includes(r.country)
-  )
+  const country = r.geo?.country ?? r.country;
+  if (!r.exit && !r.geo) return r.ms != null ? "地区未核实" : "出口检测失败";
+  if (!country || !/^[A-Z]{2}$/.test(country) || ["XX", "ZZ"].includes(country))
     return "出口地区未知";
   const flag = String.fromCodePoint(
-    ...Array.from(r.country, (c) => 127397 + c.charCodeAt(0)),
+    ...Array.from(country, (c) => 127397 + c.charCodeAt(0)),
   );
-  return [flag, regions.of(r.country), r.country].join(" ");
+  return (
+    [flag, regions.of(country), country].join(" ") +
+    (r.geo ? " · " + r.geo.provider : "")
+  );
 }
 export class Warp {
   private probing?: AbortController;
@@ -191,7 +191,7 @@ export class Warp {
   recordRetest(
     subject: ProxyNode,
     test: TestResult,
-    info: { exit?: string; country?: string },
+    info: Pick<Result, "exit" | "country" | "geo">,
   ) {
     const row = this.rows().find((r) => r.id === subject.masque?.accountId);
     if (
@@ -213,6 +213,7 @@ export class Warp {
     if (!e || e.sni !== subject.sni) return false;
     const r: Result = {
       ...e,
+      geo: info.geo,
       exit: info.exit,
       country: info.country,
       ms: test.latencyMs ?? undefined,
@@ -230,7 +231,12 @@ export class Warp {
       const saved = this.store.saveNode({
         ...current,
         name: (row.name.slice(0, 28) + " · " + e.name).slice(0, 120),
-        masque: { ...current.masque, exit: r.exit, country: r.country },
+        masque: {
+          ...current.masque,
+          geo: r.geo,
+          exit: r.exit,
+          country: r.country,
+        },
       });
       row.catalog![subject.id] = signature(saved);
       this.store.result(test);
@@ -264,6 +270,7 @@ export class Warp {
           sni: e.sni,
           masque: {
             accountId: row.id,
+            geo: result?.geo,
             exit: result?.exit,
             country: result?.country,
             protocol: e.protocol,

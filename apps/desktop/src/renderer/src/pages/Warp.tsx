@@ -783,12 +783,12 @@ function Routes({
         测下载速度（每条可用线路约 1 MB）
       </div>
       <p className="text-xs text-muted-foreground">
-        通过实际隧道请求 Cloudflare
-        Trace，查询出口 IP 和地区。延迟取两次请求中较快的有效结果。
+        通过实际隧道请求 Cloudflare Trace。地区缺失时依次向 Ping0、IP.SB
+        查询，服务方会看到该线路的出口 IP。延迟取两次请求中较快的有效结果。
       </p>
       {!dirty && row.results.length > 0 && !row.results.some((r) => r.exit) && (
         <p className="text-destructive text-sm">
-          未验证到可用出口，请检查本机 Mihomo 核心和网络后重新生成。
+          Trace 未确认 WARP 状态。第三方归属地仅供参考。
         </p>
       )}
       {dirty && !!row.results.length && (
@@ -816,7 +816,7 @@ function Routes({
           <table className="w-full text-left text-sm">
             <thead>
               <tr>
-                {["端点", "协议", "请求", "下载", "Trace 出口", ""].map((h) => (
+                {["端点", "协议", "请求", "下载", "出口与来源", ""].map((h) => (
                   <th key={h} className="py-2">
                     {h}
                   </th>
@@ -842,7 +842,20 @@ function Routes({
                       <td>{r.ms?.toFixed(0)} ms</td>
                       <td>{r.speed === undefined ? "—" : r.speed + " KB/s"}</td>
                       <td>
-                        {r.exit ? [r.country,r.exit].join(" ") : "地区未核实"}
+                        {r.geo && (
+                          <div>
+                            {r.geo.provider} · {r.geo.country} {r.geo.ip}
+                          </div>
+                        )}
+                        {r.exit ? (
+                          <div>
+                            Trace · {r.country} {r.exit}
+                          </div>
+                        ) : r.geo ? (
+                          "WARP 状态未核实"
+                        ) : (
+                          "地区未核实"
+                        )}
                       </td>
                       <td>
                         <Button

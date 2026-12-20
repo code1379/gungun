@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { availablePort } from "./local-runtime";
+import type { ProxyNode } from "@gungun/domain";
 import type { Account, Endpoint } from "./warp-account";
 
 export type Result = Endpoint & {
@@ -11,6 +12,7 @@ export type Result = Endpoint & {
   speed?: number;
   exit?: string;
   country?: string;
+  geo?: NonNullable<ProxyNode["masque"]>["geo"];
   error?: string;
 };
 const exec = promisify(execFile);

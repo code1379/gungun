@@ -1,3 +1,4 @@
+import { observeExit } from "../apps/desktop/src/main/warp-probe";
 import { parse } from "yaml";
 import {
   getList,
@@ -559,4 +560,56 @@ it("refreshes failed WARP labels on local retests and separates unknown geograph
   expect(db.results().find((r) => r.subjectId === original.id)?.latencyMs).toBe(
     187,
   );
+});
+it("does not contact other providers when Trace returns a valid region", async () => {
+  const request = vi.fn().mockResolvedValue("ip=192.0.2.2\nloc=CN\nwarp=on");
+  expect(await observeExit(new AbortController().signal, request)).toEqual({
+    exit: "192.0.2.2",
+    country: "CN",
+  });
+  expect(request).toHaveBeenCalledTimes(1);
+});
+it("labels Ping0 from the same route without treating geolocation as WARP verification", async () => {
+  const request = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("timeout"))
+    .mockResolvedValueOnce("2001:db8::1\n中国 香港 九龙\nAS123\nexample");
+  const info = await observeExit(new AbortController().signal, request);
+  expect(info).toEqual({
+    geo: { provider: "Ping0", country: "HK", ip: "2001:db8::1" },
+  });
+  expect(request).toHaveBeenCalledTimes(2);
+  const { db, warp } = fixture(async (_a, e) => ({ ...e, ...info, ms: 151 }));
+  const id = await warp.invoke({ action: "import", input });
+  await warp.invoke({ action: "generate", id });
+  const n = db.all<ProxyNode>("nodes")[0];
+  expect(n.name).toContain("Ping0");
+  expect(n.masque?.geo).toEqual(info.geo);
+  expect(n.masque?.exit).toBeUndefined();
+  expect(toMihomo(warp.bindLocal([n])[0]).type).toBe("masque");
+  await expect(warp.invoke({ action: "connect", id })).rejects.toThrow(
+    "请先测试端点",
+  );
+});
+it("keeps IP.SB and Trace IPs distinct, handles blocked responses and cancellation", async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce("ip=192.0.2.2\nloc=XX\nwarp=plus")
+    .mockResolvedValueOnce("<html>blocked</html>")
+    .mockResolvedValueOnce('{"ip":"192.0.2.3","country_code":"US"}');
+  expect(await observeExit(new AbortController().signal, request)).toEqual({
+    exit: "192.0.2.2",
+    geo: { provider: "IP.SB", ip: "192.0.2.3", country: "US" },
+  });
+  expect(request.mock.calls[2][0]).toBe("https://api.ip.sb/geoip");
+  expect(
+    await observeExit(new AbortController().signal, async () => "blocked"),
+  ).toEqual({});
+  const controller = new AbortController();
+  const cancel = vi.fn(async () => {
+    controller.abort();
+    throw new Error("cancelled");
+  });
+  await expect(observeExit(controller.signal, cancel)).rejects.toThrow();
+  expect(cancel).toHaveBeenCalledOnce();
 });
