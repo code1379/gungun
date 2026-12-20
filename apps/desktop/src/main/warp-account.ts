@@ -6,6 +6,8 @@ import {
   generateKeyPairSync,
   randomBytes,
 } from "node:crypto";
+import { defaultWarpOptions, type WarpOptions } from "../warp-sources";
+import { official, type Listed } from "./warp-sources";
 import { isIP } from "node:net";
 import { z } from "zod";
 
@@ -25,7 +27,15 @@ export type Account = Pending & {
   endpoint_h2_v4: string;
   endpoint_h2_v6: string;
 };
-export type Endpoint = { ip: string; port: number; protocol: "H3" | "H2" };
+export type Endpoint = {
+  dns?: string[];
+  sni?: string;
+  source?: string;
+  region?: string;
+  ip: string;
+  port: number;
+  protocol: "H3" | "H2";
+};
 const clean = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 const ip = (v: unknown, n: number) => {
   const s = clean(v).split("/")[0];
@@ -240,32 +250,37 @@ export function candidates(
   a: Account,
   protocol: Endpoint["protocol"],
   custom: string,
+  options: WarpOptions = defaultWarpOptions,
+  third4: Listed[] = [],
+  third6: Listed[] = [],
 ): Endpoint[] {
   const list: Endpoint[] = [];
-  const add = (protocol: Endpoint["protocol"], ip: string, port = 443) => {
-    if (!ip) return;
+  const add = (ip: string, port: number, source: string, region?: string) => {
     if (!isIP(ip) || !Number.isInteger(port) || port < 1 || port > 65535)
       throw new Error("请填写 IP:端口 或 [IPv6]:端口");
-    if (
-      !list.some(
-        (e) => e.ip === ip && e.port === port && e.protocol === protocol,
-      )
-    )
-      list.push({ protocol, ip, port });
+    if (!list.some((e) => e.ip === ip && e.port === port))
+      list.push({ ip, port, protocol, source, region });
   };
-
-  if (!custom.trim()) {
-    add(protocol, protocol === "H3" ? a.endpoint_v4 : a.endpoint_h2_v4);
-    if (a.type === "WARP") add(protocol, "162.159.199.2");
-    else if (protocol === "H3") add(protocol, "162.159.197.1");
-    add(protocol, protocol === "H3" ? a.endpoint_v6 : a.endpoint_h2_v6);
-  } else
+  const { ipv4, ipv6 } = official(a.type, protocol);
+  // IPv4 is unconditional, regardless of account overrides or optional sources.
+  for (const port of options.ports) {
+    for (const ip of ipv4) add(ip, port, "官方 IPv4");
+    if (options.ipv6) for (const ip of ipv6) add(ip, port, "官方 IPv6");
+  }
+  if (options.third4)
+    for (const e of third4) add(e.ip, e.port, "第三方 IPv4", e.region);
+  if (options.third6)
+    for (const e of third6)
+      for (const port of options.ports)
+        add(e.ip, port, "第三方 IPv6", e.region);
+  if (custom.trim())
     for (const item of custom.trim().split(/[\s,，]+/)) {
       const m = /^(?:\[([^\]]+)\]|([\d.]+))(?::(\d+))?$/.exec(item);
       if (!m) throw new Error("请填写 IP:端口 或 [IPv6]:端口");
-      add(protocol, m[1] || m[2], Number(m[3] ?? 443));
+      for (const port of m[3] ? [Number(m[3])] : options.ports)
+        add(m[1] || m[2], port, "自定义");
     }
-  if (!list.length || list.length > 32)
-    throw new Error("每轮可测试 1 至 32 条线路");
+  if (!list.length || list.length > 256)
+    throw new Error("每轮可测试 1 至 256 条线路，请减少端口或来源");
   return list;
 }

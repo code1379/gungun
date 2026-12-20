@@ -11,6 +11,16 @@ import {
   Checkbox,
 } from "../components/ui";
 import { useApp } from "../api";
+import {
+  defaultWarpOptions,
+  warpPorts,
+  exportDefaults,
+  dnsOptions,
+  sniOptions,
+  testUrls,
+  type ExportSettings,
+  type warpSources,
+} from "../../../warp-sources";
 import type { Warp as Manager } from "../../../main/warp";
 
 type State = ReturnType<Manager["list"]>;
@@ -74,6 +84,9 @@ export default function Warp({ visible }: { visible: boolean }) {
         select(result);
         open("");
       }
+      if (action === "generate")
+        note("已生成 " + result + " 个节点，可直接保存 YAML 或连接单条线路。");
+      if (action === "saveYaml" && result) note("已保存到 " + result);
       if (action === "diagnose") note(host + " · " + result);
       if (action === "publish")
         note("已加入节点与订阅，可在代理组和分流规则中选择该线路。");
@@ -184,7 +197,7 @@ export default function Warp({ visible }: { visible: boolean }) {
               </Button>
             ) : (
               <Button disabled={busy} onClick={() => void perform("export")}>
-                导出含私钥的配置
+                备份账户 JSON
               </Button>
             )}
             <Button
@@ -364,7 +377,7 @@ export default function Warp({ visible }: { visible: boolean }) {
                 )}
                 <p className="text-sm">
                   由本机直接向 Cloudflare
-                  注册设备并绑定公钥。注册后将测试默认端点，不会切换系统代理。
+                  注册设备并绑定公钥。注册后可直接生成节点，不会自动测试或切换系统代理。
                 </p>
                 <div className="flex items-center gap-2">
                   <Checkbox checked={consent} onCheckedChange={agree} />
@@ -409,25 +422,23 @@ function Routes({
   const [mode, protocol] = useState(row.mode);
   const [custom, edit] = useState(row.custom);
   const [manual, setManual] = useState(!!row.custom);
-  const [defaults, setDefaults] = useState<string[]>([]);
+  const [options, configure] = useState(row.options ?? defaultWarpOptions);
+  const [settings, change] = useState(row.settings ?? exportDefaults);
+  const [defaults, setDefaults] = useState<{ ipv4: string[]; ipv6: string[] }>({
+    ipv4: [],
+    ipv6: [],
+  });
   const [error, setError] = useState("");
   useEffect(() => {
     let disposed = false;
-    setDefaults([]);
     setError("");
-    void call<{ ip: string; port: number }[]>("warp", {
+    void call<typeof defaults>("warp", {
       action: "endpoints",
       id: row.id,
       mode,
     })
       .then((list) => {
-        if (!disposed)
-          setDefaults(
-            list.map(
-              (e) =>
-                (e.ip.includes(":") ? "[" + e.ip + "]" : e.ip) + ":" + e.port,
-            ),
-          );
+        if (!disposed) setDefaults(list);
       })
       .catch((e) => {
         if (!disposed) setError(e.message);
@@ -439,11 +450,54 @@ function Routes({
   const input = manual ? custom.trim() : "";
   const [download, measure] = useState(false);
   const locked = busy || !!row.active;
-  const dirty = mode !== row.mode || input !== row.custom || (manual && !input);
+  const dirty =
+    mode !== row.mode ||
+    input !== row.custom ||
+    (manual && !input) ||
+    JSON.stringify(options) !==
+      JSON.stringify(row.options ?? defaultWarpOptions) ||
+    JSON.stringify(settings) !== JSON.stringify(row.settings ?? exportDefaults);
+  const params = { mode, custom: input, options, settings, download };
+  const disabled = locked || !defaults.ipv4.length || (manual && !input);
+  const addresses = (ips: string[]) =>
+    ips
+      .map((ip) => (ip.includes(":") ? "[" + ip + "]" : ip))
+      .map((ip) =>
+        options.ports.length === 1 ? ip + ":" + options.ports[0] : ip,
+      )
+      .join(" · ");
+  function option(
+    key: keyof ExportSettings,
+    label: string,
+    choices: readonly (number | string)[],
+    suffix = "",
+  ) {
+    return (
+      <Field label={label}>
+        <Select
+          disabled={locked}
+          value={String(settings[key])}
+          onValueChange={(v) =>
+            change({
+              ...settings,
+              [key]: typeof settings[key] === "number" ? Number(v) : v,
+            })
+          }
+        >
+          {choices.map((v) => (
+            <option key={v} value={String(v)}>
+              {v}
+              {suffix}
+            </option>
+          ))}
+        </Select>
+      </Field>
+    );
+  }
   return (
     <section className="space-y-4 rounded-xl border bg-card p-5">
-      <div className="flex items-center justify-between">
-        <h2 className="font-semibold">MASQUE 端点优选</h2>
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="font-semibold">MASQUE 节点配置</h2>
         {row.active ? (
           <Button disabled={busy} onClick={() => void perform("stop")}>
             停止线路
@@ -451,13 +505,10 @@ function Routes({
         ) : (
           <Button
             variant="default"
-            disabled={busy || (manual ? !input : !defaults.length)}
-            onClick={() =>
-              void perform("scan", { mode, custom: input, download })
-            }
+            disabled={disabled}
+            onClick={() => void perform("generate", params)}
           >
-            <Gauge />
-            测试端点
+            生成节点配置
           </Button>
         )}
       </div>
@@ -484,28 +535,75 @@ function Routes({
       </fieldset>
       <fieldset className="space-y-2">
         <legend className="text-sm font-medium">端点来源</legend>
-        <label className="flex items-center gap-3 rounded-lg border p-3 text-sm">
+        <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+          <div className="flex items-start gap-3 rounded-lg border border-primary/60 bg-primary/5 p-3 text-sm">
+            <input
+              aria-label="官方 IPv4"
+              className="mt-1"
+              type="checkbox"
+              checked
+              disabled
+            />
+            <div>
+              <strong>官方 IPv4 · 必选</strong>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {error || addresses(defaults.ipv4)}
+              </p>
+            </div>
+          </div>
+          {(["ipv6", "third4", "third6"] as const).map((k) => (
+            <label
+              key={k}
+              className={
+                "flex items-start gap-3 rounded-lg border p-3 text-sm " +
+                (options[k] ? "border-primary/60 bg-primary/5" : "")
+              }
+            >
+              <input
+                type="checkbox"
+                className="mt-1"
+                disabled={locked}
+                checked={options[k]}
+                onChange={(e) =>
+                  configure({ ...options, [k]: e.target.checked })
+                }
+              />
+              <span>
+                {k === "ipv6"
+                  ? "官方 IPv6"
+                  : k === "third4"
+                    ? "第三方 IPv4 · 订阅"
+                    : "第三方 IPv6 · 内置"}
+                <span className="mt-1 block text-xs text-muted-foreground">
+                  {k === "ipv6"
+                    ? addresses(defaults.ipv6)
+                    : k === "third4"
+                      ? "按来源更新，保留订阅端口"
+                      : "美国、芬兰、德国、英国、荷兰、马来西亚"}
+                </span>
+              </span>
+            </label>
+          ))}
+        </div>
+        {(options.third4 || options.third6) && (
+          <p className="text-xs text-muted-foreground">
+            第三方端点可能带来隐私风险。仅获取公开地址，不上传账户。来源地区未经出口验证。
+          </p>
+        )}
+        {options.third4 && (
+          <SourceInfo id={row.id} family={4} locked={locked} />
+        )}
+        {options.third6 && (
+          <SourceInfo id={row.id} family={6} locked={locked} />
+        )}
+        <label className="flex items-center gap-2 text-sm">
           <input
-            type="radio"
-            checked={!manual}
-            disabled={locked}
-            onChange={() => setManual(false)}
-          />
-          <span>
-            默认端点
-            <span className="mt-1 block text-xs text-muted-foreground">
-              {error || defaults.join(" · ") || "正在读取…"}
-            </span>
-          </span>
-        </label>
-        <label className="flex items-center gap-3 rounded-lg border p-3 text-sm">
-          <input
-            type="radio"
+            type="checkbox"
             checked={manual}
             disabled={locked}
-            onChange={() => setManual(true)}
+            onChange={(e) => setManual(e.target.checked)}
           />
-          自定义端点
+          追加自定义端点
         </label>
         {manual && (
           <Input
@@ -516,7 +614,111 @@ function Routes({
           />
         )}
       </fieldset>
-      <div className="flex items-center gap-2 text-sm">
+      <fieldset className="space-y-2">
+        <legend className="text-sm font-medium">端口</legend>
+        <div className="flex flex-wrap gap-2">
+          {warpPorts.map((port) => {
+            const checked = options.ports.includes(port);
+            return (
+              <label
+                key={port}
+                className={
+                  "flex items-center gap-2 rounded-full border px-3 py-1.5 text-sm " +
+                  (checked ? "border-primary/60 bg-primary/5" : "")
+                }
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  disabled={locked || (checked && options.ports.length === 1)}
+                  onChange={() =>
+                    configure({
+                      ...options,
+                      ports: warpPorts.filter((p) =>
+                        p === port ? !checked : options.ports.includes(p),
+                      ),
+                    })
+                  }
+                />
+                {port === 443 ? "443 标准端口" : port}
+              </label>
+            );
+          })}
+        </div>
+      </fieldset>
+      <div className="grid grid-cols-2 gap-3">
+        {option("dns", "远程 DNS", Object.keys(dnsOptions))}
+        {option("sni", "SNI", sniOptions)}
+      </div>
+      <details className="rounded-lg border p-3 text-sm">
+        <summary className="cursor-pointer font-medium">
+          Mihomo 导出设置 · 分流、DNS 与自动优选
+        </summary>
+        <div className="mt-3 grid grid-cols-2 gap-3">
+          {option("url", "延迟测试地址", testUrls)}
+          {option("rule", "分流规则", ["全部代理", "中国大陆直连"])}
+          {option("resolution", "解析模式", ["fake-ip", "redir-host"])}
+          {mode === "H3" && option("cc", "拥塞控制", ["bbr", "cubic", "reno"])}
+          {option(
+            "interval",
+            "自动组测试间隔",
+            [60, 300, 600, 1800, 3600],
+            " 秒",
+          )}
+          {option(
+            "tolerance",
+            "自动组切换阈值",
+            [0, 10, 30, 50, 100, 200],
+            " ms",
+          )}
+        </div>
+        <p className="mt-2 text-xs text-muted-foreground">
+          IPv6 随端点和 DNS 自动启用。以上设置只写入导出的配置，不改变 Gungun
+          的分流规则。
+        </p>
+      </details>
+      {!dirty && !!row.generated?.length && (
+        <section className="space-y-2 rounded-lg border p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong>已生成 {row.generated.length} 个节点</strong>
+            <Button disabled={busy} onClick={() => void perform("saveYaml")}>
+              保存 Mihomo YAML
+            </Button>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            文件含私钥，请勿公开分享。生成配置无需先测速。
+          </p>
+          <div className="max-h-64 overflow-auto">
+            {row.generated.map((e, index) => (
+              <div
+                key={e.name}
+                className="flex items-center justify-between gap-2 border-t py-2 text-sm"
+              >
+                <span>
+                  {e.name}
+                  <small className="block text-muted-foreground">
+                    {e.source} · {e.sni}
+                  </small>
+                </span>
+                <Button
+                  disabled={locked}
+                  onClick={() => void perform("connectGenerated", { index })}
+                >
+                  连接
+                </Button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      <div className="flex flex-wrap items-center gap-3 border-t pt-4 text-sm">
+        <Button
+          disabled={disabled}
+          onClick={() => void perform("scan", params)}
+        >
+          <Gauge />
+          测试端点（可选）
+        </Button>
         <Checkbox
           disabled={locked}
           checked={download}
@@ -524,9 +726,13 @@ function Routes({
         />
         测下载速度（每条可用线路约 1 MB）
       </div>
+      <p className="text-xs text-muted-foreground">
+        通过实际隧道请求 Cloudflare
+        Trace，记录请求耗时和出口信息。测试不影响系统代理。
+      </p>
       {dirty && !!row.results.length && (
         <p className="text-sm text-muted-foreground">
-          参数已修改，请重新测试。
+          参数已修改，请重新生成或测试。
         </p>
       )}
       {!dirty && !!row.results.length && (
@@ -549,7 +755,7 @@ function Routes({
           <table className="w-full text-left text-sm">
             <thead>
               <tr>
-                {["端点", "协议", "请求", "下载", "出口", ""].map((h) => (
+                {["端点", "协议", "请求", "下载", "Trace 出口", ""].map((h) => (
                   <th key={h} className="py-2">
                     {h}
                   </th>
@@ -561,6 +767,9 @@ function Routes({
                 <tr key={index} className="border-t">
                   <td className="py-3">
                     {r.ip.includes(":") ? "[" + r.ip + "]" : r.ip}:{r.port}
+                    <small className="block text-muted-foreground">
+                      {r.source} {r.region}
+                    </small>
                   </td>
                   <td>{r.protocol}</td>
                   {r.error ? (
@@ -591,5 +800,85 @@ function Routes({
         </>
       )}
     </section>
+  );
+}
+
+function SourceInfo({
+  id,
+  family,
+  locked,
+}: {
+  id: string;
+  family: 4 | 6;
+  locked: boolean;
+}) {
+  const { call, run } = useApp();
+  const [status, setStatus] = useState("");
+  const [waiting, setWaiting] = useState(false);
+  const [refresh, count] = useState(0);
+  useEffect(() => {
+    let disposed = false;
+    setWaiting(true);
+    void call<{
+      items: { region: string }[];
+      updated: number;
+      warning: string;
+    }>("warp", { action: "sourceList", id, family, refresh: refresh > 0 })
+      .then((r) => {
+        if (!disposed)
+          setStatus(
+            r.items.length +
+              " 个 · " +
+              [...new Set(r.items.map((e) => e.region).filter(Boolean))].join(
+                "、",
+              ) +
+              " · " +
+              (r.updated ? new Date(r.updated).toLocaleString() : "内置列表") +
+              " " +
+              r.warning,
+          );
+      })
+      .catch((e) => {
+        if (!disposed) setStatus(e.message);
+      })
+      .finally(() => {
+        if (!disposed) setWaiting(false);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [id, family, refresh, call]);
+  function link(key: keyof typeof warpSources, text: string) {
+    return (
+      <button
+        type="button"
+        className="text-primary underline"
+        onClick={() =>
+          void run(() => call("warp", { action: "sourceLink", input: key }))
+        }
+      >
+        {text}
+      </button>
+    );
+  }
+  return (
+    <div className="space-y-1 rounded-lg bg-muted p-3 text-xs">
+      <p>
+        IPv{family} · {waiting ? "正在获取列表…" : status}
+      </p>
+      {family === 4 && <p>北京时间 5、12、17、22 点后首次使用时更新。</p>}
+      <div className="flex items-center gap-3">
+        端点来源 {link(family === 4 ? "warp4" : "warp6", "WARP")}
+        {link(family === 4 ? "zt4" : "zt6", "Zero Trust")}
+        {family === 4 ? link("submit", "投稿端点") : link("usque", "Usque")}
+        <button
+          className="ml-auto text-primary"
+          disabled={waiting || locked}
+          onClick={() => count(refresh + 1)}
+        >
+          更新列表
+        </button>
+      </div>
+    </div>
   );
 }

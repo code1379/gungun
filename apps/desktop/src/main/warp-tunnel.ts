@@ -36,7 +36,9 @@ export function tunnelInput(
     "-w",
     password,
   ];
-  if (a.type === "Zero Trust")
+  for (const dns of e.dns ?? []) args.push("-d", dns);
+  if (e.sni) args.push("-s", e.sni);
+  else if (a.type === "Zero Trust")
     args.push("-s", "zt-masque.cloudflareclient.com");
   if (v6) args.push("-6");
   if (!a.ipv4) args.push("-F");

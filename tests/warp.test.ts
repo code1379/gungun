@@ -1,3 +1,18 @@
+import { parse } from "yaml";
+import {
+  getList,
+  parseList,
+  lastUpdate,
+} from "../apps/desktop/src/main/warp-sources";
+import {
+  buildWarpYaml,
+  generateNodes,
+} from "../apps/desktop/src/main/warp-export";
+import {
+  defaultWarpOptions,
+  exportDefaults,
+  warpSources,
+} from "../apps/desktop/src/warp-sources";
 import { vi, it, expect, afterEach } from "vitest";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
@@ -109,7 +124,7 @@ it("rejects unverified exits and invalid endpoints", () => {
   expect(trace("ip=1.1.1.1\nwarp=plus\nloc=HK").country).toBe("HK");
   expect(
     candidates(account, "H3", "[2606:4700::1]:443,1.1.1.1,1.1.1.1"),
-  ).toHaveLength(2);
+  ).toHaveLength(4);
   expect(() => candidates(account, "H2", "192.0.2.4:65536")).toThrow("端口");
 });
 it("uses H2 directly and does not give the tunnel a device token", () => {
@@ -295,3 +310,97 @@ it("keeps legacy fixed H2 choices, rejects implicit upstream routing and only sc
   expect(open.mock.calls.map((c) => c[1].protocol)).toEqual(["H2"]);
   expect(warp.list().rows[0].front).toBeUndefined();
 });
+
+it("generates without a tunnel or subscription request and keeps official IPv4 when adding sources", async () => {
+  const { warp } = fixture();
+  const id = await warp.invoke({ action: "import", input });
+  const open = vi
+    .spyOn(Tunnel.prototype, "open")
+    .mockResolvedValue({ ms: 15, country: "HK", exit: "192.0.2.10" });
+  const request = vi.fn();
+  vi.stubGlobal("fetch", request);
+  const options = {
+    ...defaultWarpOptions,
+    ports: [443, 8443],
+    ipv6: true,
+    third6: true,
+  };
+  await warp.invoke({
+    action: "generate",
+    mode: "H2",
+    id,
+    options,
+    custom: "1.1.1.1:8443",
+  });
+  const row = warp.list().rows[0];
+  expect(row.generated).toHaveLength(29);
+  expect(row.generated?.slice(0, 2).map((n) => n.source)).toEqual([
+    "官方 IPv4",
+    "官方 IPv6",
+  ]);
+  expect(row.generated?.some((n) => n.ip === "1.1.1.1")).toBe(true);
+  expect(open).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
+  expect(row.results).toHaveLength(0);
+  expect(JSON.stringify(row)).not.toContain(private_key);
+  await warp.invoke({ action: "connectGenerated", id, index: 0 });
+  expect(open).toHaveBeenCalledOnce();
+  expect(warp.list().rows[0].active?.protocol).toBe("H2");
+});
+it("selects account-specific public lists and falls back to last valid data", async () => {
+  const { db } = fixture();
+  const req = vi
+    .fn()
+    .mockResolvedValueOnce(new Response("1.1.1.1:8883@SG | public"))
+    .mockResolvedValueOnce(new Response("bad"));
+  vi.stubGlobal("fetch", req);
+  const first = await getList(db, "Zero Trust", 4, false);
+  expect(req.mock.calls[0][0]).toBe(warpSources.zt4);
+  expect(req.mock.calls[0][1]).toMatchObject({
+    redirect: "error",
+    credentials: "omit",
+  });
+  expect(first.items[0].port).toBe(8883);
+  await getList(db, "Zero Trust", 4, false);
+  expect(req).toHaveBeenCalledOnce();
+  const refreshed = await getList(db, "Zero Trust", 4, true);
+  expect(refreshed.warning).toContain("失败");
+  expect(refreshed.items).toEqual(first.items);
+  expect((await getList(db, "WARP", 6, false)).items).toHaveLength(24);
+  expect(lastUpdate(Date.parse("2026-12-20T04:30:00+08:00"))).toBe(
+    Date.parse("2026-12-19T22:00:00+08:00"),
+  );
+  expect(() =>
+    parseList(
+      `127.0.0.1:443@bad
+192.168.1.1:443
+[::1]:443`,
+      4,
+    ),
+  ).toThrow();
+});
+it.each(["H2", "H3"] as const)(
+  "exports %s Mihomo YAML with only tunnel credentials",
+  (mode) => {
+    const settings = { ...exportDefaults, interval: 600, tolerance: 50 };
+    const pool = candidates(account, mode, "", {
+      ...defaultWarpOptions,
+      ipv6: true,
+    });
+    const yaml = buildWarpYaml(
+      account,
+      generateNodes(pool, account.type, settings),
+      settings,
+    );
+    expect(yaml).not.toContain("secret-bearer");
+    const parsed = parse(yaml);
+    expect(parsed.ipv6).toBe(true);
+    expect(parsed.proxies[0]["private-key"]).toBe(private_key);
+    expect(parsed.proxies[0].network).toBe(mode === "H2" ? "h2" : undefined);
+    expect(parsed["proxy-groups"][1]).toMatchObject({
+      type: "url-test",
+      interval: 600,
+      tolerance: 50,
+    });
+  },
+);

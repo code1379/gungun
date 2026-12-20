@@ -90,3 +90,9 @@ HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
 WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
+
+## MASQUE endpoint references
+
+The WARP endpoint selector references [MASQUE 导航](https://masque.pages.dev/) and the [MASQUE converter](https://masque-converter.pages.dev/).
+The initial IPv6 lists in `warp-ipv6.json` contain public addresses and region labels from the [WARP list](https://masque.pages.dev/endpoint/3rd/warp-ipv6.txt) and the [Zero Trust list](https://masque.pages.dev/endpoint/3rd/zt-ipv6.txt).
+The optional IPv4 feeds use the corresponding [WARP](https://masque.pages.dev/endpoint/3rd/warp-ipv4.txt) and [Zero Trust](https://masque.pages.dev/endpoint/3rd/zt-ipv4.txt) lists.

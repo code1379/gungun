@@ -108,7 +108,17 @@ try {
   await expect(page.getByText(/162\.159\.197\.1:443/)).toBeVisible();
   await page.getByRole("button",{name:"H2 · HTTP/2 / TCP"}).click();
   await expect(page.getByText("162.159.197.2:443",{exact:true})).toBeVisible();
-  console.log("WARP smoke passed: offline Zero Trust import without Keychain.");
+  const officialIPv4 = page.getByRole("checkbox", {name:"官方 IPv4",exact:true});
+  await expect(officialIPv4).toBeChecked();
+  await expect(officialIPv4).toBeDisabled();
+  await page.getByRole("checkbox",{name:/官方 IPv6/}).check();
+  await page.getByRole("checkbox",{name:/第三方 IPv6/}).check();
+  await page.getByRole("button",{name:"生成节点配置",exact:true}).click();
+  await expect(page.getByRole("button",{name:"保存 Mihomo YAML"})).toBeVisible();
+  await expect(page.getByText("已生成 14 个节点",{exact:true})).toBeVisible();
+  await expect(officialIPv4).toBeChecked();
+  await expect(page.getByText("已保存 · 未连接", {exact:true})).toBeVisible();
+  console.log("WARP smoke passed: offline Zero Trust import and generation without a tunnel.");
 
   await page.getByRole("button", { name: "VPS 管理", exact: true }).click();
   await page.getByRole("button", { name: "添加 VPS", exact: true }).click();

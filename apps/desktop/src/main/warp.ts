@@ -22,6 +22,20 @@ import {
   type Pending,
   type Endpoint,
 } from "./warp-account";
+import {
+  buildWarpYaml,
+  generateNodes,
+  exportSchema,
+  type Generated,
+} from "./warp-export";
+import { exportDefaults, type ExportSettings } from "../warp-sources";
+import {
+  defaultWarpOptions,
+  warpSources,
+  warpPorts,
+  type WarpOptions,
+} from "../warp-sources";
+import { getList, official } from "./warp-sources";
 import { Tunnel, type Result } from "./warp-tunnel";
 
 const request = z.object({
@@ -33,7 +47,12 @@ const request = z.object({
     "retry",
     "export",
     "scan",
+    "generate",
+    "saveYaml",
+    "connectGenerated",
     "endpoints",
+    "sourceList",
+    "sourceLink",
     "connect",
     "stop",
     "delete",
@@ -48,6 +67,25 @@ const request = z.object({
   consent: z.boolean().default(false),
   mode: z.enum(["H3", "H2"]).default("H3"),
   custom: z.string().max(2048).default(""),
+  settings: exportSchema.default(exportDefaults),
+  options: z
+    .object({
+      ipv6: z.boolean(),
+      third4: z.boolean(),
+      third6: z.boolean(),
+      ports: z
+        .array(
+          z
+            .number()
+            .int()
+            .refine((p) => warpPorts.includes(p)),
+        )
+        .min(1)
+        .max(warpPorts.length),
+    })
+    .default(defaultWarpOptions),
+  family: z.union([z.literal(4), z.literal(6)]).default(4),
+  refresh: z.boolean().default(false),
   front: z.literal("").optional(),
   tag: z.string().default(""),
   download: z.boolean().default(false),
@@ -67,6 +105,9 @@ type Row = {
   fixed?: number;
   mode: Endpoint["protocol"];
   custom: string;
+  options?: WarpOptions;
+  settings?: ExportSettings;
+  generated?: Generated[];
 };
 export class Warp {
   private live = new Map<string, { tunnel: Tunnel; result: Result }>();
@@ -265,8 +306,28 @@ export class Warp {
       this.busy = false;
     }
   }
+  private async prepare(row: Row) {
+    const options = row.options ?? defaultWarpOptions;
+    const third4 = options.third4
+      ? await getList(this.store, row.kind, 4, false)
+      : undefined;
+    const third6 = options.third6
+      ? await getList(this.store, row.kind, 6, false)
+      : undefined;
+    const pool = candidates(
+      this.read(row),
+      row.mode,
+      row.custom,
+      options,
+      third4?.items,
+      third6?.items,
+    );
+    if (this.cancelled) throw new Error("已取消");
+    return generateNodes(pool, row.kind, row.settings ?? exportDefaults);
+  }
   private async scan(row: Row, download: boolean) {
-    const pool = candidates(this.read(row), row.mode, row.custom);
+    const pool = await this.prepare(row);
+    row.generated = pool;
     const results: Result[] = [];
     for (const e of pool) {
       if (this.cancelled) throw new Error("已取消");
@@ -323,10 +384,19 @@ export class Warp {
       );
     }
     if (q.action === "list") return this.list();
-    if (q.action === "endpoints") {
+    if (q.action === "sourceLink") {
+      if (!Object.hasOwn(warpSources, q.input))
+        throw new Error("无效的端点来源");
+      return shell.openExternal(
+        warpSources[q.input as keyof typeof warpSources],
+      );
+    }
+    if (q.action === "endpoints" || q.action === "sourceList") {
       const row = this.rows().find((r) => r.id === q.id);
       if (!row || row.pending) throw new Error("请选择已绑定的账户");
-      return candidates(this.read(row), q.mode, "");
+      if (q.action === "sourceList")
+        return getList(this.store, row.kind, q.family, q.refresh);
+      return official(row.kind, q.mode);
     }
     if (q.action === "cancel") {
       this.cancelled = true;
@@ -377,7 +447,6 @@ export class Warp {
           }
           row.pending = false;
           this.save(row);
-          await this.scan(row, false);
         }
         return row.id;
       }
@@ -398,7 +467,7 @@ export class Warp {
         row.sealed = this.seal(await enroll(this.read(row)));
         row.pending = false;
         this.save(row);
-        await this.scan(row, false);
+
         return;
       }
       if (q.action === "export") {
@@ -420,13 +489,53 @@ export class Warp {
             },
           );
       }
-      if (q.action === "scan") {
+      if (q.action === "saveYaml") {
+        const text = buildWarpYaml(
+          this.read(row),
+          row.generated ?? [],
+          row.settings ?? exportDefaults,
+        );
+        const file = await dialog.showSaveDialog({
+          title: "保存含私钥的 Mihomo 配置",
+          defaultPath: "WARP-" + row.mode + ".yaml",
+          filters: [{ name: "YAML", extensions: ["yaml", "yml"] }],
+        });
+        if (file.canceled || !file.filePath) return "";
+        await writeFile(file.filePath, text, { mode: 0o600, flag: "wx" });
+        return file.filePath;
+      }
+      if (q.action === "connectGenerated") {
+        const e = row.generated?.[q.index ?? -1];
+        if (!e || row.front || e.protocol !== row.mode || this.live.has(row.id))
+          throw new Error("请先生成节点配置并停止现有线路");
+        const prior = row.results;
+        row.results = [e];
+        row.fixed = 0;
+        await this.connect(row);
+        const active = this.live.get(row.id)!.result;
+        row.results = [
+          active,
+          ...prior.filter((t) => t.ip !== e.ip || t.port !== e.port),
+        ];
+        this.save(row);
+        return;
+      }
+      if (q.action === "scan" || q.action === "generate") {
         if (this.live.get(row.id)?.tunnel.stopped) this.stop(row.id);
         if (this.live.has(row.id))
           throw new Error("请先停止当前线路再更换候选");
         delete row.front;
         row.mode = q.mode;
         row.custom = q.custom;
+        row.options = q.options;
+        row.settings = q.settings;
+        if (q.action === "generate") {
+          row.generated = await this.prepare(row);
+          row.results = [];
+          row.fixed = undefined;
+          this.save(row);
+          return String(row.generated.length);
+        }
         await this.scan(row, q.download);
       }
       if (q.action === "connect") {
