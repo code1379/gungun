@@ -784,7 +784,7 @@ function Routes({
       </div>
       <p className="text-xs text-muted-foreground">
         通过实际隧道请求 Cloudflare
-        Trace，记录请求耗时和出口信息。测试不影响系统代理。
+        Trace，查询出口 IP 和地区。延迟取两次请求中较快的有效结果。
       </p>
       {!dirty && row.results.length > 0 && !row.results.some((r) => r.exit) && (
         <p className="text-destructive text-sm">
@@ -839,14 +839,14 @@ function Routes({
                     </td>
                   ) : (
                     <>
-                      <td>{r.ms} ms</td>
+                      <td>{r.ms?.toFixed(0)} ms</td>
                       <td>{r.speed === undefined ? "—" : r.speed + " KB/s"}</td>
                       <td>
-                        {r.country} {r.exit}
+                        {r.exit ? [r.country,r.exit].join(" ") : "地区未核实"}
                       </td>
                       <td>
                         <Button
-                          disabled={locked || dirty}
+                          disabled={locked || dirty || !r.exit}
                           onClick={() => void perform("connect", { index })}
                         >
                           固定连接

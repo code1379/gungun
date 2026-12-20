@@ -526,3 +526,37 @@ it("cancels generation without replacing the last verified catalog", async () =>
   expect(db.all("nodes")).toEqual(before);
   expect(db.results()).toEqual(results);
 });
+it("refreshes failed WARP labels on local retests and separates unknown geography from latency", async () => {
+  const { db, warp } = fixture(async () => {
+    throw new Error("timeout");
+  });
+  const id = await warp.invoke({ action: "import", input });
+  await warp.invoke({ action: "generate", id });
+  const first = () => db.all<ProxyNode>("nodes")[0];
+  const original = first();
+  const test = {
+    subjectId: original.id,
+    kind: "node" as const,
+    sourceId: "local",
+    latencyMs: 187,
+    speedMBps: null,
+    error: null,
+    testedAt: new Date().toISOString(),
+  };
+  expect(original.name).toContain("出口检测失败");
+  expect(
+    warp.recordRetest(original, test, { exit: "192.0.2.4", country: "JP" }),
+  ).toBe(true);
+  const verified = first();
+  expect(verified.name).toContain("日本 JP");
+  expect(verified.masque?.exit).toBe("192.0.2.4");
+  expect(warp.list().rows[0].generated?.[0].name).toContain("日本 JP");
+  expect(toMihomo(warp.bindLocal([verified])[0]).type).toBe("masque");
+  expect(warp.recordRetest(original, test, {})).toBe(false);
+  expect(warp.recordRetest(verified, test, {})).toBe(true);
+  expect(first().name).toContain("地区未核实");
+  expect(first().masque?.exit).toBeUndefined();
+  expect(db.results().find((r) => r.subjectId === original.id)?.latencyMs).toBe(
+    187,
+  );
+});

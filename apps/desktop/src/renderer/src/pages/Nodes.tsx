@@ -548,7 +548,7 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
                     </TableCell>
                     <TableCell title={n.name}>
                       <strong>{n.name}</strong>
-                      {"masque" in n && n.masque?.exit && <small className="block truncate text-muted-foreground" title={n.masque.exit}>出口 {n.masque.exit}</small>}
+                      {"masque" in n && n.masque?.exit && <small className="block truncate text-muted-foreground" title={"Cloudflare Trace 返回的 IP 和地区，其他网站的判断可能不同"}>Trace 出口 {n.masque.exit}</small>}
                       {"nodeIds" in n ? (
                         <Badge tone="blue">{n.nodeIds.length} 跳</Badge>
                       ) : (

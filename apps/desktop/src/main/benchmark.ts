@@ -43,6 +43,7 @@ function nativeDelay(socketPath:string, proxy:string, url:string, timeout:number
     request.on("error",err=>reject(request.destroyed && !signal.aborted && err.name==="AbortError"?new Error("整链探测超时"):err));
   });
 }
+export type ExitCheck = { signal: AbortSignal; run: (port:number)=>Promise<void> };
 export interface Measurement {
   latencyMs: number;
   speedMBps: number | null;
@@ -339,6 +340,7 @@ export class Benchmark {
     },
     siteProbe?: (port: number) => Promise<number>,
     latencyDeadline?: number,
+    exitCheck?: ExitCheck,
   ): Promise<Measurement> {
     const downloadURL = new URL(settings.downloadUrl);
     if (
@@ -411,7 +413,8 @@ export class Benchmark {
         processError = e;
         exited = true;
       });
-      await readiness.wait(() => exited || !!probe?.signal.aborted);
+      await readiness.wait(() => exited || !!probe?.signal.aborted || !!exitCheck?.signal.aborted);
+      exitCheck?.signal.throwIfAborted();
       probe?.signal.throwIfAborted();
       if (processError) throw processError;
       if (siteProbe) return { latencyMs: await siteProbe(port), speedMBps: null, error: null };
@@ -442,7 +445,7 @@ export class Benchmark {
           [...latencyCommon, ...(probe ? [] : ["--output", "/dev/null"]),
             "--", settings.latencyUrl, ...(probe ? [] : [settings.latencyUrl])],
           {
-            signal: probe?.signal,
+            signal: probe?.signal ?? exitCheck?.signal,
             timeout: budgetMs + 2000,
             env: {
               ...process.env,
@@ -463,6 +466,7 @@ export class Benchmark {
           throw new Error(`延迟测试未获得有效 HTTP 响应：${latencyOutput.trim() || "无响应"}`);
         latencyMs = Math.min(...latencySamples);
       }
+      if (exitCheck) await exitCheck.run(port);
       const downloadTimeout = probe?.downloadTimeoutMs ?? settings.timeoutMs;
       const common = [
         "--silent",
@@ -496,7 +500,7 @@ export class Benchmark {
                 downloadURL.toString(),
               ],
               {
-                signal: probe?.signal,
+                signal: probe?.signal ?? exitCheck?.signal,
                 timeout: downloadTimeout + 2000,
                 env: {
                   ...process.env,
@@ -565,6 +569,7 @@ export class Benchmark {
     source: VPS | null,
     settings: Settings,
     speed: boolean,
+    exitCheck?: ExitCheck,
   ): Promise<TestResult> {
     const isChain = "nodeIds" in subject;
     const result: TestResult = {
@@ -614,7 +619,7 @@ export class Benchmark {
       } else {
         const deadline = Date.now() + 2 * settings.timeoutMs;
         try {
-          Object.assign(result, await this.measure([subject], undefined, source, settings, speed));
+          Object.assign(result, await this.measure([subject], undefined, source, settings, speed, undefined, undefined, undefined, undefined, exitCheck));
         } catch (error) {
           // A stale DNS result or silent UDP path may persist for the core's
           // lifetime. Reopen once after cleanup, within the original budget.

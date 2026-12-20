@@ -10,7 +10,7 @@ import {
   randomUUID,
 } from "node:crypto";
 import { z } from "zod";
-import { bindMasque, type ProxyNode } from "@gungun/domain";
+import { bindMasque, type ProxyNode, type TestResult } from "@gungun/domain";
 import type { Store } from "./store";
 import { availablePort } from "./local-runtime";
 import {
@@ -126,7 +126,7 @@ function signature(n: ProxyNode) {
 }
 const regions = new Intl.DisplayNames("zh-CN", { type: "region" });
 function exitLabel(r: Result) {
-  if (!r.exit) return "出口检测失败";
+  if (!r.exit) return r.ms != null ? "地区未核实" : "出口检测失败";
   if (
     !r.country ||
     !/^[A-Z]{2}$/.test(r.country) ||
@@ -187,6 +187,56 @@ export class Warp {
       });
     }
     return nodes;
+  }
+  recordRetest(
+    subject: ProxyNode,
+    test: TestResult,
+    info: { exit?: string; country?: string },
+  ) {
+    const row = this.rows().find((r) => r.id === subject.masque?.accountId);
+    if (
+      !row ||
+      !subject.masque ||
+      row.catalog?.[subject.id] !== signature(subject)
+    )
+      return false;
+    const current = this.store
+      .all<ProxyNode>("nodes")
+      .find((n) => n.id === subject.id);
+    if (!current?.masque || signature(current) !== signature(subject))
+      return false;
+    const matches = (e: Endpoint) =>
+      e.ip === subject.address &&
+      e.port === subject.port &&
+      e.protocol === subject.masque?.protocol;
+    const e = row.generated?.find(matches);
+    if (!e || e.sni !== subject.sni) return false;
+    const r: Result = {
+      ...e,
+      exit: info.exit,
+      country: info.country,
+      ms: test.latencyMs ?? undefined,
+      speed:
+        test.speedMBps == null
+          ? undefined
+          : Math.round((test.speedMBps * 1000000) / 1024),
+      error: test.latencyMs == null ? "连接失败" : undefined,
+    };
+    e.name = endpointName(row.kind, e, exitLabel(r));
+    const index = row.results.findIndex(matches);
+    if (index >= 0) row.results[index] = r;
+    else row.results.push(r);
+    this.store.transaction(() => {
+      const saved = this.store.saveNode({
+        ...current,
+        name: (row.name.slice(0, 28) + " · " + e.name).slice(0, 120),
+        masque: { ...current.masque, exit: r.exit, country: r.country },
+      });
+      row.catalog![subject.id] = signature(saved);
+      this.store.result(test);
+      this.save(row);
+    });
+    return true;
   }
   private sync(row: Row, measured?: Map<Generated, Result>) {
     this.store.transaction(() => {

@@ -10,7 +10,7 @@ import { basename, dirname, join } from "node:path";
 import { isIP } from "node:net";
 import { stringify } from "yaml";
 import { Warp } from "./warp";
-import { createWarpProbe } from "./warp-probe";
+import { createWarpProbe, warpExitCheck } from "./warp-probe";
 import { UrNetwork } from "./urnetwork";
 import { clipboard, dialog, shell } from "electron";
 import {
@@ -1354,15 +1354,18 @@ export class API {
                 async (_report, signal) => {
                   await pooled(jobs, s.settings().concurrency, async ({ subject, source, item }) => {
                     if (signal.aborted) return;
+                    const check = !source && "masque" in subject && subject.masque ? warpExitCheck(signal) : undefined;
                     const result = await this.testGate.run(async () => {
                       if (signal.aborted) return null;
                       item.state = "running";
                       this.notify();
                       const localSubject = !source && !("nodeIds" in subject) ? localNodes.find(n=>n.id===subject.id)! : subject;
-                      return this.benchmark.test(localSubject, source ? nodes : localNodes, source, s.settings(), q.speed);
+                      return this.benchmark.test(localSubject, source ? nodes : localNodes, source, s.settings(), q.speed, check);
                     });
                     if (!result || signal.aborted) return;
-                    s.result(result);
+                    if (check && "masque" in subject) {
+                      if (!this.warp.recordRetest(subject,result,check.info)) return;
+                    } else s.result(result);
                     item.state = "completed";
                     if (result.error) failed++;
                     completed++;
