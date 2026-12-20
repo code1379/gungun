@@ -198,6 +198,7 @@ export const websiteSchema = z.object({
 });
 export type Website = z.infer<typeof websiteSchema>;
 export interface RemoteState {
+  websiteBindIP?: string;
   schemaVersion: 1;
   hostId: string;
   hostName?: string;

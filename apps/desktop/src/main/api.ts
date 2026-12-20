@@ -1,3 +1,4 @@
+import { needsOriginCertificate, originTLSHosts } from "./certificates";
 import {MediaCache,type MediaTarget,measureMedia} from "./site-media";
 import { captureSites } from "./site-capture";
 import { diagnoseSite } from "./site-diagnosis";
@@ -803,6 +804,10 @@ export class API {
           q.accountId = existing.accountId;
         }
         if (q.zoneId) q.zoneUnbound = false;
+        // Tunnel ownership comes from verified recovery or deployment, never
+        // from a stale edit form. Unbinding or changing zones invalidates it.
+        if (existing) q.tunnelId = !q.zoneUnbound && existing.zoneId === q.zoneId &&
+          existing.accountId === q.accountId ? existing.tunnelId : "";
         value = s.saveVps(q);
         break;
       }
@@ -937,6 +942,13 @@ export class API {
         const result = await recoverVps(s, this.ssh, q.draft, q.expected);
         this.notify();
         await this.restoreZoneBindings(result.id);
+        const recovered = s.get<VPS>("vps", result.id);
+        if (q.expected.hasTunnel && recovered.zoneId && recovered.accountId) {
+          // Host recovery is already committed. Manual sync retries failed lookups.
+          await this.orchestrator.restoreTunnelBinding(recovered).catch(() =>
+            console.warn("未能恢复 Tunnel 绑定，请核对 Cloudflare 配置后手动同步节点"),
+          );
+        }
         return result;
       }
       case "sshCheck": {
@@ -1007,7 +1019,7 @@ export class API {
       }
       case "syncVps": {
         const v = s.get<VPS>("vps", id.parse(input));
-        const createRun = () => (step: Step) => this.orchestrator.sync(v, step);
+        const createRun = () => (step: Step) => this.orchestrator.sync(s.get<VPS>("vps", v.id), step, true);
         return this.tasks.submit("手动同步 VPS 节点", v.id, createRun(), undefined, createRun);
       }
       case "deploy": {
@@ -1840,7 +1852,7 @@ export class API {
           const state = await this.ssh.state(v);
           if (
             state.certificate &&
-            Date.parse(state.certificate.notAfter) < Date.now() + 30 * 86400000
+            needsOriginCertificate(state.certificate, originTLSHosts(state))
           )
             this.tasks.submit("自动续期证书", v.id, (step) =>
               step("续期并部署证书", () =>

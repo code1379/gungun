@@ -55,6 +55,7 @@ type State struct {
 	HostName          string       `json:"hostName,omitempty"`
 	Kind              string       `json:"kind"`
 	PublicAddress     string       `json:"publicAddress"`
+	WebsiteBindIP     string       `json:"websiteBindIP,omitempty"`
 	Namespace         string       `json:"namespace"`
 	ZoneName          string       `json:"zoneName"`
 	Services          []Service       `json:"services"`
@@ -109,6 +110,12 @@ func (s *State) Normalize() error {
 	}
 	if s.HostID == "" || !validHost.MatchString(s.PublicAddress) {
 		return errors.New("hostId and publicAddress required")
+	}
+	if s.WebsiteBindIP != "" {
+		ip := net.ParseIP(s.WebsiteBindIP)
+		if ip == nil || !ip.IsGlobalUnicast() {
+			return errors.New("websiteBindIP must be a unicast IP address")
+		}
 	}
 	if s.Kind != "public" && s.Kind != "nat" {
 		return errors.New("kind must be public or nat")

@@ -1,10 +1,10 @@
+import { tunnelIngress, verifiedTunnelId } from "./tunnel-binding";
 import { randomUUID, createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import {
   serviceSchema,
-  matchesDNSName,
   websiteSchema,
   type ProxyNode,
   type Chain,
@@ -15,7 +15,7 @@ import {
 } from "@gungun/domain";
 import { Cloudflare, withCloudflareMutation, compensate } from "./cloudflare";
 import { createVpsResourceManifest, type VpsResourceManifest } from "./vps-retirement";
-import { Certificates } from "./certificates";
+import { Certificates, needsOriginCertificate, originTLSHosts } from "./certificates";
 import type { Store } from "./store";
 import type { SSH } from "./ssh";
 import { StepFallbackError, type Step } from "./tasks";
@@ -28,30 +28,6 @@ const _protocolDomainPrefix: Record<Service["protocol"], string> = {
   "vless-ws": "vless-ws",
   "vless-reality": "reality",
 };
-
-function tunnelIngress(state: Pick<RemoteState, "services" | "websites" | "camouflage">) {
-  return [
-    ...state.services
-      .filter((service) => service.access === "argo")
-      .map((service) => ({
-        hostname: service.domain,
-        service:
-          service.protocol === "vless-ws"
-            ? `https://127.0.0.1:${service.port}`
-            : `http://127.0.0.1:${service.port}`,
-        ...(service.protocol === "vless-ws"
-          ? { originRequest: { originServerName: service.domain } }
-          : {}),
-      })),
-    ...state.websites
-      .filter((website) => website.access === "argo")
-      .map((website) => ({
-        hostname: website.domain,
-        service: `http://127.0.0.1:${website.port}`,
-      })),
-    ...(state.camouflage ? [{ hostname: state.camouflage.domain, service: `http://127.0.0.1:${state.camouflage.port}` }] : []),
-  ];
-}
 
 export function tunnelIngressSignature(
   state: Pick<RemoteState, "services" | "websites" | "camouflage">,
@@ -85,6 +61,39 @@ export class Orchestrator {
       namespace: vps.namespace,
       zoneName: vps.zoneName,
     };
+  }
+
+  private async prepareOrigin(
+    vps: VPS,
+    state: RemoteState,
+    pending: Pick<RemoteState, "services" | "websites">,
+    needsCaddy: boolean,
+    step: Step,
+  ) {
+    const initialize = async () => {
+      await step("安装并初始化 Caddy", () => this.ssh.fq(vps, "core update caddy"));
+      return this.withVpsMetadata(
+        vps,
+        await step("读取 Caddy 初始化后的配置", () => this.ssh.state(vps)),
+      );
+    };
+    // Fresh installs need the Caddy binary first. Repair existing SAN gaps
+    // before a core update validates and restarts the current listeners.
+    const initializeFirst = needsCaddy && !state.certificate;
+    if (initializeFirst) state = await initialize();
+    const hosts = originTLSHosts(state, pending);
+    if (hosts.length && needsOriginCertificate(state.certificate, hosts)) {
+      if (!vps.zoneId || !vps.zoneName)
+        throw new Error("申请源站证书前请先绑定 Cloudflare Zone");
+      await step("DNS-01 申请 / 更新源站证书", () =>
+        this.certificates.issue(vps, hosts, state),
+      );
+      state = this.withVpsMetadata(
+        vps,
+        await step("读取证书安装后的远程配置", () => this.ssh.state(vps)),
+      );
+    }
+    return needsCaddy && !initializeFirst ? initialize() : state;
   }
 
   private async ensureFqCurrent(vps: VPS, step: Step) {
@@ -201,7 +210,27 @@ export class Orchestrator {
       ).catch(() => {});
     }
   }
-  async sync(vps: VPS, step: Step) {
+  async restoreTunnelBinding(vps: VPS, remote?: RemoteState) {
+    if (vps.tunnelId) return vps;
+    const state = remote ?? await this.ssh.state(vps);
+    if (!tunnelIngress(state).length) return vps;
+    const settings = this.store.settings();
+    if (!settings.cloudflareEmail || !settings.cloudflareKey)
+      throw new Error("恢复已有 Tunnel 需要 Cloudflare 凭据");
+    const tunnelId = await verifiedTunnelId(vps, state, new Cloudflare(settings));
+    const updated = this.store.transaction(() => {
+      const current = this.store.get<VPS>("vps", vps.id);
+      if (JSON.stringify(current) !== JSON.stringify(vps))
+        throw new Error("核对期间主机已变化，请重新同步");
+      if (this.store.all<VPS>("vps").some(peer => peer.id !== vps.id && peer.tunnelId === tunnelId))
+        throw new Error("该 Tunnel 已绑定其他 VPS，未自动接管");
+      return this.store.putRaw("vps", { ...current, tunnelId });
+    });
+    this.notify();
+    return updated;
+  }
+
+  async sync(vps: VPS, step: Step, manual = false) {
     const data = await step("SSH 读取 fq export", (_report, signal) =>
       this.ssh.fq<{
         schemaVersion: number;
@@ -213,6 +242,15 @@ export class Orchestrator {
       throw new Error(
         "fq 导出版本或 VPS ID 不匹配，请在「编辑」中测试连接并核对远端身份",
       );
+    if (manual && !vps.tunnelId && !vps.zoneUnbound && vps.zoneId && vps.accountId) {
+      await step("核对已有 Cloudflare Tunnel 绑定", async () => {
+        try {
+          await this.restoreTunnelBinding(vps);
+        } catch {
+          throw new StepFallbackError("未能核实 Tunnel，保留原绑定并继续同步节点。请检查账户、CNAME 和回源配置");
+        }
+      });
+    }
     const incoming = new Set(data.nodes.map((n) => n.id));
     const removedIds = new Set(
       this.store
@@ -281,6 +319,7 @@ export class Orchestrator {
       let state = await step("读取远程真实配置", () =>
         this.ssh.state(originalVps),
       );
+      vps = await this.restoreTunnelBinding(vps, state);
       state = {
         ...state,
         schemaVersion: 1,
@@ -326,15 +365,6 @@ export class Orchestrator {
         state.services.some((service) => service.protocol === "vless-ws") ||
         state.websites.length > 0 ||
         !!state.camouflage;
-      if (needsCaddy) {
-        await step("安装并初始化 Caddy", () =>
-          this.ssh.fq(vps, "core update caddy"),
-        );
-        state = this.withVpsMetadata(
-          vps,
-          await step("读取 Caddy 初始化后的配置", () => this.ssh.state(vps)),
-        );
-      }
 
       const cf = new Cloudflare(this.store.settings(), undefined, (account, tunnel, hosts) => this.store.saveLocal(`tunnelRoutes:${account}:${tunnel}`, hosts));
       const prefix: Record<Service["protocol"], string> = {
@@ -371,39 +401,7 @@ export class Orchestrator {
       }
 
       // 所有协议共用一张源站证书；只把通配符无法覆盖的入口加入额外 SAN。
-      const certificateHosts = services
-        .filter(
-          (service) =>
-            service.protocol === "vless-ws" ||
-            (!["snell", "vless-reality"].includes(service.protocol) &&
-              service.access !== "argo"),
-        )
-        .map((service) => service.domain)
-        .filter(Boolean);
-      if (certificateHosts.length) {
-        if (!vps.zoneId || !vps.zoneName)
-          throw new Error("申请源站证书前请先绑定 Cloudflare Zone");
-        const expiresAt = Date.parse(state.certificate?.notAfter || "");
-        const needsCertificate =
-          !state.certificate ||
-          !Number.isFinite(expiresAt) ||
-          expiresAt < Date.now() + 30 * 86400000 ||
-          certificateHosts.some(
-            (host) =>
-              !state.certificate?.domains?.some((pattern) =>
-                matchesDNSName(pattern, host),
-              ),
-          );
-        if (needsCertificate) {
-          await step("DNS-01 申请 / 更新源站证书", () =>
-            this.certificates.issue(vps, certificateHosts, state),
-          );
-          state = this.withVpsMetadata(
-            vps,
-            await step("读取证书安装后的远程配置", () => this.ssh.state(vps)),
-          );
-        }
-      }
+      state = await this.prepareOrigin(vps, state, { services, websites: [] }, needsCaddy, step);
 
       // 把本次所有服务先合并进同一份远程状态，再统一配置 DNS / Tunnel。
       for (const service of services) {
@@ -604,6 +602,7 @@ export class Orchestrator {
     try {
       await this.ensureFqCurrent(vps, step);
       let state = await step("读取远程真实配置", () => this.ssh.state(vps));
+      vps = await this.restoreTunnelBinding(vps, state);
       const previousTunnelHosts = tunnelIngress(state).flatMap((r) => r.hostname ? [r.hostname] : []);
       state = {
         ...state,
@@ -682,49 +681,11 @@ export class Orchestrator {
         state.websites.length > 0 ||
         state.services.some((item) => item.protocol === "vless-ws") ||
         !!state.camouflage;
-      if (needsCaddy) {
-        await step("安装并初始化 Caddy", () =>
-          this.ssh.fq(vps, "core update caddy"),
-        );
-        state = this.withVpsMetadata(
-          vps,
-          await step("读取 Caddy 初始化后的配置", () => this.ssh.state(vps)),
-        );
-      }
 
-      const certificateHosts = [
-        ...(service &&
-        !["snell", "vless-reality"].includes(service.protocol) &&
-        (service.protocol === "vless-ws" || service.access !== "argo")
-          ? [service.domain]
-          : []),
-        ...(website && website.access !== "argo" ? [website.domain] : []),
-      ];
-      const needsCert =
-        (service &&
-          service.protocol !== "snell" &&
-          service.protocol !== "vless-reality" &&
-          (service.protocol === "vless-ws" || service.access !== "argo")) ||
-        (website && website.access !== "argo");
-      if (
-        needsCert &&
-        (!state.certificate ||
-          Date.parse(state.certificate.notAfter) < Date.now() + 30 * 86400000 ||
-          certificateHosts.some(
-            (host) =>
-              !state.certificate?.domains?.some((pattern) =>
-                matchesDNSName(pattern, host),
-              ),
-          ))
-      ) {
-        await step("DNS-01 申请独立泛域名证书", () =>
-          this.certificates.issue(vps, certificateHosts, state),
-        );
-        state = this.withVpsMetadata(
-          vps,
-          await step("读取证书安装后的远程配置", () => this.ssh.state(vps)),
-        );
-      }
+      state = await this.prepareOrigin(vps, state, {
+        services: service ? [service] : [],
+        websites: website ? [website] : [],
+      }, needsCaddy, step);
       if (service) {
         service = { ...service };
         if (service.protocol === "vless-ws") {
@@ -861,7 +822,8 @@ export class Orchestrator {
       try {
         if (!vps.zoneId || !vps.zoneName || !vps.accountId) throw new Error("请先绑定 Cloudflare Zone 和 Account");
         await this.ensureFqCurrent(vps, step);
-      let state = await step("读取远程真实配置", () => this.ssh.state(vps));
+        let state = await step("读取远程真实配置", () => this.ssh.state(vps));
+        vps = await this.restoreTunnelBinding(vps, state);
         state = { ...state, schemaVersion: 1, hostId: vps.id, hostName: vps.name, kind: vps.kind, publicAddress: vps.publicAddress, namespace: vps.namespace, zoneName: vps.zoneName };
         const previousTunnelHosts = tunnelIngress(state).flatMap((r) => r.hostname ? [r.hostname] : []);
         const previousSignature = tunnelIngressSignature(state);
@@ -920,6 +882,7 @@ export class Orchestrator {
     const action = async () => {
       await this.ensureFqCurrent(vps, step);
       const state = await step("读取真实配置", () => this.ssh.state(vps));
+      vps = await this.restoreTunnelBinding(vps, state);
       const previousTunnelHosts = tunnelIngress(state).flatMap((r) => r.hostname ? [r.hostname] : []);
       const previousTunnelSignature = tunnelIngressSignature(state);
       const backup = await step("备份配置", () =>

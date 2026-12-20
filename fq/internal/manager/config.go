@@ -138,6 +138,12 @@ func CaddyConfig(s State, root string) M {
 			listen = fmt.Sprintf("127.0.0.1:%d", w.Port)
 		}
 		server := serverFor(w.Port, listen, w.Access != "argo")
+		// A VPN can own the same port on a separate interface. Keep the
+		// loopback listener for health checks when the operator pins an IP.
+		if w.Access != "argo" && s.WebsiteBindIP != "" {
+			port := strconv.Itoa(w.Port)
+			server["listen"] = []string{net.JoinHostPort("127.0.0.1", port), net.JoinHostPort(s.WebsiteBindIP, port)}
+		}
 		transport := M{"protocol": "http"}
 		if w.UpstreamTLS {
 			transport["tls"] = M{}
@@ -163,23 +169,9 @@ func CaddyConfig(s State, root string) M {
 		server["routes"] = append(server["routes"].([]any), staticSiteRoute(s.Camouflage.Domain))
 	}
 
-	apps := M{"http": M{"servers": servers}}
-	needsTLS := false
-	for _, v := range s.Services {
-		if v.Protocol == "vless-ws" {
-			needsTLS = true
-			break
-		}
-	}
-	if !needsTLS {
-		for _, w := range s.Websites {
-			if w.Access != "argo" {
-				needsTLS = true
-				break
-			}
-		}
-	}
-	if needsTLS {
+	// Bound draining of long-lived requests below the service action timeout.
+	apps := M{"http": M{"servers": servers, "grace_period": "5s"}}
+	if caddyNeedsCertificate(s) {
 		apps["tls"] = M{"certificates": M{"load_files": []any{M{
 			"certificate": filepath.Join(root, "cert.pem"),
 			"key": filepath.Join(root, "key.pem"),

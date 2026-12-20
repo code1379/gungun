@@ -27,7 +27,7 @@ var commands = []commandHelp{
 	{"update vX.Y.Z", "将 fq 自身更新到指定版本", "示例：fq update v1.0.0"},
 	{"core update [组件]", "安装或更新指定组件", "默认更新 sing-box，也支持 caddy 和 cloudflared。\n示例：fq core update caddy"},
 	{"warp [操作]", "查看状态、安装、连接或断开 WARP", "status 查看状态（默认），install 安装并连接，connect 连接，disconnect 断开。\n示例：fq warp status"},
-	{"cert csr|install", "生成证书签名请求或安装证书", "从标准输入读取 JSON。csr 使用 domain 和 domains，install 使用 certificate。"},
+	{"cert csr|install", "生成证书签名请求或安装证书", "从标准输入读取 JSON。csr 使用 domain 和 domains，install 使用 certificate 和待部署的额外 domains。两者均合并已有 TLS 入口。"},
 	{"bench", "从标准输入读取 JSON，测试延迟和可选的下载速度", "示例：fq bench < bench.json"},
 	{"uninstall --yes [--purge]", "移除服务，默认保留配置和备份", "必须用 --yes 确认。加上 --purge 会同时删除配置和备份，无法撤销。"},
 }

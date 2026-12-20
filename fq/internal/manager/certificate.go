@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -11,14 +12,46 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
+
+func caddyTLSHosts(s State) []string {
+	var hosts []string
+	for _, v := range s.Services {
+		if v.Protocol == "vless-ws" {
+			hosts = append(hosts, v.Domain)
+		}
+	}
+	for _, w := range s.Websites {
+		if w.Access != "argo" {
+			hosts = append(hosts, w.Domain)
+		}
+	}
+	return hosts
+}
+
+func originTLSHosts(s State) []string {
+	hosts := caddyTLSHosts(s)
+	for _, v := range s.Services {
+		switch v.Protocol {
+		case "hysteria2", "tuic", "anytls":
+			hosts = append(hosts, v.Domain)
+		}
+	}
+	return hosts
+}
 
 func (m *Manager) CSR(domain string, extra []string) (M, error) {
 	if !validDomain.MatchString(domain) {
 		return nil, errors.New("invalid certificate domain")
 	}
+	state, e := m.Load()
+	if e != nil {
+		return nil, e
+	}
+	extra = append(originTLSHosts(state), extra...)
 	keyPath := filepath.Join(m.Root, "key.pem")
 	var key *ecdsa.PrivateKey
 	b, e := os.ReadFile(keyPath)
@@ -77,49 +110,60 @@ func (m *Manager) CSR(domain string, extra []string) (M, error) {
 	}
 	return M{"csr": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr}))}, nil
 }
-func (m *Manager) InstallCertificate(cert string) (M, error) {
-	block, _ := pem.Decode([]byte(cert))
-	if block == nil {
-		return nil, errors.New("invalid certificate PEM")
+func (m *Manager) checkCertificate(cert []byte, hosts []string) (*x509.Certificate, error) {
+	key, err := os.ReadFile(filepath.Join(m.Root, "key.pem"))
+	if err != nil {
+		return nil, err
 	}
-	parsed, e := x509.ParseCertificate(block.Bytes)
-	if e != nil {
-		return nil, e
+	pair, err := tls.X509KeyPair(cert, key)
+	if err != nil {
+		return nil, fmt.Errorf("invalid origin certificate/key pair: %w", err)
 	}
-	if parsed.NotAfter.Before(time.Now().Add(time.Hour)) {
-		return nil, errors.New("certificate expired or expires too soon")
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return nil, err
 	}
-	keyPEM, e := os.ReadFile(filepath.Join(m.Root, "key.pem"))
-	if e != nil {
-		return nil, e
+	now := time.Now()
+	if now.Before(leaf.NotBefore) || leaf.NotAfter.Before(now.Add(time.Hour)) {
+		return nil, errors.New("origin certificate not yet valid, expired or expires too soon")
 	}
-	keyBlock, _ := pem.Decode(keyPEM)
-	if keyBlock == nil {
-		return nil, errors.New("invalid key")
+	for _, host := range hosts {
+		if err := leaf.VerifyHostname(host); err != nil {
+			return nil, fmt.Errorf("origin certificate missing SAN for %s: %w", host, err)
+		}
 	}
-	key, e := x509.ParsePKCS8PrivateKey(keyBlock.Bytes)
-	if e != nil {
-		return nil, e
+	return leaf, nil
+}
+
+func (m *Manager) checkInstalledCertificate(s State) error {
+	hosts := originTLSHosts(s)
+	if len(hosts) == 0 {
+		return nil
 	}
-	private, ok := key.(*ecdsa.PrivateKey)
-	if !ok {
-		return nil, errors.New("invalid ECDSA key")
+	cert, err := os.ReadFile(filepath.Join(m.Root, "cert.pem"))
+	if err != nil {
+		return err
 	}
-	public, ok := parsed.PublicKey.(*ecdsa.PublicKey)
-	if !ok || !private.PublicKey.Equal(public) {
-		return nil, errors.New("certificate key mismatch")
-	}
+	_, err = m.checkCertificate(cert, hosts)
+	return err
+}
+
+func (m *Manager) InstallCertificate(cert string, pending ...string) (M, error) {
 	s, e := m.Load()
 	if e != nil {
 		return nil, e
 	}
-	domain := s.Namespace + "." + s.ZoneName
-	if e = parsed.VerifyHostname("node." + domain); e != nil {
-		return nil, e
-	}
-	// Migrate legacy state before generating configs or checking VLESS + WS.
 	if e = s.Normalize(); e != nil {
 		return nil, fmt.Errorf("normalize remote state before certificate install: %w", e)
+	}
+	domain := s.Namespace + "." + s.ZoneName
+	hosts := append(originTLSHosts(s), pending...)
+	parsed, e := m.checkCertificate([]byte(cert), append(hosts, domain))
+	if e != nil {
+		return nil, e
+	}
+	if !slices.Contains(parsed.DNSNames, "*."+domain) {
+		return nil, fmt.Errorf("origin certificate missing wildcard SAN for *.%s", domain)
 	}
 	backup, e := m.Backup()
 	if e != nil {

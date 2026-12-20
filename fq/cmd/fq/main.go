@@ -177,7 +177,7 @@ func run(args []string) error {
 			if args[1] == "csr" {
 				result, e = m.CSR(input.Domain, input.Domains)
 			} else if args[1] == "install" {
-				result, e = m.InstallCertificate(input.Certificate)
+				result, e = m.InstallCertificate(input.Certificate, input.Domains...)
 			} else {
 				return errors.New("invalid cert operation")
 			}

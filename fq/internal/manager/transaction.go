@@ -114,17 +114,7 @@ func caddyRequired(s State) bool {
 }
 
 func caddyNeedsCertificate(s State) bool {
-	for _, service := range s.Services {
-		if service.Protocol == "vless-ws" {
-			return true
-		}
-	}
-	for _, website := range s.Websites {
-		if website.Access != "argo" {
-			return true
-		}
-	}
-	return false
+	return len(caddyTLSHosts(s)) > 0
 }
 
 // Caddy can be installed before DNS-01 finishes. Do not start or validate
@@ -349,6 +339,10 @@ func (m *Manager) Apply(s State) (M, error) {
 	}
 	if e = AtomicWrite(filepath.Join(stage, "tunnel.env"), []byte("TUNNEL_TOKEN="+s.TunnelToken+"\n"), 0600); e != nil {
 		return nil, e
+	}
+	// Apply commits a deployment. Only core initialization may defer TLS.
+	if e = m.checkInstalledCertificate(s); e != nil {
+		return nil, fmt.Errorf("origin TLS precheck failed: %w", e)
 	}
 	if e = m.precheck(s, stage); e != nil {
 		return nil, fmt.Errorf("precheck failed (backup %s): %w", backup, e)

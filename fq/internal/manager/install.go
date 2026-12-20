@@ -341,6 +341,11 @@ func SingBoxAssetName(arch string, alpine bool) string {
 // Caddy binary is installed. When TLS is still pending, it starts the other
 // managed services but deliberately leaves Caddy stopped until cert.pem exists.
 func (m *Manager) initializeCaddyState(state State) error {
+	if m.caddyEnabled(state) && caddyNeedsCertificate(state) {
+		if err := m.checkInstalledCertificate(state); err != nil {
+			return fmt.Errorf("renew origin certificate before Caddy update: %w", err)
+		}
+	}
 	backup, err := m.Backup()
 	if err != nil {
 		return err

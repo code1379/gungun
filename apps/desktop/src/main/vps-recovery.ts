@@ -55,6 +55,9 @@ export async function inspectVps(ssh: SSH, draft: VPS) {
     publicAddress: config.publicAddress,
     zoneName: config.zoneName ?? "",
     serviceCount: config.services?.length ?? 0,
+    hasTunnel: !!raw.camouflage || [raw.services, raw.websites].some(items =>
+      Array.isArray(items) && items.some(item => item?.access === "argo"),
+    ),
   };
 }
 
