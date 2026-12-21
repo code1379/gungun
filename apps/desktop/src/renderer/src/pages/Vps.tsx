@@ -64,7 +64,7 @@ const sshLabels = {
   untrusted: "请在编辑 VPS 时测试连接并核验 SSH 主机指纹",
 };
 
-export default function Vps({ visible }: { visible: boolean }) {
+export default function Vps({ visible, deploy, openNodes }: { visible: boolean; deploy:(id:string)=>void; openNodes:(id:string)=>void }) {
   const { data, call, run } = useApp();
   const pageTasks = usePageTasks();
   const [editing, setEditing] = useState<VPS | null>(null);
@@ -255,6 +255,8 @@ export default function Vps({ visible }: { visible: boolean }) {
                 {current.username}@{current.address}:{current.sshPort}
               </p>
             </div>
+            <Button onClick={() => deploy(current.id)}>部署此主机</Button>
+            <Button onClick={() => openNodes(current.id)}>查看节点</Button>
             <Badge>{current.kind === "nat" ? "NAT VPS" : "公网 VPS"}</Badge>
             {current.tailscale && <Badge tone="blue">Tailscale</Badge>}
           </div>
@@ -308,7 +310,7 @@ export default function Vps({ visible }: { visible: boolean }) {
               安装 / 更新 fq
             </Button>
             <Button
-              loading={pendingAction === "sync"}
+              loading={pendingAction === "sync" || data.tasks.some(t => t.vpsId === current.id && t.type === "手动同步 VPS 节点" && ["queued","running","cancelling"].includes(t.state))}
               disabled={pendingAction !== null}
               onClick={() => runAction("sync", () => pageTasks.submit("syncVps", current.id), "同步任务已加入队列")}
             >

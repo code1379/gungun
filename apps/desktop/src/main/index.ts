@@ -1,3 +1,4 @@
+import { configureNetwork } from "./internal-request";
 import { cleanAbandonedSupervisors } from "./orphans";
 import { app, BrowserWindow, ipcMain, nativeTheme, dialog, type IpcMainInvokeEvent } from "electron";
 import { join, dirname } from "node:path";
@@ -27,7 +28,7 @@ function openWindow(type = "main", id = "") {
   const win = new BrowserWindow({
     width: type === "main" ? 1280 : 1000,
     height: 820,
-    minWidth: type === "main" ? 980 : 600,
+    minWidth: type === "main" ? 1200 : 600,
     minHeight: 620,
     title: "Gungun",
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#17191c" : "#f7f8fa",
@@ -115,6 +116,12 @@ if (app.isPackaged && process.platform === "darwin" && process.argv[1] === "--re
       : join(app.getAppPath(), "../../resources/bin");
     api = new API(store, notify, resources, data, openWindow, app.isPackaged && process.platform === "darwin" ? join(dirname(app.getPath("exe")), "gungun-proxy-helper") : undefined,
       !app.isPackaged && process.platform === "darwin" ? join(app.getAppPath(), "../../native/macos/ProxyHelper.swift") : undefined);
+    if (process.platform === "darwin") configureNetwork({
+      binary: join(resources, "ip-direct"),
+      routes: () => store.settings().requestRoutes,
+      record: api.egress.record,
+      port: () => api.proxy.runtime.captureSession()?.port,
+    });
     api.pruneEmptyRegions();
     api.restoreRuleSelection();
     void api.restoreZoneBindings().catch(error => console.warn("恢复域名绑定失败", error));

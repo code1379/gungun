@@ -28,6 +28,7 @@ export default function WorkWindow({ type, id }: { type: string; id: string }) {
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     if (type !== "terminal" || !terminalRef.current) return;
+    setError("");
     const terminal = new Terminal({
       cursorBlink: true,
       fontSize: 13,
@@ -56,7 +57,7 @@ export default function WorkWindow({ type, id }: { type: string; id: string }) {
       .then(() => {
         if (!disposed) resize();
       })
-      .catch((e) => setError(String(e)));
+      .catch((e) => { if (!disposed) setError(String(e)); });
     return () => {
       disposed = true;
       observer.disconnect();
@@ -130,10 +131,11 @@ export default function WorkWindow({ type, id }: { type: string; id: string }) {
         )}
       </header>
       {error && <ErrorView error={error} />}
-      <div
-        ref={terminalRef}
-        className={type === "terminal" ? "terminal-container" : "hidden"}
-      />
+      {type === "terminal" && (
+        <div className="terminal-frame">
+          <div className="terminal-container" ref={terminalRef} />
+        </div>
+      )}
       {type === "logs" && (
         <pre className="log-output">{log || "正在读取日志…"}</pre>
       )}

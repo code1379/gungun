@@ -8,7 +8,8 @@ import {
   onlinePools,
   issuedNode,
   residentialExit,
-  type api,
+  parseUrResponse,
+  type createUrApi,
   type verify,
 } from "../apps/desktop/src/main/urnetwork";
 import type { Task } from "@gungun/domain";
@@ -40,13 +41,15 @@ const filter = { mode: "home", country: "US", minimum: 0, strict: false };
 const key = "urn_test_12345";
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   for (const close of cleanup.splice(0)) await close();
 });
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "gungun-ur-"));
   const store = new Store(join(dir, "db"));
   let n = 0;
-  const req = vi.fn<typeof api>(async (_key, method) => {
+  const req = vi.fn<ReturnType<typeof createUrApi>>(async (_key, method) => {
     if (method === "proxies") return { clients: [] };
     if (method === "provider-locations") return { locations: [location] };
     if (method === "find-providers2")
@@ -117,6 +120,11 @@ it("连续淘汰超过五个候选，跨批去重，每次先释放再申请，�
   const { ur, id, req, test, wait, store } = fixture();
   store.saveTag({ id: "existing", name: "ur.io", kind: "manual" });
   expect(() => ur.add(key)).toThrow();
+  req.mockResolvedValueOnce({
+    start_balance_byte_count: 1, balance_byte_count: 1, open_transfer_byte_count: 0,
+    plan_label: "Pro",
+  });
+  await ur.quota(id);
   for (let i = 0; i < 6; i++) test.mockRejectedValueOnce(new Error("failed"));
   const job = ur.start({ id, filter, replace: false });
   expect(() => ur.start({ id, filter, replace: false })).toThrow();
@@ -322,4 +330,89 @@ it("每个 Key 分别查询实际额度，待结算不重复计入已用，不�
     undefined,
   );
   await expect(ur.quota(id)).rejects.toThrow("额度");
+});
+
+it("相同限制标记下仅对创建频率限制作等待重试处理", async () => {
+  const refused = (message: string) => Response.json({
+    error: { client_limit_exceeded: true, upgrade_required: true, message },
+  });
+  vi.stubGlobal("fetch", vi.fn()
+    .mockResolvedValueOnce(refused("Your plan allows 5 new proxies a minute. Try again in a minute."))
+    .mockResolvedValueOnce(refused("Your plan's limit of 1 active proxy is reached."))
+    .mockResolvedValueOnce(refused("Client limit exceeded."))
+    .mockResolvedValueOnce(new Response(null, { status: 402 }))
+    .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "Retry-After": "85" } })));
+  const create = async () => parseUrResponse("auth-client", await fetch("https://example.invalid"));
+  await expect(create()).rejects.toMatchObject({ seconds: 60 });
+  await expect(create()).rejects.toThrow("代理名额已满");
+  await expect(create()).rejects.toThrow("客户端限制");
+  await expect(create()).rejects.toThrow("套餐不支持");
+  await expect(create()).rejects.toMatchObject({ seconds: 85 });
+});
+
+it("等待代理创建限流解除时可以停止，未签发的客户端无需释放", async () => {
+  const { ur, id, req, task, wait } = fixture();
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+    error: { client_limit_exceeded: true, message: "Try again in a minute." },
+  })));
+  const original = req.getMockImplementation()!;
+  req.mockImplementation((token, method, body, signal) =>
+    method === "auth-client"
+      ? fetch("https://example.invalid").then(response => parseUrResponse(method, response))
+      : original(token, method, body, signal),
+  );
+  const job = ur.start({ id, filter, replace: false });
+  await vi.waitFor(() => expect(task(job).progressDetail).toMatchObject({
+    status: "代理申请过于频繁，60 秒后继续",
+  }));
+  expect(ur.tasks.cancel(job)).toBe(true);
+  await wait(job, "cancelled");
+  expect(ur.list()[0].occupied).toBe(false);
+  expect(req.mock.calls.some(([, method]) => method === "remove-client")).toBe(false);
+});
+
+it("免费账号在第六次申请前等待，同账号换 Key 也不能重置，窗口到期自动继续", async () => {
+  const { ur, id, req, test, task, wait } = fixture();
+  const other = ur.add("urn_second_8888");
+  for (const k of [id, other]) {
+    req.mockResolvedValueOnce({
+      start_balance_byte_count: 1, balance_byte_count: 1, open_transfer_byte_count: 0,
+      active_transfer_balances: [{ network_id: "shared" }],
+    });
+    await ur.quota(k);
+  }
+  const start = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  for (let i = 0; i < 5; i++) test.mockRejectedValueOnce(new Error("failed"));
+  const count = () => req.mock.calls.filter(([, method]) => method === "auth-client").length;
+  const waiting = (job: string) => vi.waitFor(() =>
+    expect(task(job).progressDetail).toMatchObject({ status: expect.stringContaining("等待代理申请间隔") }));
+  const first = ur.start({ id, filter, replace: false });
+  await waiting(first);
+  expect(count()).toBe(5);
+  expect(task(first).progressDetail).toMatchObject({ attempts: 5 });
+  ur.tasks.cancel(first);
+  await wait(first, "cancelled");
+  clock.mockReturnValue(start + 60_800);
+  const next = ur.start({ id: other, filter, replace: false });
+  await waiting(next);
+  expect(count()).toBe(5);
+  clock.mockReturnValue(start + 61_000);
+  await wait(next, "success");
+  expect(count()).toBe(6);
+});
+
+it("重新筛选等待期间保留原节点，取消不会释放", async () => {
+  const { ur, id, req, test, task, wait } = fixture();
+  for (let i = 0; i < 4; i++) test.mockRejectedValueOnce(new Error("failed"));
+  await wait(ur.start({ id, filter, replace: false }), "success");
+  req.mockClear();
+  const job = ur.start({ id, filter, replace: true });
+  await vi.waitFor(() => expect(task(job).progressDetail).toMatchObject({
+    status: expect.stringContaining("等待代理申请间隔"),
+  }));
+  ur.tasks.cancel(job);
+  await wait(job, "cancelled");
+  expect(req.mock.calls.some(([, method]) => method.endsWith("-client"))).toBe(false);
+  expect(ur.list()[0].occupied).toBe(true);
 });

@@ -1,3 +1,4 @@
+import { internalRequest } from "./internal-request";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -44,7 +45,7 @@ export async function ensureLocalCore(
   await chmod(directory, 0o700);
   const temp = await mkdtemp(join(directory, "download-"));
   try {
-    const response = await fetch(
+    const response = await internalRequest("github",
       `https://api.github.com/repos/${release.repo}/releases/tags/v${release.version}`,
       { signal: AbortSignal.timeout(30000) },
     );
@@ -69,9 +70,9 @@ export async function ensureLocalCore(
       )
     )
       throw new Error("发布包缺少可信 SHA256 元数据");
-    const downloadResponse = await fetch(asset.browser_download_url, {
+    const downloadResponse = await internalRequest("github",asset.browser_download_url, {
       signal: AbortSignal.timeout(180000),
-    });
+    }, true);
     if (!downloadResponse.ok)
       throw new Error(`下载失败：HTTP ${downloadResponse.status}`);
     const bytes = Buffer.from(await downloadResponse.arrayBuffer());

@@ -1,3 +1,5 @@
+import { internalRequest } from "./internal-request";
+import { checkHealth } from "./node-health";
 import { needsOriginCertificate, originTLSHosts } from "./certificates";
 import {MediaCache,type MediaTarget,measureMedia} from "./site-media";
 import { captureSites } from "./site-capture";
@@ -12,7 +14,8 @@ import { isIP } from "node:net";
 import { stringify } from "yaml";
 import { Warp } from "./warp";
 import { createWarpProbe, warpExitCheck } from "./warp-probe";
-import { UrNetwork } from "./urnetwork";
+import { EgressHistory } from "./egress";
+import { UrNetwork, createUrProbe, createUrApi } from "./urnetwork";
 import { clipboard, dialog, shell } from "electron";
 import {
   type LiveRoute, reconcileLiveRoutes, applyLiveRoutes, switchSite, matchesRoute,routeAvailable,
@@ -45,7 +48,7 @@ import {
   type Chain,
   type LocalCore,
   type NodeTestProgress,
-  type ProxyNode,
+  type TestResult, type ProxyNode,
   type PreferredIPPoolEntry,
   type Service,
   type SubscriptionExportPreview,
@@ -107,6 +110,7 @@ export class API {
   readonly tasks: TaskCenter;
   readonly warp: Warp;
   readonly ur: UrNetwork;
+  readonly egress: EgressHistory;
   readonly orchestrator: Orchestrator;
   readonly benchmark: Benchmark;
   readonly cloudflare: CloudflareResources;
@@ -134,17 +138,22 @@ export class API {
   ) {
     this.geoFiles = new GeoFiles(store);
     this.cloudflare = new CloudflareResources(store);
-    this.cloudflareIPOptimizer = new CloudflareIPOptimizer(dataDir, store);
     this.localCore = (core, download) => ensureLocalCore(resources, dataDir, download, core);
     this.coreHelpers = join(dirname(resources), "helpers");
     if (devProxySource) this.devService = developmentService(devProxySource, join(dataDir, "development-proxy"));
+    this.egress = new EgressHistory(notify);
     this.proxy = new ProxyController(new LocalRuntime(
       this.localCore, join(dataDir, "local-runtime"), notify,
       join(this.coreHelpers, "core-supervisor.cjs"),
       () => store.settings().localCore,
       () => store.all<VPS>("vps"),
       [join(resources, "usque")],
+      () => store.settings().bypass,
     ), this.devService ?? new MacProxyAdapter(helperBinary), notify);
+    this.cloudflareIPOptimizer = new CloudflareIPOptimizer(join(resources, "ip-direct"), store, () => {
+      const runtime = this.proxy.runtime.snapshot();
+      return runtime.state === "running" ? runtime.port : undefined;
+    });
     this.testGate = new ConcurrencyGate(() => store.settings().concurrency);
     this.ssh = new SSH(store);
     this.retirement = new VpsRetirement(store, this.ssh, notify, (vpsId) => {
@@ -162,23 +171,24 @@ export class API {
     });
     this.tasks = new TaskCenter(store, notify);
 
+    const tunActive = () => !!this.proxy.runtime.snapshot().tun;
+    this.benchmark = new Benchmark(
+      this.localCore,
+      this.ssh,
+      tunActive,
+      this.egress.record,
+    );
     this.ur = new UrNetwork(store, notify, (id) => {
       const runtime = this.proxy.runtime.snapshot();
       if (runtime.state === "running" && runtime.active && this.runtimeTarget(runtime.active).nodes.some(n => n.id === id))
         throw new Error("该节点正在使用，请先停止本机代理");
-    });
+    }, createUrApi(join(resources, "ip-direct"), this.egress.record), createUrProbe(this.benchmark, tunActive));
     this.orchestrator = new Orchestrator(
       store,
       this.ssh,
       resources,
       notify,
       join(dataDir, "acme"),
-    );
-    const tunActive = () => !!this.proxy.runtime.snapshot().tun;
-    this.benchmark = new Benchmark(
-      this.localCore,
-      this.ssh,
-      tunActive,
     );
     const probeWarp = createWarpProbe(this.benchmark, () => store.settings());
     this.warp = new Warp(store, resources, notify, dataDir, (...args) => this.testGate.run(() => probeWarp(...args)));
@@ -296,15 +306,15 @@ export class API {
     let taskId = "";
     taskId = this.tasks.submit(label, null, async (_step, signal) => {
       this.cloudflareIPOptimizer.markAttempt();
+      const started = Date.now();
+      let device = "未确认";
       try {
-        const scan=await this.cloudflareIPOptimizer.scan(signal, (progress) => this.tasks.report(taskId, progress.progress, 100, progress));
-        for (const entry of this.entries().filter(e=>e.mode==="auto")) {
-          if(signal.aborted)break;
-          try { await this.autoEntry(entry.nodeId, true); }
-          catch { this.store.audit("自动优选入口",entry.nodeId,false,"本轮复验失败，保留原设置"); }
-        }
+        // Scanning must never launch a node proxy, even for previously auto-selected entries.
+        const scan = await this.cloudflareIPOptimizer.scan(signal, (progress) => this.tasks.report(taskId, progress.progress, 100, progress), (nic) => { device = nic; });
+        this.egress.record("IP 优选", device, started, "成功");
         return scan;
       } catch (error) {
+        this.egress.record("IP 优选", device, started, signal.aborted ? "已取消" : "失败");
         if (!(error instanceof Error && error.name === "AbortError")) this.cloudflareIPOptimizer.markFailure(String(error));
         throw error;
       } finally { this.cloudflareIPScanId = null; }
@@ -723,9 +733,17 @@ export class API {
       }
       case "snapshot": {
         const snapshot = s.snapshot();
+        const urIds = new Set(this.ur.list().map(k => k.id));
         return {
           ...snapshot,
           urKeys: this.ur.list(),
+          egress: this.egress.events,
+          results: snapshot.results.map(result => {
+            if (result.kind !== "node" || result.sourceId !== "local" || !urIds.has(result.subjectId)) return result;
+            const node = snapshot.nodes.find(n => n.id === result.subjectId);
+            if (node && result.contextId === this.healthContext(node)) return result;
+            return { ...result, health: { state: "历史", attempts: ["配置已变化或来自旧版本，请重新检测"], target: "" } };
+          }),
           geoFiles: this.geoFiles.status,
           policy: withRegions(s.local<Policy>("policy") ?? defaultPolicy(), snapshot),
           policyDraft: s.local<Policy>("policyDraft"),
@@ -819,7 +837,10 @@ export class API {
         await this.ur.discover(q.id, q.fingerprint);
         break;
       }
-      case "urHealth": return this.ur.health(id.parse(input));
+      case "urHealth": {
+        await this.checkSavedNode(id.parse(input), false, true);
+        return true;
+      }
       case "urPools": return this.ur.pools();
       case "urAdd": value = this.ur.add(input); break;
       case "urRemove": this.ur.remove(id.parse(input)); break;
@@ -876,6 +897,7 @@ export class API {
         if (q.cloudflareKey === "********")
           q.cloudflareKey = previous.cloudflareKey;
         if (this.proxy.runtime.snapshot().state === "running") {
+          if (JSON.stringify(q.bypass) !== JSON.stringify(previous.bypass)) throw new Error("请先停止本机代理，再修改直连规则");
           if (q.localProxyPort !== previous.localProxyPort) throw new Error("请先停止本机核心，再修改监听端口");
           if (q.localCore !== previous.localCore) throw new Error("请先停止本机代理，再更改内核");
         }
@@ -1231,7 +1253,7 @@ export class API {
         if (!/^https?:/.test(url)) throw new Error("订阅地址仅支持 HTTP/HTTPS");
         return this.tasks.submit("更新外部订阅", null, (step) =>
           step("下载并原子更新订阅", async (_report, signal) => {
-            const r = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]) });
+            const r = await internalRequest("subscription", url, { signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]) });
             if (!r.ok) throw new Error(`订阅 HTTP ${r.status}`);
             if (Number(r.headers.get("content-length")) > 8 * 1024 * 1024)
               throw new Error("订阅超过 8 MB");
@@ -1329,6 +1351,7 @@ export class API {
             ? s.all("chains")
             : resolveTag(q.tagId, nodes, s.all("tags"));
         const localNodes = this.effectiveNodes();
+        const urIds = new Set(this.ur.list().map(k => k.id));
         const selected = q.subjectIds
           ? subjects.filter((n) => q.subjectIds!.includes(n.id))
           : subjects;
@@ -1366,6 +1389,20 @@ export class API {
                 async (_report, signal) => {
                   await pooled(jobs, s.settings().concurrency, async ({ subject, source, item }) => {
                     if (signal.aborted) return;
+                    if (!source && !("nodeIds" in subject) && urIds.has(subject.id)) {
+                      item.state = "running";
+                      this.notify();
+                      try {
+                        const result = await this.checkSavedNode(subject.id, q.speed, false, signal);
+                        if (result.error) failed++;
+                      } catch {
+                        if (signal.aborted) return;
+                        failed++;
+                      }
+                      item.state = "completed";
+                      this.tasks.report(taskId, ++completed, jobs.length);
+                      return;
+                    }
                     const check = !source && "masque" in subject && subject.masque ? warpExitCheck(signal) : undefined;
                     const result = await this.testGate.run(async () => {
                       if (signal.aborted) return null;
@@ -1414,11 +1451,8 @@ export class API {
       case "scanCloudflareIPs":
         return this.startCloudflareIPScan();
       case "candidateIPs": {
-        const r = await fetch("https://www.cloudflare.com/ips-v4", {
-          signal: AbortSignal.timeout(15000),
-        });
-        if (!r.ok) throw new Error("候选 IP 获取失败");
-        const ranges = (await r.text()).trim().split(/\s+/);
+        const contents = await this.cloudflareIPOptimizer.officialIPv4(AbortSignal.timeout(15000));
+        const ranges = contents.trim().split(/\s+/);
         const candidates: string[] = [];
         for (const range of ranges) {
           const [base, bits] = range.split("/");
@@ -1748,6 +1782,69 @@ export class API {
     await this.optimizeEntries(new AbortController().signal, () => {}, nodeId, background);
     return true;
   }
+  private readonly healthGate = new ConcurrencyGate(() => 3);
+  private readonly healthChecks = new Map<string, Promise<TestResult>>();
+  private healthContext(node: ProxyNode) {
+    const { localCore, latencyUrl, timeoutMs } = this.store.settings();
+    return createHash("sha256").update(JSON.stringify([node, localCore, latencyUrl, timeoutMs, !!this.proxy.runtime.snapshot().tun])).digest("hex");
+  }
+  private async checkSavedNode(id: string, speed: boolean, automatic: boolean, signal?: AbortSignal): Promise<TestResult> {
+    const node = this.ur.healthNode(id);
+    const contextId = this.healthContext(node);
+    const settings = this.store.settings();
+    const previous = this.store.results().find(r => r.subjectId === id && r.kind === "node" && r.sourceId === "local" && r.contextId === contextId);
+    const key = contextId + (speed ? ":speed" : "");
+    const pending = this.healthChecks.get(contextId + ":speed") ?? this.healthChecks.get(key);
+    if (pending) return pending;
+    if (automatic && previous && Date.now() - Date.parse(previous.testedAt) < 60000) return previous;
+    if (speed && this.healthChecks.has(contextId)) {
+      await this.healthChecks.get(contextId);
+      signal?.throwIfAborted();
+      return this.checkSavedNode(id, true, false, signal);
+    }
+    const run = () => this.testGate.run(async () => {
+      const current = () => {
+        signal?.throwIfAborted();
+        if (this.healthContext(this.ur.healthNode(id)) !== contextId) throw new Error("节点或检测配置已变化");
+      };
+      current();
+      const result: TestResult = {
+        subjectId: id, kind: "node", sourceId: "local", latencyMs: null, speedMBps: previous?.speedMBps ?? null,
+        speedAt: previous?.speedAt, lastSuccess: previous?.lastSuccess, contextId, error: null, testedAt: "",
+      };
+      try {
+        const sample = await this.benchmark.measure([node], undefined, null, settings, speed,
+          undefined, undefined, undefined, undefined, undefined, async request => {
+            const { latencyMs, ...health } = await checkHealth(settings.latencyUrl, settings.timeoutMs, async (url, ms) => {
+              current();
+              return request(url, ms);
+            });
+            result.health = health;
+            if (latencyMs === null) throw new Error(health.state);
+            return latencyMs;
+          });
+        result.latencyMs = sample.latencyMs;
+        result.lastSuccess = new Date().toISOString();
+        if (sample.speedMBps != null) {
+          result.speedMBps = sample.speedMBps;
+          result.speedAt = result.lastSuccess;
+        }
+        if (sample.error) result.error = "延迟成功，下载失败";
+      } catch {
+        result.health ??= { state: "检测异常", attempts: ["本机代理内核或配置异常"], target: new URL(settings.latencyUrl).hostname };
+        result.error = result.health.attempts.join(" · ");
+      }
+      current();
+      result.testedAt = new Date().toISOString();
+      this.store.result(result);
+      this.notify();
+      return result;
+    });
+    const promise = automatic ? this.healthGate.run(run) : run();
+    this.healthChecks.set(key, promise);
+    try { return await promise; } finally { this.healthChecks.delete(key); }
+  }
+
   private entries() {
     return this.store.local<Entry[]>("nodeEntries") ?? [];
   }

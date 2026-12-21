@@ -171,7 +171,7 @@ export default function Network() {
                 </div>
               ) : (
                 <Empty title="尚未部署协议">
-                  在部署中心选择协议并部署，然后刷新查看远程配置。
+                  在部署配置选择协议并部署，然后刷新查看远程配置。
                 </Empty>
               )}
               <div className="toolbar">

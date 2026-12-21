@@ -34,7 +34,7 @@ export default function Warp({
   openNodes,
 }: {
   visible: boolean;
-  openNodes: () => void;
+  openNodes: (accountId?:string) => void;
 }) {
   const { data, call, run } = useApp();
   const [state, set] = useState<State>({ busy: false, status: "", rows: [] });
@@ -102,7 +102,7 @@ export default function Warp({
         note(
           "已同步 " +
             result +
-            " 个节点到「节点与订阅 → WARP」，其中 " +
+            " 个节点到「节点中心 → WARP」，其中 " +
             verified +
             " 个已验证出口。",
         );
@@ -155,7 +155,7 @@ export default function Warp({
         {message && <p className="text-sm text-primary">{message}</p>}
         {data?.nodes.some(
           (n) => n.masque?.accountId === row?.id && n.masque,
-        ) && <Button onClick={openNodes}>查看 WARP 节点</Button>}
+        ) && <Button onClick={()=>openNodes(row?.id)}>查看 WARP 节点</Button>}
       </div>
       {state.status && (
         <div className="flex items-center justify-between rounded-lg border p-3 text-sm">
@@ -545,7 +545,7 @@ function Routes({
         )}
       </div>
       <p className="text-xs text-muted-foreground">
-        生成时逐条检测延迟和出口地区，完成后同步至「节点与订阅 →
+        生成时逐条检测延迟和出口地区，完成后同步至「节点中心 →
         WARP」。失败的线路仍会保留。
       </p>
       <fieldset className="space-y-2">
@@ -699,7 +699,7 @@ function Routes({
       </div>
       {dnsOptions[settings.dns].some((d) => d.includes("://")) && (
         <p className="text-xs text-muted-foreground">
-          DoH / DoT 请在「节点与订阅」中通过 Mihomo 使用，本页临时隧道仅支持 IP
+          DoH / DoT 请在「节点中心」中通过 Mihomo 使用，本页临时隧道仅支持 IP
           DNS。
         </p>
       )}

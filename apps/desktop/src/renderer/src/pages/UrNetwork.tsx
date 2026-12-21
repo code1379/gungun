@@ -1,3 +1,4 @@
+import { RouteHint } from "../components/NetworkRoutes";
 import { useState, useEffect } from "react";
 import { Check, Plus, RefreshCw, KeyRound, Gauge, House } from "lucide-react";
 import type {
@@ -123,46 +124,10 @@ function Elapsed({ start }: { start: string }) {
   );
 }
 
-function Health({ id, visible }: { id: string; visible: boolean }) {
-  const { call } = useApp();
-  const [error, setError] = useState<string | null>();
-  const [pending, setPending] = useState(false);
-  const [revision, refresh] = useState(0);
-  useEffect(() => {
-    if (!visible) return;
-    let stopped = false;
-    const check = async () => {
-      setPending(true);
-      const result = await call<string | null>("urHealth", id).catch(
-        () => "无法检测该节点",
-      );
-      if (!stopped) {
-        setError(result);
-        setPending(false);
-      }
-    };
-    void check();
-    const timer = setInterval(() => void check(), 60000);
-    return () => {
-      stopped = true;
-      clearInterval(timer);
-    };
-  }, [id, call, visible, revision]);
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      {error ? (
-        <span className="error-text">{error}</span>
-      ) : error === null ? (
-        <Badge tone="good">连通正常</Badge>
-      ) : null}
-      <Button size="sm" loading={pending} onClick={() => refresh(revision + 1)}>
-        检测
-      </Button>
-    </div>
-  );
-}
-
-export default function UrNetwork({ visible }: { visible: boolean }) {
+export default function UrNetwork({ visible, renderNode }: {
+  visible: boolean;
+  renderNode: (id: string) => React.ReactNode;
+}) {
   const { data, call, run } = useApp();
   const [pools, setPools] = useState<UrPool[]>([]);
   const [revision, refresh] = useState(0);
@@ -171,9 +136,11 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
   const [selected, select] = useState("");
   const [filters, edit] = useState<Record<string, UrFilter>>({});
   const [raw, setRaw] = useState("");
-  const [dialog, show] = useState<
-    "add" | "remove" | "release" | "replace" | null
+  const [dialogState, show] = useState<
+    "add" | "replace" | { action: "release" | "remove"; key: UrKey } | null
   >(null);
+  const target = dialogState && typeof dialogState === "object" ? dialogState : null;
+  const dialog = target?.action ?? dialogState;
   const [pending, setPending] = useState(false);
   useEffect(() => {
     if (!visible) return;
@@ -269,10 +236,9 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
         : dialog === "remove"
           ? "删除 Key"
           : "添加 Key";
-  const saved = keys.filter((k) => node(k));
   return (
     <>
-      <PageHeader
+      <PageHeader leading={<RouteHint name="ur.io" />}
         title="ur.io 筛选"
         description="每个 Key 独立筛选，找到合格节点后自动停止。免费版每个 Key 保留 1 个节点。"
         actions={
@@ -316,11 +282,15 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
             return (
               <div
                 key={k.id}
+                onClick={(event) => {
+                  if (event.target instanceof Element && !event.target.closest("button, a, input, select, textarea"))
+                    select(k.id);
+                }}
                 className={
-                  "rounded-lg border p-3 " +
+                  "min-w-0 cursor-pointer rounded-lg border p-3 transition-colors active:bg-primary/10 [&_button:disabled]:pointer-events-auto [&_button:disabled]:cursor-not-allowed " +
                   (k === current
                     ? "border-primary bg-primary/5"
-                    : "border-border")
+                    : "border-border hover:border-primary/60 hover:bg-primary/5")
                 }
               >
                 <div className="flex flex-wrap items-center gap-3">
@@ -390,10 +360,7 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
                       variant="ghost"
                       size="sm"
                       disabled={pending || (k.needsInput && k.occupied)}
-                      onClick={() => {
-                        select(k.id);
-                        show(k.occupied ? "release" : "remove");
-                      }}
+                      onClick={() => show({ action: k.occupied ? "release" : "remove", key: k })}
                     >
                       {k.occupied ? "释放" : "删除 Key"}
                     </Button>
@@ -407,6 +374,7 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
                     active={active(k)}
                   />
                 )}
+                {node(k) && renderNode(k.id)}
                 {found && (
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm">
                     {found.fingerprint ? (
@@ -421,7 +389,6 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
                           variant="default"
                           disabled={pending}
                           onClick={() => {
-                            select(k.id);
                             perform("urImport", {
                               id: k.id,
                               fingerprint: found.fingerprint,
@@ -471,7 +438,7 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
           })}
         </div>
       </section>
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
+      <div className="mt-4 grid grid-cols-[repeat(auto-fit,minmax(min(100%,320px),1fr))] gap-4">
         <section className="rounded-xl border border-border bg-card p-5 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2>国家 / 地区 · {pools.length}</h2>
@@ -607,36 +574,6 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
           </p>
         </section>
       </div>
-      <section className="rounded-xl border border-border bg-card p-5 mt-4">
-        <div className="flex items-center justify-between">
-          <h2>已保留节点</h2>
-          <Badge>节点与订阅 / ur.io</Badge>
-        </div>
-        {!saved.length && (
-          <p className="muted mt-2">通过筛选的节点会自动保存在这里。</p>
-        )}
-        {saved.map((k) => {
-          const n = node(k)!;
-          const t = task(k);
-          return (
-            <div
-              key={k.id}
-              className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-3"
-            >
-              <div>
-                <strong>{n.name}</strong>
-                <p className="muted">
-                  Key {keys.indexOf(k) + 1} · {n.protocol.toUpperCase()} ·{" "}
-                  {t?.state === "success"
-                    ? (t.progressDetail as UrProgress)?.status
-                    : "已保留"}
-                </p>
-              </div>
-              {!active(k) && <Health id={k.id} visible={visible} />}
-            </div>
-          );
-        })}
-      </section>
       <Modal
         compact
         open={!!dialog}
@@ -658,9 +595,9 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
                   ? perform("urAdd", raw)
                   : dialog === "replace"
                     ? start()
-                    : perform(
+                    : target && perform(
                         dialog === "release" ? "urRelease" : "urRemove",
-                        current.id,
+                        target.key.id,
                       )
               }
             >
@@ -684,7 +621,7 @@ export default function UrNetwork({ visible }: { visible: boolean }) {
           </Field>
         ) : (
           <p>
-            Key ••••{current?.suffix} ·
+            Key ••••{(target?.key ?? current)?.suffix} ·
             {dialog === "replace"
               ? "找到候选后将释放原节点。即使停止或筛选失败，原节点也无法恢复。"
               : dialog === "release"

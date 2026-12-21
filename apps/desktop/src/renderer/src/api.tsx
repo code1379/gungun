@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { Snapshot } from "@gungun/domain";
 import type { UrKey } from "../../ur-types";
-type DesktopSnapshot = Snapshot & { urKeys: UrKey[] };
+type DesktopSnapshot = Snapshot & { urKeys: UrKey[]; egress: import("../../main/egress").EgressEvent[] };
 declare global {
   interface Window {
     gungun: {
@@ -30,7 +30,9 @@ export async function invoke<T>(op: string, input?: unknown): Promise<T> {
   if (!r.ok) throw new Error(r.error);
   return r.value as T;
 }
+type Palette = Snapshot["settings"]["palette"];
 interface Context {
+  setPalettePreview: (palette: Palette | null) => void;
   resolvedTheme: "light" | "dark";
   data: DesktopSnapshot | null;
   refresh: () => Promise<void>;
@@ -48,6 +50,11 @@ export function Provider({ children }: { children: ReactNode }) {
   const [systemDark, setSystemDark] = useState(
     () => window.matchMedia("(prefers-color-scheme: dark)").matches,
   );
+  const [palettePreview, setPalettePreview] = useState<Palette | null>(null);
+  const palette = palettePreview ?? data?.settings.palette;
+  useEffect(() => {
+    if (palette) document.documentElement.dataset.palette = palette;
+  }, [palette]);
   const preference = data?.settings.theme || "system";
   const resolvedTheme =
     preference === "system" ? (systemDark ? "dark" : "light") : preference;
@@ -90,6 +97,7 @@ export function Provider({ children }: { children: ReactNode }) {
       value={{
         data,
         resolvedTheme,
+        setPalettePreview,
         refresh,
         call: invoke,
         run,

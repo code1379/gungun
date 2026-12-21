@@ -7,7 +7,7 @@ export function nodeComparator(sort: NodeSort, results: Map<string, TestResult>)
   const direction = sort === "latency-desc" || sort === "speed" ? -1 : 1;
   function metric(id: string) {
     const r = results.get(id);
-    return r?.error ? null : r?.[key];
+    return r?.health?.state === "历史" || (r?.error && !r.health) ? null : r?.[key];
   }
   return (a: { id: string; name: string }, b: { id: string; name: string }) => {
     if (sort !== "name") {

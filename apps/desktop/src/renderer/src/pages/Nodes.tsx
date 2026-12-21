@@ -1,9 +1,13 @@
+import { RouteHint } from "../components/NetworkRoutes";
 import { useNodeWidths } from "../components/NodeWidths";
 import { isTaskActive, PageTasks, usePageTasks } from "../components/PageTasks";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
 import { SubscriptionExport, type SubscriptionExportRequest } from "../components/SubscriptionExport";
 import VpnGate from "../components/VpnGate";
-import { useEffect, useState } from "react";
+import Warp from "./Warp";
+import UrNetwork from "./UrNetwork";
+import { Star, Globe, Cloud } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { randomUUID } from "../utils";
 import { Plus, MoreHorizontal, ArrowUp, ArrowDown, ArrowUpDown, Download, Upload, RefreshCw, Gauge, Activity, Workflow, Search, Pencil, Trash2, Layers, Tag as TagIcon, Rss, Server } from "lucide-react";
 import { isProxyProtocol, validateChain, formatWireGuardConfig, nodeSchema, parseWireGuardConfig, preferredIPConnection, resolveTag, type Chain, type ProxyNode, type Tag, type TestResult } from "@gungun/domain";
@@ -24,7 +28,9 @@ const clientLabels: Record<string, string> = { ...protocolLabels, vmess: "VMess"
 const nodeProtocolLabel = (protocol: ProxyNode["protocol"]) =>
   protocol === "masque" ? "MASQUE" : protocol === "wireguard" ? "WireGuard" : clientLabels[protocol];
 
-export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
+export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
+  visit?:{tag:string}; deploy:(id:string)=>void; visible:boolean; openIPs:(id:string)=>void;
+}) {
   const { data, call, run } = useApp();
   const pageTasks = usePageTasks();
   const widths = useNodeWidths();
@@ -37,18 +43,46 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
     setSearch(value);
     setSelectedIds([]);
   };
-  const setTagId = (id: string) => {
+  const [sort, setSort] = useState<NodeSort>("name");
+  const [manage, setManage] = useState("");
+  const [focus, setFocus] = useState("");
+  const [groupPicker, pickGroup] = useState(false);
+  const [favorites, setFavorites] = useState(() => new Set<string>((localStorage.getItem("favoriteNodes") || "").split(",").filter(Boolean)));
+  const table = useRef<HTMLDivElement>(null);
+  const positions = useRef(new Map<string,{search:string;sort:NodeSort;top:number}>());
+  const setTagId = (id:string) => {
+    positions.current.set(tagId,{search,sort,top:table.current?.scrollTop ?? 0});
+    const old = positions.current.get(id);
     changeGroup(id);
-    updateSearch("");
+    updateSearch(old?.search ?? "");
+    setSort(old?.sort ?? "name");
+    setManage("");
+    setFocus("");
+    setMenu(null);
   };
   useEffect(() => {
-    if (warpVisit) {
-      changeGroup("warp");
-      setSearch("");
-      setSelectedIds([]);
-    }
-  }, [warpVisit]);
-  const [sort, setSort] = useState<NodeSort>("name");
+    if (visit) { setTagId(visit.tag); updateSearch(""); }
+  }, [visit]);
+  useEffect(()=>{
+    if (table.current) table.current.scrollTop = positions.current.get(tagId)?.top ?? 0;
+  },[tagId]);
+  const urIds = new Set(data?.urKeys.map(k=>k.id));
+  const urSource = tagId === "ur-source";
+  const favoriteSource = tagId === "favorites";
+  const scoped = favoriteSource || urSource;
+  const visibleHealthIds = pageVisible && urSource && (manage === "ur-source" || displaySource === "local")
+    ? data?.urKeys.filter(k=>k.occupied &&
+      data.nodes.some(n=>n.id===k.id) && !data.tasks.some(t=>t.id===k.taskId && isTaskActive(t))).map(k=>k.id).join(",") : "";
+  useEffect(()=>{
+    if (!visibleHealthIds) return;
+    const check = () => {
+      if (document.hidden) return;
+      for(const id of visibleHealthIds.split(",")) void call("urHealth",id).catch(()=>undefined);
+    };
+    check();
+    const timer = setInterval(check,300000);
+    return ()=>clearInterval(timer);
+  },[visibleHealthIds,call]);
   const [editing, setEditing] = useState<ProxyNode | null>(null);
   const [wireGuardConfig, setWireGuardConfig] = useState("");
   const dns = dnsEditor(wireGuardConfig);
@@ -108,7 +142,9 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
   const isChain = tagId === "chains";
   let nodes: ProxyNode[] = [];
   try {
-    nodes = resolveTag(isChain ? "all" : tagId, data.nodes, data.tags);
+    nodes = scoped ? data.nodes.filter(n => favoriteSource ? favorites.has(n.id) : urIds.has(n.id) || data.tags.some(t=>t.id===n.tagId && t.name==="ur.io" && t.kind==="manual"))
+      : resolveTag(isChain ? "all" : tagId, data.nodes, data.tags);
+    if (focus) nodes = nodes.filter(n=>n.masque?.accountId===focus);
   } catch {
     nodes = [];
   }
@@ -148,19 +184,20 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
       });
     })
     .sort(nodeComparator(sort, results));
-  const currentTag = data.tags.find((t) => t.id === tagId);
+  const currentTag = data.tags.find((t) => t.id === tagId && t.id !== "warp");
+  const manualTag = data.tags.find(t => t.kind === "manual" && t.id !== "warp" && t.name !== "ur.io");
   const visibleIds = new Set(visible.map((subject) => subject.id));
   const checkedIds = selectedIds.filter((id) => visibleIds.has(id));
   const selectedCount = checkedIds.length;
   const allSelected = visible.length > 0 && selectedCount === visible.length;
   const partialSelection = selectedCount > 0 && !allSelected;
-  const batchSubjectIds = selectedCount ? checkedIds : query ? [...visibleIds] : undefined;
+  const batchSubjectIds = selectedCount ? checkedIds : query || scoped || focus ? [...visibleIds] : undefined;
   const scopeLabel = selectedCount ? `已选 ${selectedCount} / ${visible.length} 项`
     : query ? `匹配 ${visible.length} / ${subjects.length} 项` : `本组 ${subjects.length} 项`;
   const openExport = () => {
     const groupName = currentTag?.name || (isChain ? "代理链路" : "所有节点");
     setExportRequest({
-      tagId, format: "mihomo", subjectIds: batchSubjectIds,
+      tagId: scoped ? "all" : tagId, format: "mihomo", subjectIds: batchSubjectIds,
       groupName: batchSubjectIds ? scopeLabel : groupName,
     });
   };
@@ -183,14 +220,14 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
   const test = (speed: boolean, subjectIds?: string[]) => {
     if (testDisabled) return;
     runAction(speed ? "test-speed" : "test-latency", async () => {
-      await call("test", { tagId, sourceIds, speed, subjectIds });
+      await call("test", { tagId: scoped ? "all" : tagId, sourceIds, speed, subjectIds });
       if (!sourceIds.includes(displaySource)) setDisplaySource(sourceIds[0]);
     });
   };
   const addNode = () => {
     let target = currentTag;
     if (!target || target.kind === "aggregate")
-      target = data.tags.find((t) => t.kind === "manual");
+      target = manualTag;
     runAction("add-node", async () => {
       if (!target) {
         target = {
@@ -240,14 +277,54 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
     if (pendingAction || id === activeId) return;
     runAction(`activate:${id}`, () => call("activateProxy", { kind, id }));
   };
+  const renderUrNode = (id: string) => {
+    const node = nodeById.get(id);
+    if (!node) return null;
+    const endpoint = nodeProtocolLabel(node.protocol) + " · " + node.address + ":" + node.port;
+    const result = data.results.find(r => r.kind === "node" && r.subjectId === id && r.sourceId === "local");
+    const status = result?.health?.state ?? (result?.error ? "失败" : result?.latencyMs != null ? "正常" : "未检测");
+    const active = activeId === id;
+    return (
+      <div className="mt-2 flex flex-wrap items-center gap-3 border-t pt-2">
+        <div className="min-w-0 flex-[1_1_160px]">
+          <strong className="block truncate" title={node.name}>{node.name}</strong>
+          <span className="block truncate text-xs text-muted-foreground" title={endpoint}>{endpoint}</span>
+        </div>
+        <span className="text-xs tabular-nums text-muted-foreground" title={result && new Date(result.testedAt).toLocaleString()}>
+          本机 · {status}{result?.latencyMs != null && ` ${result.latencyMs.toFixed(0)} ms`}
+          {result?.speedMBps != null && (!result.error || result.health) &&
+            ` · ${result.speedMBps.toFixed(2)} MB/s${result.health && (status === "历史" || result.speedAt !== result.lastSuccess) ? " · 历史" : ""}`}
+        </span>
+        <div className="ml-auto flex shrink-0 gap-1">
+          <Button size="sm" variant="ghost" onClick={() => setDetails(id)}>详情</Button>
+          <Button size="sm" variant={active ? "default" : "outline"} aria-pressed={active}
+            loading={pendingAction === "activate:" + id} disabled={pendingAction !== null}
+            onClick={() => activate(id)}>{active ? "当前" : "选用"}</Button>
+        </div>
+      </div>
+    );
+  };
   const menuSubject = subjects.find((n) => n.id === menu?.id);
+  const host = data.vps.find(v=>"vps-"+v.id===tagId);
+  const urRunning = data.urKeys.some(k=>data.tasks.some(t=>t.id===k.taskId && isTaskActive(t)));
+  const sourceGroups = [
+    {id:"all",name:"所有节点"},{id:"favorites",name:"收藏"},{id:"chains",name:"链式代理"},
+    {id:"ur-source", name:urRunning ? "ur.io · 筛选中" : "ur.io"}, {id:"warp",name:"WARP"},
+    ...data.tags.filter(t=>t.id!=="warp" && !(t.kind==="manual" && t.name==="ur.io"))
+      .sort((a,b)=>["vps","subscription","manual","aggregate"].indexOf(a.kind)-["vps","subscription","manual","aggregate"].indexOf(b.kind))
+  ];
+  const showResults = (id?:string) => {
+    setFocus(id??""); setManage(""); updateSearch("");
+    if (urSource) setDisplaySource("local");
+    table.current?.closest(".page-panel")?.scrollTo(0,0);
+  };
   const activeSubscriptionUpdate = data.tasks.some((task) => task.type === "更新外部订阅" && ["queued", "running", "cancelling"].includes(task.state));
   return (
     <>
-      <PageHeader
-        title="节点与订阅"
-        description="管理原始节点与订阅。选用单节点或链路会退出代理组分流。"
-        actions={
+      <PageHeader leading={<RouteHint name="本机检测" />}
+        title="节点中心"
+        description="按来源管理节点与订阅，勾选节点可加入代理组。"
+        actions={manage ? undefined :
           <>
             <VpnGate />
             <Button
@@ -293,16 +370,13 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
         style={widths.style}
       >
         <aside className="nodes-groups-panel">
-          <div className="nodes-groups-heading">分组</div>
+          <div className="nodes-groups-heading">来源与分组</div>
           <TabsList variant="default" className="node-groups-list" aria-label="节点分组">
-        {[
-          { id: "all", name: "所有节点" },
-          { id: "chains", name: "链式代理" },
-          ...data.tags,
-        ].map((t) => (
+        {sourceGroups.map((t) => (
           <TabsTrigger key={t.id} value={t.id} className="node-group-trigger">
             <span className="node-group-icon" aria-hidden="true">
-              {t.id === "all" ? <Layers size={15} /> :
+              {t.id === "favorites" ? <Star size={16}/> : t.id==="ur-source" ? <Globe size={16}/> : t.id==="warp" ? <Cloud size={16}/> :
+              t.id === "all" ? <Layers size={15} /> :
                 t.id === "chains" ? <Workflow size={15} /> :
                   data.tags.find((tag) => tag.id === t.id)?.kind === "subscription" ? <Rss size={15} /> :
                     data.tags.find((tag) => tag.id === t.id)?.kind === "aggregate" ? <Layers size={15} /> :
@@ -311,7 +385,9 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
             </span>
             <span className="node-group-name" title={t.name}>{t.name}</span>
             <small className="node-group-count">
-              {t.id === "all"
+              {t.id === "favorites" ? data.nodes.filter(n=>favorites.has(n.id)).length :
+                t.id==="ur-source" ? data.nodes.filter(n=>urIds.has(n.id) || data.tags.some(tag=>tag.id===n.tagId && tag.name==="ur.io" && tag.kind==="manual")).length :
+                t.id === "all"
                 ? data.nodes.length
                 : t.id === "chains"
                   ? data.chains.length
@@ -329,6 +405,25 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
           {widths.handle("groups", "分组")}
         </aside>
         <TabsContent value={tagId} className="nodes-main">
+          {(urSource || tagId==="warp") && <div className="mb-4 flex flex-wrap items-center gap-2">
+            <div className="workspace-switch">
+              <Button variant="ghost" size="sm" aria-pressed={!manage} onClick={()=>showResults()}>节点列表</Button>
+              <Button variant="ghost" size="sm" aria-pressed={!!manage} onClick={()=>setManage(tagId)}>
+                {urSource ? "自动筛选与 Key 管理" : "生成节点与账户管理"}
+              </Button>
+            </div>
+            {focus && !manage && <Button size="sm" onClick={()=>showResults()}>本次结果 · 显示全部</Button>}
+            {urSource && !manage && <span className="muted text-xs">Mac 本机每 5 分钟检测 · 双击查看详情</span>}
+          </div>}
+          {host && <div className="mb-3 flex flex-wrap gap-2">
+            <Button size="sm" onClick={()=>deploy(host.id)}>部署配置</Button>
+            <Button size="sm" loading={pendingAction==="sync" || data.tasks.some(t=>t.vpsId===host.id && t.type==="手动同步 VPS 节点" && isTaskActive(t))}
+              onClick={()=>runAction("sync",()=>pageTasks.submit("syncVps",host.id))}>同步节点</Button>
+          </div>}
+          <div hidden={manage!=="ur-source"}><UrNetwork visible={pageVisible && manage==="ur-source"} renderNode={renderUrNode}/></div>
+          <div hidden={manage!=="warp"}><Warp visible={pageVisible && manage==="warp"} openNodes={showResults}/></div>
+          <div hidden={!!manage}>
+
       <div className="toolbar wrap">
         <div className="search">
           <Search size={16} />
@@ -368,7 +463,7 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
             更新订阅
           </Button>
         )}
-        {currentTag && currentTag.kind !== "vps" && (
+        {currentTag && tagId !== "warp" && currentTag.kind !== "vps" && (
           <Button variant="ghost" onClick={() => setTag(currentTag)}>
             <Pencil size={14} />
             分组设置
@@ -410,6 +505,7 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
         <div className="actions">
           <span className="muted text-xs">{scopeLabel} · 并发 {data.settings.concurrency}</span>
           {selectedCount > 0 && <>
+            <Button size="sm" disabled={!!data.policyDraft} title={data.policyDraft ? "请先处理代理组草稿" : undefined} onClick={()=>pickGroup(true)}>加入代理组</Button>
             {!isChain && <Button size="sm" disabled={selectedCount > 8 || pendingAction !== null}
               title="按勾选顺序排列，最多 8 跳"
               onClick={() => setChain({
@@ -472,7 +568,7 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
         setTagId("all");
       }} />}
       {visible.length ? (
-        <div className="table-wrap [&>[data-slot=table-container]]:overflow-visible">
+        <div ref={table} className="table-wrap [&>[data-slot=table-container]]:overflow-visible">
           <Table className="node-table">
             <colgroup>
               <col style={{width: 40}} />
@@ -511,6 +607,9 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
                 const endpoint = "nodeIds" in n
                   ? n.nodeIds.map(id => nodeById.get(id)?.name ?? "节点已删除").join(" → ")
                   : (entry?.address ?? n.address) + ":" + n.port;
+                const keyIndex = data.urKeys.findIndex(k=>k.id===n.id);
+                const savedTask = keyIndex<0 ? undefined : data.tasks.find(t=>t.id===data.urKeys[keyIndex].taskId && t.state==="success");
+                const savedStatus = (savedTask?.progressDetail as {status?:string} | undefined)?.status;
                 const switching = pendingAction === `activate:${n.id}`;
                 return (
                   <TableRow
@@ -555,7 +654,9 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
                       </Button>
                     </TableCell>
                     <TableCell title={n.name}>
-                      <strong>{n.name}</strong>
+                      <strong className="block truncate" title={n.name}>{favorites.has(n.id) && "★ "}{n.name}</strong>
+                      <small aria-hidden className="node-compact-address truncate text-muted-foreground" title={endpoint}>{"nodeIds" in n ? "" : nodeProtocolLabel(n.protocol)+" · "}{endpoint}</small>
+                      {keyIndex>=0 && <small className="block truncate text-muted-foreground" title={savedStatus}>Key {keyIndex+1}{savedStatus?.endsWith("Mbps") && " · 筛选时 "+savedStatus.split(" · ").at(-1)}</small>}
                       {"masque" in n && n.masque && <small className="block truncate text-muted-foreground" title={warpDetail(n.masque)}>{warpDetail(n.masque)}</small>}
                       {"nodeIds" in n ? (
                         <Badge tone="blue">{n.nodeIds.length} 跳</Badge>
@@ -595,6 +696,11 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
                     <TableCell>
                       {testing ? (
                         <span className="text-primary">{testing.label}</span>
+                      ) : r?.health ? (
+                        <button className="block max-w-full truncate text-left" title={[r.health.target,...r.health.attempts,new Date(r.testedAt).toLocaleString()].join(" · ")} onClick={()=>setDetails(n.id)}>
+                          <span className={r.health.state==="正常" ? "latency" : r.health.state==="历史" ? "muted" : "text-[var(--warning)]"}>{r.health.state}{r.latencyMs!=null && " "+r.latencyMs.toFixed(0)+" ms"}</span>
+                          <small className="block text-muted-foreground">{new Date(r.testedAt).toLocaleTimeString()}</small>
+                        </button>
                       ) : r?.error ? (
                         <span className="error-text" title={r.error}>
                           失败
@@ -610,8 +716,8 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
                     <TableCell>
                       {testing?.speed ? (
                         <span className="text-primary">{testing.label}</span>
-                      ) : !r?.error && r?.speedMBps != null ? (
-                        `${r.speedMBps.toFixed(2)} MB/s`
+                      ) : r?.speedMBps != null && (!r.error || !!r.health) ? (
+                        <span title={new Date(r.speedAt??r.testedAt).toLocaleString()}>{r.speedMBps.toFixed(2)} MB/s{r.health && (r.health.state==="历史" || r.speedAt!==r.lastSuccess) && " · 历史"}</span>
                       ) : (
                         <span className="muted">—</span>
                       )}
@@ -674,6 +780,15 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
           role="menu"
           style={{ left: menu.x, top: menu.y }}
         >
+            {!isChain && <button onClick={()=>{
+              const next=new Set(favorites);
+              if(next.has(menu.id)) next.delete(menu.id); else next.add(menu.id);
+              setFavorites(next); localStorage.setItem("favoriteNodes",[...next].join(",")); setMenu(null);
+            }}>{favorites.has(menu.id) ? "取消收藏" : "收藏节点"}</button>}
+            {menuSubject && !("nodeIds" in menuSubject) && preferredIPConnection(menuSubject) && <>
+              <button onClick={()=>{setMenu(null);runAction("entry:"+menu.id,()=>call("autoEntry",menu.id),"已应用实测延迟最低的入口");}}>自动优选入口</button>
+              <button onClick={()=>{setMenu(null);runAction("entry:"+menu.id,()=>call("clearEntry",menu.id),"已恢复原始地址");}}>恢复原始入口</button>
+              <button onClick={()=>{setMenu(null);openIPs(menu.id);}}>固定入口 IP…</button></>}
             <button disabled={pendingAction !== null || menu.id === activeId} onClick={() => {
               activate(menu.id);
               setMenu(null);
@@ -723,6 +838,19 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
             </button>
         </div>
       )}
+      <Modal compact open={groupPicker} title="加入代理组" onClose={()=>pickGroup(false)}>
+        <p className="muted mb-3">将所选 {selectedCount} 项添加到组中，保留当前选择。已启用的分流配置会重新应用。</p>
+        {data.policy?.groups.filter(g=>!g.gate && !g.region).map(group=>
+          <Button key={group.id} className="mb-2 w-full justify-start" loading={pendingAction==="join:"+group.id}
+            disabled={!selectedCount || !!pendingAction || !!data.policyDraft}
+            onClick={()=>runAction("join:"+group.id,async()=>{
+              const refs=checkedIds.map(id=>kind+":"+id);
+              await call("savePolicy",{...data.policy,groups:data.policy!.groups.map(g=>g.id!==group.id?g:{
+                ...g,members:[...new Set([...g.members,...refs])],excluded:g.excluded.filter(ref=>!refs.includes(ref))
+              })});
+              pickGroup(false); setSelectedIds([]);
+            },"已加入代理组")}>{group.name}</Button>)}
+      </Modal>
       <Modal
         open={!!chain}
         onClose={() => setChain(null)}
@@ -1284,7 +1412,7 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
               runAction("import", async () => {
                 let target = currentTag;
                 if (!target || target.kind === "aggregate" || (detected?.proxy && target.kind !== "manual")) {
-                  target = data.tags.find((t) => t.kind === "manual");
+                  target = manualTag;
                   if (!target) {
                     target = {
                       id: randomUUID(),
@@ -1381,7 +1509,13 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
                       {r.latencyMs?.toFixed(0) ?? "—"} ms ·{" "}
                       {r.speedMBps?.toFixed(2) ?? "—"} MB/s
                     </p>
-                    {r.error && <p className="error-text">{r.error}</p>}
+                    {r.health && <>
+                      <p>{r.health.state} · {r.health.target}</p>
+                      {r.health.attempts.map((a,i)=><p key={i}>{i+1}. {a}</p>)}
+                      {r.lastSuccess && <p>最近连通 {new Date(r.lastSuccess).toLocaleString()}</p>}
+                      {r.speedAt && <p>下载测速 {new Date(r.speedAt).toLocaleString()}</p>}
+                    </>}
+                    {r.error && (!r.health || r.latencyMs!=null) && <p className="error-text">{r.error}</p>}
                     {r.hops?.map((h, i) => (
                       <div key={h.nodeId} className="hop-result">
                         <Badge tone={h.state === "blocked" ? undefined : h.ok ? "good" : "bad"}>
@@ -1407,6 +1541,7 @@ export default function Nodes({warpVisit=0}:{warpVisit?:number}) {
           </>
         )}
       </Modal>
+          </div>
         </TabsContent>
       </Tabs>
     </>

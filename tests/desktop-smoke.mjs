@@ -77,12 +77,13 @@ try {
   );
   if (!generatedKey.ok) throw new Error(generatedKey.error);
   await expect(
-    page.getByRole("heading", { name: "主控制台", exact: true }),
+    page.getByRole("heading", { name: "代理组", exact: true }),
   ).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: "连接第一台 VPS" }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "WARP", exact: true }).click();
+  await page.getByRole("button", { name: "节点中心", exact: true }).click();
+  await page.getByRole("tab", { name: /ur.io/ }).click();
+  await expect(page.getByRole("button",{name:"自动筛选与 Key 管理"})).toBeVisible();
+  await page.getByRole("tab", { name: /WARP/ }).click();
+  await page.getByRole("button", { name: "生成节点与账户管理" }).click();
   await page.getByRole("button", { name: "添加账户", exact: true }).click();
   const warpDialog = page.getByRole("dialog");
   await expect(warpDialog.getByRole("button", {name: "一键注册"})).toBeDisabled();
@@ -167,6 +168,12 @@ try {
   await singBoxStatus.getByRole("button", { name: "重启 sing-box" }).click();
   await expect(singBoxStatus.getByText("运行中", { exact: true })).toBeVisible();
   await expect(remoteServices.getByRole("listitem").filter({ hasText: "Caddy" })).toContainText("未运行");
+  await page.getByRole("button",{name:"部署此主机"}).click();
+  await expect(page.locator(".deploy-host[aria-pressed=true]")).toContainText("Smoke NAT");
+  await page.getByRole("button",{name:"查看已同步节点"}).click();
+  await expect(page.getByRole("tab",{name:/Smoke NAT/})).toHaveAttribute("aria-selected","true");
+  await page.getByRole("tab",{name:/所有节点/}).click();
+  await page.getByRole("button",{name:"VPS 管理",exact:true}).click();
   const opened = app.waitForEvent("window");
   const open = await page.evaluate(
     (id) => window.gungun.invoke("openWindow", { type: "terminal", id }),
@@ -186,10 +193,20 @@ try {
       );
       return (
         background ===
-        (theme === "dark" ? "rgb(23, 25, 28)" : "rgb(247, 248, 250)")
+        (theme === "dark" ? "rgb(23, 25, 28)" : "rgb(255, 255, 255)")
       );
     })
     .toBe(true);
+  const terminalWindow = await app.browserWindow(terminal);
+  for (const [width,height] of [[700,640],[1000,820]]) {
+    await terminalWindow.evaluate((w,size)=>w.setSize(...size),[width,height]);
+    await expect.poll(()=>terminal.evaluate(()=>{
+      const frame=document.querySelector(".terminal-frame").getBoundingClientRect();
+      const screen=document.querySelector(".xterm-screen").getBoundingClientRect();
+      return screen.bottom<=frame.bottom-16 && screen.right<=frame.right-16 &&
+        screen.left>=frame.left+16 && screen.top>=frame.top+16 && frame.bottom<=innerHeight-16;
+    })).toBe(true);
+  }
   await expect.poll(() => ssh.shells).toBe(1);
   await terminal.evaluate(() => {
     window.smokeTerminalOutput = "";
@@ -197,7 +214,7 @@ try {
       window.smokeTerminalOutput += text;
     });
   });
-  await page.getByRole("button", { name: "节点与订阅", exact: true }).click();
+  await page.getByRole("button", { name: "节点中心", exact: true }).click();
   await expect(page.getByRole("tab", { name: /链式代理/ })).toBeVisible();
   await page.getByRole("button", { name: "新建分组" }).click();
   await page.getByLabel("名称", { exact: true }).fill("Smoke Manual");
@@ -424,7 +441,7 @@ try {
   await expect(systemProxySwitch).toHaveAttribute("aria-checked", "false");
   await expect(proxyBar.getByRole("button", { name: "核心运行日志" })).toHaveCount(0);
   if (!process.env.PACKAGED_APP) {
-    await page.getByRole("button", { name: "节点与订阅", exact: true }).click();
+    await page.getByRole("button", { name: "节点中心", exact: true }).click();
     await page.getByRole("tab", { name: /链式代理/ }).click();
     await page.getByRole("row", { name: /Smoke HK → US/ }).click({ button: "right" });
     await page.getByRole("button", { name: "设为活动链路" }).click();
@@ -492,10 +509,14 @@ try {
   await mkdir("test-results", { recursive: true });
   await page.emulateMedia({ colorScheme: "light" });
   await settingsTab("外观").click();
+  await page.getByText("松林绿", { exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-palette", "forest");
+  await expect(terminal.locator("html")).toHaveAttribute("data-palette", "terracotta");
   await choose("应用主题", "深色");
   await page.getByRole("button", { name: "保存设置" }).click();
   await expect(page.locator("html")).toHaveClass(/dark/);
   await expect(terminal.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(terminal.locator("html")).toHaveAttribute("data-palette", "forest");
   await expect(terminalSurface).toHaveCSS(
     "background-color",
     "rgb(23, 25, 28)",
@@ -514,7 +535,7 @@ try {
   await expect(terminal.locator("html")).toHaveAttribute("data-theme", "light");
   await expect(terminalSurface).toHaveCSS(
     "background-color",
-    "rgb(247, 248, 250)",
+    "rgb(255, 255, 255)",
   );
   await expect
     .poll(() => app.evaluate(({ nativeTheme }) => nativeTheme.themeSource))
@@ -522,7 +543,10 @@ try {
   await page.locator(".page-content").evaluate((el) => {
     el.scrollTop = 0;
   });
+  await expect(terminal.locator(".xterm-viewport")).toHaveCSS("background-color","rgb(255, 255, 255)");
+  await terminal.screenshot({path:"test-results/ssh-terminal.png"});
   await page.screenshot({ path: "test-results/settings-light.png" });
+  await page.getByText("陶土橙", { exact: true }).click();
   await choose("应用主题", "跟随系统");
   await page.getByRole("button", { name: "保存设置" }).click();
   await expect
@@ -531,7 +555,7 @@ try {
   await expect(page.locator("html")).toHaveClass(/dark/);
   await page.emulateMedia({ colorScheme: "light" });
   await expect(page.locator("html")).not.toHaveClass(/dark/);
-  await page.getByRole("button", { name: "主控制台", exact: true }).click();
+  await page.getByRole("button", { name: "代理组", exact: true }).click();
   await page.screenshot({ path: "test-results/desktop-light.png" });
   await page.emulateMedia({ colorScheme: "dark" });
   await expect(page.locator("html")).toHaveClass(/dark/);
@@ -539,7 +563,7 @@ try {
     "Theme smoke passed: persisted system/light/dark, nativeTheme source and live system preference changes.",
   );
   await expect(
-    page.getByRole("heading", { name: "主控制台", exact: true }),
+    page.getByRole("heading", { name: "代理组", exact: true }),
   ).toBeVisible();
   await mkdir("test-results", { recursive: true });
   await page.screenshot({ path: "test-results/desktop.png" });
@@ -576,13 +600,14 @@ try {
     throw new Error("Persistent data integration failed");
   const releaseSync = ssh.holdNextExport();
   try {
-    await page.getByRole("button", { name: "同步节点", exact: true }).click();
+    await page.getByRole("button", { name: "VPS 管理", exact: true }).click();
+    await page.getByRole("button", { name: "手动同步节点", exact: true }).click();
     const execution = page.getByRole("region", { name: "本页执行情况" });
     await expect(execution.getByText("执行中", { exact: true })).toBeVisible();
     await expect(execution.getByText("SSH 读取 fq export", { exact: true }).first()).toBeVisible();
     await page.getByRole("button", { name: "任务历史", exact: true }).click();
     await expect(page.getByRole("heading", { name: "手动同步 VPS 节点", exact: true })).toHaveCount(0);
-    await page.getByRole("button", { name: "主控制台", exact: true }).click();
+    await page.getByRole("button", { name: "VPS 管理", exact: true }).click();
     await expect(execution.getByText("执行中", { exact: true })).toBeVisible();
   } finally {
     releaseSync();
@@ -602,7 +627,8 @@ try {
     ...node, id: "smoke-edge-2", name: "Second Edge", address: "second.example.com",
   }), template.value);
   if (!secondTemplate.ok) throw new Error(secondTemplate.error);
-  await page.getByRole("button", { name: "优选 IP", exact: true }).click();
+  await page.getByRole("button", { name: "Cloudflare", exact: true }).click();
+  await page.getByRole("button", { name: "入口 IP 优选", exact: true }).click();
   await expect(page.getByRole("heading", { name: "优选 IP", exact: true })).toBeVisible();
   const savedScan = page.getByRole("group", { name: "已保存的扫描配置" });
   await expect(savedScan).toContainText("Cloudflare 官方与 CFST 网段");
@@ -674,7 +700,7 @@ try {
     [scanAddressV6, ["smoke-edge"]],
     [scanAddressV4, ["smoke-edge", "smoke-edge-2"]],
   ]);
-  await page.getByRole("button", { name: "节点与订阅", exact: true }).click();
+  await page.getByRole("button", { name: "节点中心", exact: true }).click();
   await page.getByRole("tab", { name: /所有节点/ }).click();
   await page.getByRole("button", { name: "导出", exact: true }).click();
   const regularExport = page.getByRole("dialog", { name: "订阅导出预览" });
@@ -685,7 +711,8 @@ try {
   const addFromPool = page.getByRole("button", { name: "优选池预览", exact: true });
   await expect(addFromPool).toHaveCount(0);
   await expect(page.getByRole("tab", { name: /优选 IP/ })).toHaveCount(0);
-  await page.getByRole("button", { name: "优选 IP", exact: true }).click();
+  await page.getByRole("button", { name: "Cloudflare", exact: true }).click();
+  await page.getByRole("button", { name: "入口 IP 优选", exact: true }).click();
   await expect(addFromPool).toHaveCount(1);
   await addFromPool.last().click();
   await expect(page.getByRole("spinbutton", { name: "每节点最多下发" })).toHaveValue("1");
@@ -724,7 +751,8 @@ try {
   expect(yaml["mixed-port"]).toBe(16666);
   expect(yaml.proxies.map((node) => node.name).sort()).toEqual(expectedNames);
   expect(yaml["proxy-groups"][0].proxies.sort()).toEqual(expectedNames);
-  await page.getByRole("button", { name: "优选 IP", exact: true }).click();
+  await page.getByRole("button", { name: "Cloudflare", exact: true }).click();
+  await page.getByRole("button", { name: "入口 IP 优选", exact: true }).click();
   const v4Checkbox = page.getByRole("checkbox", { name: `选择 ${scanAddressV4}`, exact: true });
   if (await v4Checkbox.isChecked()) await v4Checkbox.uncheck();
   await page.getByRole("checkbox", { name: `选择 ${scanAddressV6}`, exact: true }).check();
@@ -748,7 +776,8 @@ try {
   expect(snapshotAfterFill.value?.nodes.find((node) => node.id === "smoke-edge").address).toBe("edge.example.com");
 
   const importFromPool = async () => {
-    await page.getByRole("button", { name: "优选 IP", exact: true }).click();
+    await page.getByRole("button", { name: "Cloudflare", exact: true }).click();
+  await page.getByRole("button", { name: "入口 IP 优选", exact: true }).click();
     await addFromPool.first().click();
     await expect(exportDialog.getByText("1 个节点")).toBeVisible();
     await exportDialog.getByRole("button", { name: "绑定到原节点", exact: true }).click();
@@ -759,10 +788,11 @@ try {
     expect(snapshotAfterImport.value.entries).toMatchObject([{nodeId:"smoke-edge",address:scanAddressV6,mode:"fixed"}]);
     return snapshotAfterImport.value.entries.length;
   };
-  await page.getByRole("button", { name: "节点与订阅", exact: true }).click();
+  await page.getByRole("button", { name: "节点中心", exact: true }).click();
   const importedId = await importFromPool();
   expect(await importFromPool()).toBe(importedId);
-  await page.getByRole("button", { name: "优选 IP", exact: true }).click();
+  await page.getByRole("button", { name: "Cloudflare", exact: true }).click();
+  await page.getByRole("button", { name: "入口 IP 优选", exact: true }).click();
   await page.getByRole("row").filter({ hasText: scanAddressV6 }).getByRole("button", { name: "应用", exact: true }).click();
   await choose("目标节点", /Smoke Edge/);
   await page.getByRole("button", { name: "确认应用", exact: true }).click();
@@ -772,7 +802,7 @@ try {
   expect(preferred.value?.nodes.find((node) => node.id === "smoke-edge")).toMatchObject({
     address: "edge.example.com", path: "/ws",
   });
-  await page.getByRole("button", { name: "节点与订阅", exact: true }).click();
+  await page.getByRole("button", { name: "节点中心", exact: true }).click();
   await page.getByRole("tab", { name: /所有节点/ }).click();
   await page.getByRole("tabpanel", { name: "所有节点" }).getByText("Smoke Edge", { exact: true }).click({ button: "right" });
   await expect(page.locator(".context-menu")).toBeVisible();
@@ -874,7 +904,7 @@ try {
   app = await electron.launch(launchOptions);
   const reopened = await app.firstWindow();
   await expect(
-    reopened.getByRole("heading", { name: "主控制台", exact: true }),
+    reopened.getByRole("heading", { name: "代理组", exact: true }),
   ).toBeVisible();
   await expect
     .poll(() => app.evaluate(({ nativeTheme }) => nativeTheme.themeSource))
@@ -888,7 +918,8 @@ try {
   await expect(savedGate).toContainText("127.0.0.1:9876");
   await expect(reopened.getByRole("button",{name:/分流规则 · 4/})).toBeVisible();
   console.log("VPN Gate group, front and rules survived restart without a second apply.");
-  await reopened.getByRole("button", { name: "优选 IP", exact: true }).click();
+  await reopened.getByRole("button", { name: "Cloudflare", exact: true }).click();
+  await reopened.getByRole("button", { name: "入口 IP 优选", exact: true }).click();
   await expect(reopened.getByRole("combobox", { name: "地址族", exact: true })).toContainText("IPv4 + IPv6");
   await expect(reopened.getByRole("spinbutton", { name: "保留条数" })).toHaveValue("7");
   await expect(reopened.getByRole("spinbutton", { name: "测速时长（秒）" })).toHaveValue("6");

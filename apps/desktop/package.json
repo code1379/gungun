@@ -65,6 +65,7 @@
           "fq-linux-amd64",
           "fq-linux-arm64",
           "usque",
+          "ip-direct",
           "sing-box-darwin-arm64"
         ]
       },
@@ -93,6 +94,7 @@
       "minimumSystemVersion": "13.0",
       "binaries": [
         "Contents/Resources/bin/usque",
+        "Contents/Resources/bin/ip-direct",
         "Contents/MacOS/gungun-proxy-helper",
         "Contents/Resources/native/gungun-service-registration.node"
       ]

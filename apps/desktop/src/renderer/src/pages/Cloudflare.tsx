@@ -689,7 +689,7 @@ export default function CloudflarePage() {
             </TableBody>
           </Table>
           <p className="hint py-2">
-            与部署中心共用同一 Zone 的 Origin Rules 和 Gungun
+            与部署配置共用同一 Zone 的 Origin Rules 和 Gungun
             域名标识；只更新指定规则，保留其他业务规则。
           </p>
         </>
@@ -951,7 +951,7 @@ export default function CloudflarePage() {
             <p className="hint">
               Edge {scheme.toUpperCase()} :{edgePort} → VPS 公网 :
               {ruleEdit.port} → NAT / 内部监听 :{internalPort}
-              。仅公网回源端口会写入此规则，另外两个端口需在部署中心和 VPS
+              。仅公网回源端口会写入此规则，另外两个端口需在部署配置和 VPS
               核对。
             </p>
             <Field label="优先级（从 1 开始）">

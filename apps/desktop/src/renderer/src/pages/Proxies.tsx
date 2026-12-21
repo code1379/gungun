@@ -375,7 +375,7 @@ export default function Proxies({
   const sourceNames = new Map(data.tags.map(t => [t.id, t.name]));
   const delay = (id: string) => {
     const r = results.get(id);
-    return r && !r.error && r.latencyMs != null ? r.latencyMs : Infinity;
+    return r && r.health?.state !== "历史" && (!r.error || r.health) && r.latencyMs != null ? r.latencyMs : Infinity;
   };
   const groups = plan.groups
     .filter((g) => !favorite || g.favorite)
@@ -385,7 +385,10 @@ export default function Proxies({
       const shown = ids.filter(id => {
         if (!matches && !label(id).toLowerCase().includes(query)) return false;
         if (availability === "passed") return Number.isFinite(delay(id));
-        if (availability === "failed") return !!results.get(id)?.error;
+        if (availability === "failed") {
+          const r = results.get(id);
+          return r?.health ? r.health.state !== "历史" && r.latencyMs == null : !!r?.error;
+        }
         return true;
       });
       if (byLatency) shown.sort((a, b) => delay(a) - delay(b));
@@ -1236,14 +1239,14 @@ export default function Proxies({
                               loading={testing.has(id)}
                               onClick={() => test([id])}
                               failed={
-                                r?.error
+                                r?.health ? undefined : r?.error
                                   ? isProbeTimeout(r.error)
                                     ? "超时"
                                     : "失败"
                                   : undefined
                               }
                               value={
-                                r?.latencyMs != null
+                                r?.health && r.health.state !== "正常" ? r.health.state : r?.latencyMs != null
                                   ? Math.round(r.latencyMs) + " ms"
                                   : undefined
                               }

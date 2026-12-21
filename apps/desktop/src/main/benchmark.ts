@@ -18,6 +18,7 @@ import {
 import { shellQuote, type SSH } from "./ssh";
 import { createCoreReadiness } from "./core-readiness";
 import { coreCommand, localCoreConfig } from "./local-core";
+import type { RecordEgress } from "./egress";
 import { probeEgress } from "./tun";
 import { redactLog, masqueSecrets } from "./local-runtime";
 const exec = promisify(execFile);
@@ -218,6 +219,7 @@ export class Benchmark {
     private corePath: string | ((engine: LocalCore) => Promise<string>),
     private ssh: SSH,
     private tunActive: () => boolean = () => false,
+    private record?: RecordEgress,
   ) {}
 
   async probeCloudflareEdge(
@@ -325,6 +327,76 @@ export class Benchmark {
     };
   }
 
+  private async withProbeCore<T>(
+    path: string,
+    engine: LocalCore,
+    config: Record<string, unknown>,
+    signals: AbortSignal[],
+    run: (controller: string) => Promise<T>,
+    controllerEnabled = false,
+    log?: (chunk: Buffer) => void,
+  ): Promise<T> {
+    const dir = await mkdtemp(join(controllerEnabled ? "/tmp" : tmpdir(), "gungun-bench-"));
+    const controller = join(dir,"delay.sock");
+    if(controllerEnabled) config["external-controller-unix"]=controller;
+    let child: ReturnType<typeof spawn> | undefined;
+    let readiness: Awaited<ReturnType<typeof createCoreReadiness>> | undefined;
+    try {
+      readiness = await createCoreReadiness(config, engine);
+      const command = coreCommand(engine, dir);
+      await writeFile(command.configPath, JSON.stringify(config), { mode: 0o600 });
+      child = spawn(path, command.start, {
+        env: command.env,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      for (const stream of [child.stdout, child.stderr])
+        stream?.on("data", (b: Buffer) => {
+          log?.(b);
+        });
+      let exited = false;
+      let processError: Error | undefined;
+      child.once("exit", () => {
+        exited = true;
+      });
+      child.once("error", (e) => {
+        processError = e;
+        exited = true;
+      });
+      await readiness.wait(() => exited || signals.some(signal => signal.aborted));
+      for (const signal of signals) signal.throwIfAborted();
+      if (processError) throw processError;
+      return await run(controller);
+    } finally {
+      if (child?.pid) {
+        child.kill("SIGTERM");
+        await new Promise<void>((r) => {
+          if (child!.exitCode !== null || child!.signalCode !== null) {
+            r();
+            return;
+          }
+          child!.once("exit", () => r());
+          setTimeout(() => {
+            child?.kill("SIGKILL");
+            r();
+          }, 2000).unref();
+        });
+      }
+      await readiness?.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  // The isolated core has a single outbound, never the running policy or its DNS.
+  async withDirectNode<T>(node: ProxyNode, signal: AbortSignal, run: (port: number) => Promise<T>) {
+    signal.throwIfAborted();
+    const egress = await probeEgress(true);
+    const port = await freePort();
+    const path = typeof this.corePath === "string" ? this.corePath : await this.corePath("mihomo");
+    const config = { ...localCoreConfig.mihomo([node], undefined, port), ...egress };
+    signal.throwIfAborted();
+    return this.withProbeCore(path, "mihomo", config, [signal], () => run(port));
+  }
+
   async measure(
     nodes: ProxyNode[],
     chain: Chain | undefined,
@@ -341,6 +413,7 @@ export class Benchmark {
     siteProbe?: (port: number) => Promise<number>,
     latencyDeadline?: number,
     exitCheck?: ExitCheck,
+    healthProbe?: (request: (target: string, ms: number) => Promise<string>) => Promise<number>,
   ): Promise<Measurement> {
     const downloadURL = new URL(settings.downloadUrl);
     if (
@@ -386,40 +459,18 @@ export class Benchmark {
       if (engine === "mihomo") config["log-level"] = "debug";
       else config.log = { level: "debug", timestamp: true };
     }
-    const dir = await mkdtemp(join(probe?.proxyName ? "/tmp" : tmpdir(), "gungun-bench-"));
-    const controller = join(dir,"delay.sock");
-    if(probe?.proxyName) config["external-controller-unix"]=controller;
-    let child: ReturnType<typeof spawn> | undefined;
     let runtimeLog = "";
-    let readiness: Awaited<ReturnType<typeof createCoreReadiness>> | undefined;
-    try {
-      readiness = await createCoreReadiness(config, engine);
-      const command = coreCommand(engine, dir);
-      await writeFile(command.configPath, JSON.stringify(config), { mode: 0o600 });
-      child = spawn(path, command.start, {
-        env: command.env,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      for (const stream of [child.stdout, child.stderr])
-        stream?.on("data", (b: Buffer) => {
-          runtimeLog = (runtimeLog + b.toString()).slice(-8000);
-        });
-      let exited = false;
-      let processError: Error | undefined;
-      child.once("exit", () => {
-        exited = true;
-      });
-      child.once("error", (e) => {
-        processError = e;
-        exited = true;
-      });
-      await readiness.wait(() => exited || !!probe?.signal.aborted || !!exitCheck?.signal.aborted);
-      exitCheck?.signal.throwIfAborted();
-      probe?.signal.throwIfAborted();
-      if (processError) throw processError;
+    const signals = [exitCheck?.signal, probe?.signal].filter((s): s is AbortSignal => !!s);
+    const run = async (controller: string): Promise<Measurement> => {
       if (siteProbe) return { latencyMs: await siteProbe(port), speedMBps: null, error: null };
       let latencyMs:number;
-      if(probe?.proxyName){
+      if (healthProbe) {
+        latencyMs = await healthProbe(async (target, ms) => (await exec("/usr/bin/curl", [
+          "-q", "-sS", "--proxy", "socks5h://127.0.0.1:" + port, "--noproxy", "",
+          "--max-time", String(ms / 1000), "--output", "/dev/null",
+          "--write-out", "%{http_code} %{time_total}", "--", target,
+        ], { timeout: ms + 500 })).stdout);
+      } else if(probe?.proxyName){
         latencyMs=await nativeDelay(controller,probe.proxyName,settings.latencyUrl,settings.timeoutMs,probe.signal);
       }else{
         // Reuse the proxy connection and report the faster successful sample.
@@ -527,7 +578,17 @@ export class Benchmark {
         }
       }
       return { latencyMs, speedMBps, error: null };
+    };
+    const started = Date.now();
+    const route = egress ? "独立内核 · " + egress["interface-name"] : "独立内核 · 网卡未验证";
+    try {
+      const measurement = await this.withProbeCore(path, engine, config, signals, run, !!probe?.proxyName, chunk => {
+        runtimeLog = (runtimeLog + chunk.toString()).slice(-8000);
+      });
+      this.record?.("本机检测", route, started, measurement.error ? "部分失败" : "成功");
+      return measurement;
     } catch (e) {
+      this.record?.("本机检测", route, started, "失败");
       const secrets = nodes.flatMap(({ wireguard, username, password }) => [
         username ?? "", password ?? "", wireguard?.privateKey ?? "", wireguard?.preSharedKey ?? "",
       ]);
@@ -544,23 +605,6 @@ export class Benchmark {
       }
       if (e instanceof WireGuardTransportError) throw new WireGuardTransportError(detail);
       throw new Error(detail);
-    } finally {
-      if (child?.pid) {
-        child.kill("SIGTERM");
-        await new Promise<void>((r) => {
-          if (child!.exitCode !== null || child!.signalCode !== null) {
-            r();
-            return;
-          }
-          child!.once("exit", () => r());
-          setTimeout(() => {
-            child?.kill("SIGKILL");
-            r();
-          }, 2000).unref();
-        });
-      }
-      await readiness?.close();
-      await rm(dir, { recursive: true, force: true });
     }
   }
   async test(

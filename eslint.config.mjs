@@ -9,7 +9,7 @@ export default tseslint.config(
     rules: { "@typescript-eslint/no-require-imports": "off" },
   },
   {
-    ignores: ["**/out/**", "**/dist/**", "**/node_modules/**", ".tools/**", "resources/**", "release/**", "**/release/**"],
+    ignores: ["**/out/**", "**/dist/**", "**/node_modules/**", ".tools/**", "test-results/**", "resources/**", "release/**", "**/release/**"],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,

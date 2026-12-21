@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, CheckCircle2, Info } from "lucide-react";
+import { Check, AlertCircle, CheckCircle2, Info } from "lucide-react";
 import { settingsDefaults, type Settings as SettingsType } from "@gungun/domain";
 import { useApp } from "../api";
 import {
@@ -10,8 +10,16 @@ import {
   Select,
   Input,
 } from "../components/ui";
+import NetworkRoutes from "../components/NetworkRoutes";
 import ProxySettings from "../components/ProxySettings";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
+const palettes = [
+  ["terracotta", "陶土橙"],
+  ["forest", "松林绿"],
+  ["ocean", "海洋蓝"],
+  ["iris", "鸢尾紫"],
+] as const;
+
 interface SSHKeyStatus {
   path: string;
   privateExists: boolean;
@@ -27,11 +35,12 @@ type SettingsDraft = {
   [K in keyof SettingsType]: SettingsType[K] extends number ? number | "" : SettingsType[K];
 };
 
-export default function Settings({ tab, onTabChange }: {
+export default function Settings({ visible, tab, onTabChange }: {
+  visible: boolean;
   tab: string;
   onTabChange: (value: string) => void;
 }) {
-  const { data, call, run } = useApp();
+  const { data, call, run, setPalettePreview } = useApp();
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
   const [cloudflareResult, setCloudflareResult] = useState<{ tone: "success" | "error"; message: string } | null>(null);
   const [tailscaleResult, setTailscaleResult] = useState<unknown>(null);
@@ -50,6 +59,10 @@ export default function Settings({ tab, onTabChange }: {
       active = false;
     };
   }, [call]);
+  useEffect(() => {
+    if (visible && tab === "appearance" && draft?.palette) setPalettePreview(draft.palette);
+    return () => setPalettePreview(null);
+  }, [visible, tab, draft?.palette, setPalettePreview]);
   if (!data) return null;
   const values = draft || data.settings;
   const update = <K extends keyof SettingsDraft>(
@@ -105,7 +118,7 @@ export default function Settings({ tab, onTabChange }: {
         onSubmit={(e) => {
           e.preventDefault();
           runAction("save-settings", async () => {
-            await call("saveSettings", values);
+            await call("saveSettings", { ...values, bypass: [...new Set(values.bypass.map(item => item.trim().startsWith("process:") ? item.trim() : item.trim().toLowerCase()).filter(Boolean))] });
             setDraft(null);
           }, "设置已保存");
         }}
@@ -114,6 +127,7 @@ export default function Settings({ tab, onTabChange }: {
           <div className="sticky top-0 z-10 overflow-x-auto bg-background py-2">
             <TabsList aria-label="设置分类">
               <TabsTrigger value="proxy" className="px-3">本机代理</TabsTrigger>
+              <TabsTrigger value="routes" className="px-3">网络与绕过</TabsTrigger>
               <TabsTrigger value="appearance" className="px-3">外观</TabsTrigger>
               <TabsTrigger value="cloudflare" className="px-3">Cloudflare</TabsTrigger>
               <TabsTrigger value="remote" className="px-3">远程管理</TabsTrigger>
@@ -128,6 +142,9 @@ export default function Settings({ tab, onTabChange }: {
               port={values.localProxyPort}
               onPortChange={(port) => update("localProxyPort", port)}
             />
+          </TabsContent>
+          <TabsContent value="routes">
+            <NetworkRoutes routes={values.requestRoutes} setRoutes={next=>update("requestRoutes",next)} entries={values.bypass} change={next => update("bypass", next)} />
           </TabsContent>
           <TabsContent value="appearance">
             <section className="section settings-section">
@@ -149,6 +166,35 @@ export default function Settings({ tab, onTabChange }: {
                   </Select>
                 </Field>
               </div>
+              <fieldset className="mt-5">
+                <legend className="font-medium">主题配色</legend>
+                <div className="mt-2 grid grid-cols-2 gap-3 min-[960px]:grid-cols-4">
+                  {palettes.map(([id, name]) => (
+                    <label key={id} className="palette-option">
+                      <input
+                        className="sr-only"
+                        type="radio"
+                        name="palette"
+                        value={id}
+                        checked={values.palette === id}
+                        onChange={() => update("palette", id)}
+                      />
+                      <span className="palette-sample" data-palette={id} aria-hidden="true">
+                        <span />
+                        <span />
+                        <span />
+                      </span>
+                      <span className="flex items-center justify-between">
+                        {name}
+                        {values.palette === id && <Check size={16} className="text-accent-foreground" aria-hidden="true" />}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                <p className="mt-2 text-xs text-muted-foreground">
+                  点击配色可在当前窗口预览，保存后应用到所有窗口。
+                </p>
+              </fieldset>
             </section>
           </TabsContent>
           <TabsContent value="cloudflare">
@@ -461,7 +507,7 @@ export default function Settings({ tab, onTabChange }: {
                 </Field>
                 <Field
                   label="真连接延迟 URL"
-                  hint={`默认 ${settingsDefaults.latencyUrl}。每个节点连续请求两次，复用连接并取较快的一次。`}
+                  hint={`默认 ${settingsDefaults.latencyUrl}。普通节点连续请求两次取较快值。ur.io 本机检测失败时复测并验证备用目标。`}
                 >
                   <Input
                     type="url"

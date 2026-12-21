@@ -96,7 +96,7 @@ export function Modal({
         className={cn(
           "flex max-h-[min(85vh,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[540px]",
           wide && "sm:max-w-[820px]",
-          compact && "max-w-[min(400px,calc(100%-4rem))] shadow-xl sm:max-w-[400px]",
+          compact && "max-w-[min(400px,calc(100%-4rem))] sm:max-w-[400px]",
         )}
       >
         <DialogHeader className={cn("shrink-0 px-5 py-4 pr-12", children != null && "border-b border-border")}>
@@ -153,18 +153,18 @@ export function Field({
       ));
   return (
     <div className="field mb-4 grid min-w-0 gap-2">
-      <div className="flex items-center gap-1.5">
-        {direct ? <Label htmlFor={id}>{label}</Label> : <span className="text-xs font-medium">{label}</span>}
+      <div className="flex items-center gap-2">
+        {direct ? <Label htmlFor={id}>{label}</Label> : <span className="text-sm font-medium">{label}</span>}
         {help && (
           <Button
             type="button"
             variant="ghost"
             size="icon"
-            className="size-5 rounded-full p-0 text-muted-foreground hover:text-foreground"
+            className="size-5 rounded-lg p-0 text-muted-foreground hover:text-foreground"
             aria-label={`${label} 帮助`}
             onClick={() => setHelpOpen(true)}
           >
-            <CircleHelp size={15} />
+            <CircleHelp size={16} />
           </Button>
         )}
       </div>
@@ -175,7 +175,7 @@ export function Field({
           })
         : children}
       {hint && (
-        <small id={`${id}-hint`} className="text-xs leading-relaxed text-muted-foreground">
+        <small id={`${id}-hint`} className="text-xs leading-5 text-muted-foreground">
           {hint}
         </small>
       )}
@@ -222,11 +222,11 @@ export function HelpTip({
         type="button"
         variant="ghost"
         size="icon"
-        className="size-5 rounded-full p-0 text-muted-foreground hover:text-foreground"
+        className="size-5 rounded-lg p-0 text-muted-foreground hover:text-foreground"
         aria-label={label}
         onClick={() => setOpen(true)}
       >
-        <CircleHelp size={15} />
+        <CircleHelp size={16} />
       </Button>
       <Modal open={open} onClose={() => setOpen(false)} title={title} description={description}>
         {steps?.length ? (
@@ -238,6 +238,16 @@ export function HelpTip({
     </>
   );
 }
+export function LoadingSkeleton() {
+  return (
+    <div className="loading-skeleton" role="status" aria-label="正在加载">
+      <div aria-hidden="true" />
+      <div aria-hidden="true" />
+      <div aria-hidden="true" />
+    </div>
+  );
+}
+
 export function Empty({
   title,
   children,
@@ -248,12 +258,12 @@ export function Empty({
   action?: ReactNode;
 }) {
   return (
-    <div className="flex min-h-[320px] flex-col items-center justify-center gap-4 rounded-xl border border-dashed border-border px-8 py-14 text-center">
-      <div className="flex size-12 items-center justify-center rounded-xl bg-muted text-muted-foreground">
-        <Server size={23} />
+    <div className="empty-state flex min-h-48 flex-col items-center justify-center gap-3 rounded-xl border border-border bg-card px-6 py-6 text-center">
+      <div className="flex size-10 items-center justify-center rounded-xl bg-accent text-accent-foreground">
+        <Server size={20} />
       </div>
-      <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
-      <p className="max-w-[48ch] text-sm leading-relaxed text-muted-foreground">
+      <h2 className="text-lg font-semibold leading-5">{title}</h2>
+      <p className="max-w-[48ch] text-sm leading-5 text-muted-foreground">
         {children}
       </p>
       {action}
@@ -303,8 +313,8 @@ export function Badge({
       className={cn(
         "font-medium",
         tone === "good" &&
-          "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-        tone === "bad" && "bg-destructive/10 text-destructive",
+          "bg-[var(--success-bg)] text-[color:var(--success-text)]",
+        tone === "bad" && "bg-[var(--error-bg)] text-[color:var(--error-text)]",
         tone === "blue" && "bg-primary/15 text-primary",
       )}
     >
@@ -380,7 +390,7 @@ export function ErrorView({ error }: { error: string }) {
   const [trusting, setTrusting] = useState(false);
   return (
     <div className="error-view">
-      <AlertTriangle size={17} />
+      <AlertTriangle size={16} />
       <div>
         <p>{errorText(error)}</p>
         {h && (
@@ -434,7 +444,7 @@ export function Feedback() {
           {message}
         </span>
       )}
-      <Button variant="ghost" onClick={clear} aria-label="关闭提示">
+      <Button variant="ghost" size="icon-sm" onClick={clear} aria-label="关闭提示">
         <X size={16} />
       </Button>
     </div>

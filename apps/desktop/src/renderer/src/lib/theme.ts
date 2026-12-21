@@ -8,7 +8,7 @@ export const terminalTheme = (theme: ResolvedTheme) =>
         selectionBackground: "#35495f",
       }
     : {
-        background: "#f7f8fa",
+        background: "#ffffff",
         foreground: "#1d232c",
         cursor: "#315b84",
         selectionBackground: "#dce8f5",

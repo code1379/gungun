@@ -1,3 +1,4 @@
+import { internalRequest } from "./internal-request";
 import { randomBytes } from "node:crypto";
 import { matchesDNSName, type Settings, type VPS } from "@gungun/domain";
 export interface Zone {
@@ -146,7 +147,7 @@ export class Cloudflare {
 
     for (let attempt = 1; attempt <= attempts; attempt++) {
       try {
-        response = await fetch(this.base + path, {
+        response = await internalRequest("cloudflare", this.base + path, {
           method: requestMethod,
           headers: {
             "X-Auth-Email": this.settings.cloudflareEmail,

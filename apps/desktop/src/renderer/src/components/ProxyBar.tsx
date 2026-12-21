@@ -5,7 +5,7 @@ import { useApp } from "../api";
 import { Button } from "./ui";
 import { useProxyStatus } from "./useProxyStatus";
 
-export default function ProxyBar({ openSettings }: { openSettings: () => void }) {
+export default function ProxyBar({ openSettings, openRoutes }: { openSettings: () => void; openRoutes: () => void }) {
   const { data, call, run } = useApp();
   const { status, refresh } = useProxyStatus();
   const [busy, setBusy] = useState(false);
@@ -59,21 +59,21 @@ export default function ProxyBar({ openSettings }: { openSettings: () => void })
         <button type="button" role="switch" aria-checked={checked}
           disabled={!status || processing || (!checked && (blocked || !subjectName))}
           onClick={() => toggle(useTun)}
-          className="inline-flex items-center gap-2 rounded-md px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50">
+          className="proxy-switch">
           {useTun ? "TUN 模式" : "系统代理"}
-          <span aria-hidden="true" className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${checked ? "bg-primary" : "bg-muted-foreground/45"}`}>
-            <span className={`absolute top-0.5 left-0.5 size-4 rounded-full bg-white shadow transition-transform ${checked ? "translate-x-4" : ""}`} />
-          </span>
+          <span aria-hidden="true" className="switch-track" />
         </button>
       </span>
     );
   }
   return (
     <footer className="proxy-bar border-t border-border bg-card" aria-label="本机代理控制栏">
-      <div className="flex min-w-0 flex-1 items-center gap-3">
-        <Activity size={16} />
+      <div className="proxy-subject">
+        <span className={running ? "proxy-icon running" : "proxy-icon"}>
+          <Activity size={20} />
+        </span>
         <div className="min-w-0">
-          <strong className="block truncate">{subjectName || "尚未设置活动节点"}</strong>
+          <strong className="block truncate" title={subjectName}>{subjectName || "尚未设置活动节点"}</strong>
           {status && !running && subjectName && (
             <small className={status.runtime.state==="error"?"error-text":"text-muted-foreground"} role="status">
               {processing?"正在启动本机代理…":status.runtime.state==="error"?"启动失败 · 当前未运行":"已选择 · 本机代理未启动"}
@@ -82,6 +82,7 @@ export default function ProxyBar({ openSettings }: { openSettings: () => void })
           {running && <small className="text-muted-foreground">{tun ? "TUN 模式 · " : !enabled && "仅本机监听 · "}127.0.0.1:{port}</small>}
         </div>
       </div>
+      <Button size="sm" onClick={openRoutes}>网络与绕过 · {data?.settings.bypass?.length ?? 0}</Button>
       {status?.supportsTun && renderSwitch(true, tun, enabled || !!conflict)}
       {conflict ? <Button size="sm" onClick={openSettings}>处理代理冲突</Button> : renderSwitch(false, enabled, tun)}
       {(showUnavailable || running) && status?.supportsSystemProxy === false && (

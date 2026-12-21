@@ -217,6 +217,14 @@ export interface RemoteState {
   certificate?: { notAfter: string; domain: string; domains?: string[] };
 }
 export interface TestResult {
+  health?: {
+    state: "正常" | "波动" | "部分可用" | "响应异常" | "疑似离线" | "未完成" | "检测异常" | "历史";
+    attempts: string[];
+    target: string;
+  };
+  contextId?: string;
+  speedAt?: string;
+  lastSuccess?: string;
   subjectId: string;
   kind: "node" | "chain";
   sourceId: string;
@@ -273,10 +281,21 @@ function defaultIfBlank<T extends z.ZodType>(schema: T) {
 
 export const localCoreSchema = z.enum(["sing-box", "mihomo"]);
 export type LocalCore = z.infer<typeof localCoreSchema>;
+const bypassEntry = z.union([
+  z.string().regex(/^process:[^,()\r\n/]{1,128}$/),
+  z.string().regex(/^(?:tcp|udp):[1-9][0-9]{0,4}$/).refine(v => Number(v.split(":")[1]) <= 65535),z.ipv4(), z.ipv6(), z.cidrv4(), z.cidrv6(),
+  z.string().max(253).regex(/^(?:\*\.)?(?![0-9.]+$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i),
+]);
+const requestRoute = z.enum(["auto","direct","proxy"]);
 export const settingsSchema = z.object({
+  requestRoutes: z.object({
+    subscription: requestRoute, cloudflare: requestRoute, github: requestRoute, gate: requestRoute,
+  }).default({subscription:"auto",cloudflare:"auto",github:"auto",gate:"auto"}),
+  bypass: z.array(bypassEntry).max(500).default([]),
   localCore: localCoreSchema.default("sing-box"),
   localProxyPort: defaultIfBlank(z.number().int().min(1024).max(65535).default(16666)),
   networkServiceId: z.string().default(""),
+  palette: defaultIfBlank(z.enum(["terracotta", "forest", "ocean", "iris"]).default("terracotta")),
   theme: defaultIfBlank(z.enum(["system", "light", "dark"]).default("system")),
   concurrency: defaultIfBlank(z.number().int().min(1).max(50).default(10)),
   latencyUrl: defaultIfBlank(z.url().default("https://www.google.com/generate_204")),

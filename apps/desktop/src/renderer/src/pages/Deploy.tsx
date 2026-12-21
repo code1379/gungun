@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Rocket, Server, Shield, Network, LoaderCircle, CheckCircle2, AlertCircle, RefreshCw } from "lucide-react";
 import { RemoteState, Service, VPS } from "@gungun/domain";
 import { useApp } from "../api";
-import { Badge, Button, Empty, Field, PageHeader, protocolLabels, Select, Input, Checkbox } from "../components/ui";
+import { Badge, Button, Empty, LoadingSkeleton, Field, PageHeader, protocolLabels, Select, Input, Checkbox } from "../components/ui";
 interface Zone { id: string; name: string; account: { id: string; name: string } }
 const defaults: Service = {
   id: "hysteria2",
@@ -83,7 +83,7 @@ function readServiceSelections(state: RemoteState) {
     portAssignments,
   };
 }
-export default function Deploy() {
+export default function Deploy({host,openNodes,visible}:{host?:{id:string};openNodes:(id:string)=>void;visible:boolean}) {
   const { data, call, run } = useApp();
   const pageTasks = usePageTasks();
   const [vpsId, setVpsId] = useState("");
@@ -105,6 +105,7 @@ export default function Deploy() {
   const [deploying, setDeploying] = useState(false);
   const [deployingVpsId, setDeployingVpsId] = useState<string | null>(null);
   const [deployTaskId, setDeployTaskId] = useState<string | null>(null);
+  const readGeneration = useRef(0);
   const deploySubmittingRef = useRef(false);
   useEffect(() => {
     if (!data || !installTaskId) return;
@@ -113,29 +114,7 @@ export default function Deploy() {
     setInstallingFq(false);
     setInstallTaskId(null);
     if (task.state !== "success" || task.vpsId !== vpsId) return;
-    setRemote(null);
-    setRemoteError("");
-    setRemoteStatus("loading");
-    void call<RemoteState>("remoteRead", { vpsId, action: "config" })
-      .then((state) => {
-        setRemote(state);
-        setRemoteStatus("ready");
-        const selections = readServiceSelections(state);
-        setServiceConfigs(selections.configs);
-        if (selections.protocols.length) setSelectedProtocols(selections.protocols);
-        setAccessModes(selections.accessModes);
-        setCustomDomains(selections.customDomains);
-        setPortAssignments(selections.portAssignments);
-      })
-      .catch((error) => {
-        const message = String(error);
-        if (message.includes("/usr/local/bin/fq: not found") || message.includes("fq: not found")) {
-          setRemoteStatus("missing-fq");
-          return;
-        }
-        setRemoteError(message);
-        setRemoteStatus("error");
-      });
+    readRemote(vpsId);
   }, [data?.tasks, installTaskId, vpsId, call]);
   useEffect(() => {
     if (!data || !deployTaskId) return;
@@ -144,6 +123,20 @@ export default function Deploy() {
     setDeployTaskId(null);
     setDeployingVpsId(null);
   }, [data?.tasks, deployTaskId]);
+  const [syncId,setSyncId] = useState("");
+  const sync = data?.tasks.find(t => t.id === syncId);
+  const handled = useRef<typeof host>(undefined);
+  useEffect(() => {
+    if (data && host && handled.current !== host) {
+      handled.current = host;
+      if (host.id !== vpsId) selectHost(host.id);
+    }
+  }, [host,data,vpsId]);
+  useEffect(() => {
+    if (!sync || ["queued","running","cancelling"].includes(sync.state)) return;
+    setSyncId("");
+    if (visible && sync.state === "success" && sync.vpsId === vpsId) openNodes(vpsId);
+  }, [sync,visible,vpsId,openNodes]);
   if (!data) return null;
   const vps = data.vps.find((v) => v.id === vpsId);
   const activeDeploymentTask = vps
@@ -172,12 +165,14 @@ export default function Deploy() {
     (protocol === "vless-ws" ? accessModes : ["direct" as const]).map((access) => ({ protocol, access })),
   );
   const readRemote = (id: string) => {
+    const generation = ++readGeneration.current;
     setRemote(null);
     setRemoteError("");
     setRemoteStatus("loading");
     void run(async () => {
       try {
         const state = await call<RemoteState>("remoteRead", { vpsId: id, action: "config" });
+        if (generation !== readGeneration.current) return;
         setRemote(state);
         setRemoteStatus("ready");
         const selections = readServiceSelections(state);
@@ -187,6 +182,7 @@ export default function Deploy() {
         setCustomDomains(selections.customDomains);
         setPortAssignments(selections.portAssignments);
       } catch (error) {
+        if (generation !== readGeneration.current) return;
         const message = String(error);
         if (/\/usr\/local\/bin\/fq: not found|fq: not found/.test(message)) {
           setRemoteStatus("missing-fq");
@@ -247,7 +243,7 @@ export default function Deploy() {
   return (
     <>
       <PageHeader
-        title="部署中心"
+        title="部署配置"
         description="选择多个协议并分别配置，一次提交批量部署；已有协议与远程配置保持完整。"
       />
       <PageTasks revealTaskId={pageTasks.lastSubmittedId} tasks={pageTasks.tasks} onRetry={async (id, task) => {
@@ -281,6 +277,14 @@ export default function Deploy() {
             </div>
           </aside>
           <section className="deploy-form">
+            {vps && <div className="flex flex-wrap items-center gap-2">
+              <Button onClick={()=>openNodes(vps.id)}>查看已同步节点</Button>
+              <Button loading={!!syncId || data.tasks.some(t=>t.vpsId===vps.id && t.type==="手动同步 VPS 节点" && ["queued","running","cancelling"].includes(t.state))}
+                disabled={!!activeDeploymentTask} onClick={()=>void run(async()=>{
+                  setSyncId("submitting");
+                  try { setSyncId(await pageTasks.submit("syncVps",vps.id)); } catch(error){ setSyncId(""); throw error; }
+                })}>同步并查看节点</Button>
+            </div>}
             {vps && (
               <section className="deploy-step-panel">
                 <div className="section-heading">
@@ -380,12 +384,15 @@ export default function Deploy() {
                   </div>
                 }
               >
-                部署中心需要通过 SSH 调用 VPS 上的 fq。先安装 fq，完成后重新读取远程配置。
+                部署配置需要通过 SSH 调用 VPS 上的 fq。先安装 fq，完成后重新读取远程配置。
               </Empty>
             ) : vps && remoteStatus === "loading" ? (
-              <Empty title="正在读取 VPS 配置">
-                正在通过 SSH 读取这台 VPS 的协议和远程服务状态…
-              </Empty>
+              <div className="space-y-2">
+                <h2>正在读取 VPS 配置</h2>
+                <LoadingSkeleton />
+                <p className="muted">
+                正在通过 SSH 读取这台 VPS 的协议和远程服务状态…</p>
+              </div>
             ) : vps && remoteStatus === "error" ? (
               <Empty
                 title="读取 VPS 配置失败"

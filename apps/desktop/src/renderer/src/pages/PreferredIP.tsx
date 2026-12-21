@@ -1,3 +1,4 @@
+import { RouteHint } from "../components/NetworkRoutes";
 import { SubscriptionExport } from "../components/SubscriptionExport";
 import { isTaskActive, PageTasks } from "../components/PageTasks";
 import { useEffect, useRef, useState } from "react";
@@ -11,7 +12,7 @@ import {
 
 const addressFamilies = { ipv4: "IPv4", ipv6: "IPv6", both: "IPv4 + IPv6" } as const;
 
-export default function PreferredIP() {
+export default function PreferredIP({node,clearNode}:{node:string;clearNode:()=>void}) {
   const { data, call, run } = useApp();
   const [status, setStatus] = useState<CloudflareIPStatus | null>(null);
   const [draft, setDraft] = useState<CloudflareIPSettings | null>(null);
@@ -47,6 +48,7 @@ export default function PreferredIP() {
 
   if (!data) return null;
   const templates = data.nodes.filter(preferredIPConnection);
+  const focused = templates.find(n=>n.id===node);
   const reports = status?.latest ? [status.latest, ...status.history] : [];
   const report = reports.find((item) => item.id === selectedScanId) ?? reports[0];
   const candidates = (report?.candidates || []).filter((item) => item.speedMBps > 0).sort(
@@ -118,7 +120,12 @@ export default function PreferredIP() {
 
   return (
     <>
-      <PageHeader title="优选 IP" description="扫描完成后可一键优选。每个节点实测最多 3 个已验证 IP，应用真延迟最低的入口，保留手动固定的 IP。" />
+      {focused && <div className="mb-4 flex items-center gap-3 rounded-lg border p-3">
+        <strong className="min-w-0 truncate" title={focused.name}>固定入口 · {focused.name}</strong>
+        <span className="muted">选择已通过该节点验证的 IP 后点击应用</span>
+        <Button size="sm" onClick={clearNode}>清除目标</Button>
+      </div>}
+      <PageHeader leading={<RouteHint name="IP 优选" />} title="优选 IP" description="扫描完成后可一键优选。每个节点实测最多 3 个已验证 IP，应用真延迟最低的入口，保留手动固定的 IP。" />
       <PageTasks tasks={tasks} />
       {draft && (
         <section className="section settings-section">
@@ -266,8 +273,8 @@ export default function PreferredIP() {
                       <TableCell className="tabular-nums">{item.speedMBps.toFixed(2)} MB/s</TableCell>
                       <TableCell className="tabular-nums">{item.verifiedNodeIds?.length ?? 0}</TableCell>
                       <TableCell>
-                        <Button size="sm" disabled={!item.verifiedNodeIds?.length || !!pending} onClick={() => {
-                          setNodeId("");
+                        <Button size="sm" disabled={!item.verifiedNodeIds?.length || !!pending || (!!focused && !item.verifiedNodeIds.includes(focused.id))} onClick={() => {
+                          setNodeId(focused?.id ?? "");
                           setApplying({ address: item.address, scanId: report.id });
                         }}>应用</Button>
                       </TableCell>
@@ -302,7 +309,7 @@ export default function PreferredIP() {
               ))}</TableBody>
             </Table>
           </div>
-        ) : <p className="muted">勾选候选结果并回填后，可在「节点与订阅」的导出预览里使用这些 IP。</p>}
+        ) : <p className="muted">勾选候选结果并回填后，可在「节点中心」的导出预览里使用这些 IP。</p>}
       </section>
       <Modal
         open={!!applying}
@@ -339,7 +346,7 @@ export default function PreferredIP() {
           </Button>
         </>}
       >
-        <p className="muted">回填保存 IP 和节点入口验证结果。下发的节点可在「节点与订阅」里预览。</p>
+        <p className="muted">回填保存 IP 和节点入口验证结果。下发的节点可在「节点中心」里预览。</p>
       </Modal>
     </>
   );

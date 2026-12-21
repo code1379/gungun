@@ -82,7 +82,7 @@ pnpm test:macos-bundle       # 在 Mac 检查最终 .app 与原生产物签名�
 | --- | --- | --- |
 | [byJoey/dun](https://github.com/byJoey/dun) | Go 远程管理、多协议部署、伪装网站、证书管理 | 早期主要参考 |
 | [yonggekkk/argosbx](https://github.com/yonggekkk/argosbx) | sing-box 部署、Argo Tunnel、Cloudflare CDN、WARP 出站 | 早期主要参考 |
-| [XIU2/CloudflareSpeedTest](https://github.com/XIU2/CloudflareSpeedTest) | Cloudflare 优选 IP、延迟及下载速度测试 | 已集成 CFST 工具 |
+| [XIU2/CloudflareSpeedTest](https://github.com/XIU2/CloudflareSpeedTest) | Cloudflare 优选 IP 地址清单 | 仅使用候选网段，测速由本机直连工具完成 |
 | [xmwengxing/CFPilot](https://github.com/xmwengxing/CFPilot) | Cloudflare 真连接优选、WebSocket 握手验证与测速方案 | 优选 IP 设计参考 |
 | [KJGX66F/HomeGuardian](https://github.com/KJGX66F/HomeGuardian) | VPN Gate 多源清单、按主机名推测节点类型、并发验证并优先提供首个可用出口 | 已在 VPN Gate 链式组中参考实现 |
 

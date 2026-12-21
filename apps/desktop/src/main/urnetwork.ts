@@ -1,3 +1,5 @@
+import { directScanner } from "./ip-direct";
+import type { RecordEgress } from "./egress";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
@@ -10,6 +12,7 @@ import {
   type ProxyNode,
   type Task,
 } from "@gungun/domain";
+import type { Benchmark } from "./benchmark";
 import type { Store } from "./store";
 import { TaskCenter } from "./tasks";
 import type {
@@ -120,43 +123,67 @@ class RateLimit extends Error {
     super("平台限流，请稍后重试");
   }
 }
-export async function api(
-  key: string,
-  method: string,
-  body: unknown,
-  signal?: AbortSignal,
-) {
-  const timeout = AbortSignal.timeout(30000);
-  const path = method === "subscription/balance" ? method : "network/" + method;
-  const response = await fetch("https://api.bringyour.com/" + path, {
-    method: body === undefined ? "GET" : "POST",
-    redirect: "error",
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    headers: {
-      ...(key ? { Authorization: "Bearer " + key } : {}),
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
-  }).catch(() => {
-    throw new Error("ur.io 网络请求失败，请检查网络和客户端占用情况");
-  });
+const operations: Record<string, string> = {
+  "subscription/balance": "额度查询", proxies: "远端查询", "provider-locations": "地区查询",
+  "find-providers2": "获取候选", "auth-client": "申请节点", "remove-client": "释放节点",
+};
+
+export function createUrApi(binary: string, record: RecordEgress) {
+  return async (key: string, method: string, body: unknown, signal?: AbortSignal) => {
+    const started = Date.now();
+    const timeout = AbortSignal.timeout(30000);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    let route = "物理直连 · 未确认";
+    let result = "连接失败";
+    try {
+      const scanner = await directScanner(binary, combined);
+      const [row] = await scanner.run({ mode: "ur", operation: method, key, payload: body });
+      route = "物理直连 · " + scanner.device;
+      result = "失败 · HTTP " + row.Status;
+      const data = await parseUrResponse(method, new Response(row.Body || null, {
+        status: row.Status, headers: { "retry-after": row.RetryAfter ?? "" },
+      }));
+      result = "成功 · HTTP " + row.Status;
+      return data;
+    } catch (error) {
+      if (combined.aborted) {
+        result = signal?.aborted ? "已取消" : "超时";
+        throw combined.reason;
+      }
+      if (result === "连接失败") throw new Error("ur.io 物理直连失败，请检查默认网卡、DHCP DNS 和直连工具");
+      throw error;
+    } finally {
+      record("ur.io · " + operations[method], route, started, result);
+    }
+  };
+}
+
+export async function parseUrResponse(method: string, response: Response) {
   const raw: unknown = await response.json().catch(() => null);
   const data = z.record(z.string(), z.unknown()).safeParse(raw);
-  const error = data.success ? (JSON.stringify(data.data.error) ?? "") : "";
-  if (response.status === 429 || /rate.?limit|too many requests/i.test(error))
-    throw new RateLimit(
-      Math.min(
-        3600,
-        Math.max(5, Number(response.headers.get("retry-after")) || 60),
-      ),
-    );
-  if (response.status === 402 || /limit|upgrade_required/i.test(error))
-    throw new Error("客户端额度已满，请检查 ur.io 的设备占用");
+  const error = data.success ? data.data.error : null;
+  const fields = z.record(z.string(), z.unknown()).safeParse(error).data;
+  const message = typeof error === "string" ? error : String(fields?.message ?? "");
+  // Hosted proxy creation rate and active proxy cap share both limit flags.
+  const createRate = method === "auth-client" &&
+    /new prox(?:y|ies) (?:a|per) minute|try again in a minute/i.test(message);
+  if (createRate || response.status === 429 || fields?.rate_limit_exceeded === true ||
+      /rate.?limit|too many requests/i.test(message + " " + (fields?.code ?? ""))) {
+    const retry = Number(response.headers.get("retry-after")) || 60;
+    throw new RateLimit(Math.min(3600, Math.max(createRate ? 60 : 5, retry)));
+  }
+  if (/active prox(?:y|ies)/i.test(message))
+    throw new Error("当前套餐的代理名额已满，请核对 ur.io 账号下的已有代理");
+  if (fields?.client_limit_exceeded === true || fields?.code === "client_limit" ||
+      /client limit exceeded/i.test(message))
+    throw new Error("ur.io 返回客户端限制，请核对套餐和客户端状态");
+  if (response.status === 402 || fields?.upgrade_required === true)
+    throw new Error("ur.io 当前套餐不支持此请求，请核对套餐权限");
   if (!response.ok || !data.success || data.data.error)
     throw new Error(
       "ur.io 请求失败（HTTP " +
         response.status +
-        "），请检查 API Key 和客户端额度",
+        "），请检查 API Key 和服务状态",
     );
   return data.data;
 }
@@ -229,20 +256,44 @@ function probe(proxy: string, url: string, signal: AbortSignal, json = false) {
 
 class Rejected extends Error {}
 class Slow extends Error {}
+class ProbeUnavailable extends Error {}
+
+export function createUrProbe(benchmark: Pick<Benchmark, "withDirectNode">, tunActive: () => boolean) {
+  return async (node: ProxyNode, filter: UrFilter, signal: AbortSignal) => {
+    if (!tunActive()) return verify(node, filter, signal, undefined, tunActive);
+    let started = false;
+    try {
+      return await benchmark.withDirectNode(node, signal, (port) => {
+        started = true;
+        return verify(node, filter, signal, port);
+      });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (started) throw error;
+      throw new ProbeUnavailable("无法启动直连检测，请检查默认出口网卡和 Mihomo 核心");
+    }
+  };
+}
+
 export async function verify(
   node: ProxyNode,
   { country, strict, mode, minimum }: UrFilter,
   signal: AbortSignal,
+  localPort?: number,
+  tunActivated?: () => boolean,
 ) {
-  const proxy = proxyURL(node)
+  const proxy = localPort ? "socks5h://127.0.0.1:" + localPort : proxyURL(node)
     .split("#")[0]
     .replace(/^socks5:/, "socks5h:");
+  const request = (url: string, json = false) => {
+    // A TUN enabled mid-test must not change the path of subsequent samples.
+    if (tunActivated?.()) throw new Error("TUN 状态变化，跳过本次检测");
+    return probe(proxy, url, signal, json);
+  };
   const check = async () => {
     await delay(3000, undefined, { signal });
-    const text = await probe(
-      proxy,
+    const text = await request(
       "http://ip-api.com/json/?fields=status,countryCode,city,isp,org,as,proxy,hosting,query",
-      signal,
       true,
     );
     let raw: unknown;
@@ -275,7 +326,7 @@ export async function verify(
   ]) {
     if (mode === "speed" && name !== "Cloudflare") continue;
     const [code, size, speed] = (
-      await probe(proxy, url, signal).catch(() => {
+      await request(url).catch(() => {
         throw new Error(name + " 连接失败");
       })
     ).split(" ");
@@ -351,6 +402,11 @@ const defaultFilter: UrFilter = {
   strict: false,
 };
 
+// Allow one extra second for differences in request arrival times.
+const creationWindowMs = 61_000;
+type CreationPlan = { account: string; limit: number };
+type Creation = { id: string; account: string; at: number };
+
 export class UrNetwork {
   readonly tasks: TaskCenter;
   private releasing = new Set<string>();
@@ -359,7 +415,7 @@ export class UrNetwork {
     private store: Store,
     private notify: () => void,
     private guard: (id: string) => void,
-    private request = api,
+    private request: ReturnType<typeof createUrApi>,
     private test = verify,
   ) {
     // A long-running search must not occupy the general task queue.
@@ -378,21 +434,11 @@ export class UrNetwork {
     for (const t of active()) this.tasks.cancel(t.id);
     while (active().length || this.releasing.size) await delay(100);
   }
-  async health(id: string) {
+  healthNode(id: string) {
     this.busy(id);
     const node = this.node(id);
     if (!node || !this.client(id)) throw new Error("客户端不存在");
-    const proxy = proxyURL(node)
-      .split("#")[0]
-      .replace(/^socks5:/, "socks5h:");
-    const result = await probe(
-      proxy,
-      "https://www.google.com/generate_204",
-      AbortSignal.timeout(15000),
-    ).catch(() => "");
-    return result.startsWith("204 ")
-      ? null
-      : "Google 连通性检测失败，请检查出口或本机网络";
+    return node;
   }
   private keys() {
     return this.store.local<Secret[]>("urKeys") ?? [];
@@ -529,10 +575,24 @@ export class UrNetwork {
       country,
     };
   }
+  // Synchronous read + reservation keeps parallel Keys on the same account in sync.
+  private creationWait(id: string, reserve: boolean) {
+    const now = Date.now();
+    const { account, limit } = this.store.local<CreationPlan>("urPlan:" + id)
+      ?? { account: id, limit: 5 };
+    const recent = (this.store.local<Creation[]>("urCreations") ?? [])
+      .filter(entry => entry.at > now - creationWindowMs && entry.at <= now);
+    const shared = recent.filter(entry => entry.id === id || entry.account === account);
+    if (shared.length >= limit) return shared[shared.length - limit].at + creationWindowMs - now;
+    if (reserve) this.store.saveLocal("urCreations", [...recent, { id, account, at: now }]);
+    return 0;
+  }
   async quota(id: string): Promise<UrQuota> {
     const bytes = z.number().int().nonnegative();
     const result = z
       .object({
+        plan_label: z.string().optional().catch(undefined),
+        active_transfer_balances: z.array(z.object({ network_id: z.string().nullish() })).optional().catch(undefined),
         start_balance_byte_count: bytes,
         balance_byte_count: bytes,
         open_transfer_byte_count: bytes,
@@ -541,6 +601,17 @@ export class UrNetwork {
         await this.request(this.secret(id), "subscription/balance", undefined),
       );
     if (!result.success) throw new Error("平台未返回有效的流量额度");
+    const network = result.data.active_transfer_balances?.find(b => b.network_id)?.network_id;
+    const previous = this.store.local<CreationPlan>("urPlan:" + id);
+    const account = network ? createHash("sha256").update(network).digest("hex") : previous?.account ?? id;
+    const limit = result.data.plan_label?.startsWith("Pro") ? 20 : 5;
+    if (previous?.account !== account || previous.limit !== limit) {
+      this.store.saveLocal("urPlan:" + id, { account, limit });
+      // A first balance response may arrive after screening has started.
+      const history = this.store.local<Creation[]>("urCreations");
+      if (history?.some(entry => entry.id === id && entry.account !== account))
+        this.store.saveLocal("urCreations", history.map(entry => entry.id === id ? { ...entry, account } : entry));
+    }
     const {
       start_balance_byte_count: total,
       balance_byte_count: remaining,
@@ -617,9 +688,22 @@ export class UrNetwork {
           progress.status = status;
           this.tasks.report(taskId, 0, 1, progress);
         };
+        const waitForSlot = async (ms: number) => {
+          report("等待代理申请间隔，" + Math.ceil(ms / 1000) + " 秒后继续");
+          await delay(ms, undefined, { signal });
+        };
         const call = async (method: string, body: unknown) => {
           for (;;) {
             signal.throwIfAborted();
+            if (method === "auth-client") {
+              const ms = this.creationWait(id, true);
+              if (ms > 0) {
+                await waitForSlot(ms);
+                continue;
+              }
+              progress.attempts++;
+              report("正在申请第 " + progress.attempts + " 个出口");
+            }
             try {
               return await this.request(
                 key,
@@ -629,7 +713,7 @@ export class UrNetwork {
               );
             } catch (e) {
               if (!(e instanceof RateLimit)) throw e;
-              report("限流，" + e.seconds + " 秒后继续");
+              report((method === "auth-client" ? "代理申请过于频繁，" : "平台限流，") + e.seconds + " 秒后继续");
               await delay(e.seconds * 1000, undefined, { signal });
             }
           }
@@ -682,6 +766,9 @@ export class UrNetwork {
           }
           signal.throwIfAborted();
           if (this.client(id)) {
+            let ms;
+            while ((ms = this.creationWait(id, false)) > 0) await waitForSlot(ms);
+            signal.throwIfAborted();
             report("正在释放上一个客户端");
             await this.drop(id, key);
           }
@@ -689,8 +776,6 @@ export class UrNetwork {
             signal.throwIfAborted();
             if (tried.has(client_id)) continue;
             tried.add(client_id);
-            progress.attempts++;
-            report("正在申请第 " + progress.attempts + " 个出口");
             // Do not abort issuance in flight: its response identifies the client to release.
             const created = await call("auth-client", {
               proxy_config: {
@@ -716,6 +801,7 @@ export class UrNetwork {
                 info = await this.test(node, filter, signal);
               } catch (e) {
                 signal.throwIfAborted();
+                if (e instanceof ProbeUnavailable) throw e;
                 if (e instanceof Rejected) progress.rejected++;
                 else if (e instanceof Slow) progress.slow++;
                 else progress.failed++;

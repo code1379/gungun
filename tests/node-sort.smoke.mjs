@@ -35,8 +35,8 @@ try {
   const page = await app.firstWindow();
   page.setDefaultTimeout(5000);
   const button = name => page.getByRole("button", { name, exact: true });
-  await button("节点与订阅").click({ timeout: 8000 });
-  for (const width of [1280, 980]) {
+  await button("节点中心").click({ timeout: 8000 });
+  for (const width of [1280, 1200]) {
     await app.evaluate(({ BrowserWindow }, w) => BrowserWindow.getAllWindows()[0].setSize(w, 800), width);
     await expect.poll(async () => page.evaluate(() => window.innerWidth)).toBe(width);
     const boxes = await Promise.all(["测延迟", "测速", "导入", "导出"].map(name => button(name).boundingBox()));
@@ -60,10 +60,11 @@ try {
     await expect(page.locator(".node-table tbody tr:nth-child(-n+4) td:nth-child(3) strong")).toHaveText([...ids].map(id => "Test " + id));
   }
   await expect(page.getByRole("tab", { name: /优选 IP/ })).toHaveCount(0);
-  await button("优选 IP").click();
+  await button("Cloudflare").click();
+  await button("入口 IP 优选").click();
   await expect(button("一键自动优选")).toBeDisabled();
   await expect(page.getByRole("heading", { name: "节点入口" })).toHaveCount(0);
-  await button("节点与订阅").click();
+  await button("节点中心").click();
   for (const id of ["B", "A"]) {
     await button("选用 · Test " + id).click();
     await button("当前 · Test " + id).waitFor();
@@ -72,7 +73,7 @@ try {
     await expect(group.locator(".policy-member[aria-pressed=true]")).toHaveCount(1);
     await expect(group.locator(".policy-member[aria-pressed=true]")).toContainText("Test " + id);
     const { value: snapshot } = await page.evaluate(() => window.gungun.invoke("snapshot"));
-    expect(snapshot.activeProxy).toEqual({ kind: "node", id });
+    expect(snapshot.activeProxy).toEqual({ kind: "policy", id: "main" });
     expect(snapshot.policy.groups[0].selected).toBe("node:" + id);
     await button("可用").click();
     await expect(group.locator(".policy-node")).toHaveCount(2);
@@ -85,7 +86,7 @@ try {
     await button("全部").click();
     await button("按来源分组").click();
     await button("延迟从低到高").click();
-    await button("节点与订阅").click();
+    await button("节点中心").click();
   }
 } finally {
   await app.close();

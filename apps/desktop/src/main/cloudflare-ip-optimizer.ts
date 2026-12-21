@@ -1,12 +1,8 @@
-import { createHash, randomBytes } from "node:crypto";
-import { constants } from "node:fs";
-import { access, chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { spawn, execFile } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
-import { net } from "electron";
+import { directScanner, type DirectScanner } from "./ip-direct";
 import { cloudflareIPDefaultDownloadUrl } from "@gungun/domain";
 import type {
   CloudflareIPCandidate,
@@ -18,33 +14,18 @@ import type {
   ProxyNode,
 } from "@gungun/domain";
 import type { Store } from "./store";
-import { pooled } from "./tasks";
-import { preferredIPProbeProfile, probePreferredIP } from "./preferred-ip-probe";
+import { preferredIPProbeProfile } from "./preferred-ip-probe";
 
-const execFileAsync = promisify(execFile);
 const OFFICIAL_IPV4_URL = "https://www.cloudflare.com/ips-v4";
 const OFFICIAL_IPV6_URL = "https://www.cloudflare.com/ips-v6";
 const CFST_IP_LIST_URL = "https://raw.githubusercontent.com/XIU2/CloudflareSpeedTest/master/ip.txt";
 const CFST_IPV6_LIST_URL = "https://raw.githubusercontent.com/XIU2/CloudflareSpeedTest/master/ipv6.txt";
-const CFST_RELEASE_API = "https://api.github.com/repos/XIU2/CloudflareSpeedTest/releases/latest";
 const CFST_MAX_CANDIDATES = 30;
 const NODE_PROBE_CANDIDATES = 120;
 const MAX_CUSTOM_RANGES = 8192;
 export const MAX_IP_SOURCE_BYTES = 512 * 1024;
 const HISTORY_LIMIT = 10;
 const RETRY_AFTER_FAILURE_MS = 6 * 60 * 60 * 1000;
-
-type ReleaseAsset = {
-  name?: string;
-  browser_download_url?: string;
-  digest?: string | null;
-  size?: number;
-};
-
-type ReleaseInfo = {
-  tag_name?: string;
-  assets?: ReleaseAsset[];
-};
 
 type CidrRange = { start: number; end: number };
 
@@ -173,6 +154,28 @@ function cidrToRange(cidr: string): CidrRange {
   const value = ipv4ToNumber(address);
   const start = Math.floor(value / size) * size;
   return { start, end: start + size - 1 };
+}
+
+// The default IPv4 lists used to go to CFST as CIDRs, with one sample
+// per /24. Custom ranges and IPv6 are already sampled before this stage.
+export function defaultScanAddresses(lines: string[]): string[] {
+  const addresses: string[] = [];
+  for (const line of lines) {
+    if (!line.includes("/")) {
+      addresses.push(line);
+      continue;
+    }
+    const { start, end } = cidrToRange(line);
+    const count = Math.ceil((end - start + 1) / 256);
+    if (addresses.length + count > 65536) throw new Error("默认网段清单异常，请检查来源");
+    const offsets = randomBytes(count);
+    for (let i = 0; i < count; i++) {
+      const base = start + i * 256;
+      const span = Math.min(256, end - base + 1);
+      addresses.push(numberToIPv4(base + offsets[i] % span));
+    }
+  }
+  return addresses;
 }
 
 export function collapseIPv4CIDRs(cidrs: string[]): string[] {
@@ -397,7 +400,7 @@ export function validateCFSTContentLength(value: string | null, custom: boolean)
 
 async function preflightCFSTDownloadUrl(
   url: string,
-  signal: AbortSignal,
+  scanner: DirectScanner,
   custom: boolean,
 ): Promise<{
   httpStatus: number;
@@ -407,46 +410,22 @@ async function preflightCFSTDownloadUrl(
   cfRay: string;
 }> {
   const started = Date.now();
-  const timeout = AbortSignal.timeout(15000);
-  const requestSignal = AbortSignal.any([signal, timeout]);
-  const response = await fetchRemote(url, {
-    method: "GET",
-    redirect: "manual",
-    signal: requestSignal,
-    headers: {
-      "user-agent": "Gungun Cloudflare IP optimizer",
-      "accept-encoding": "identity",
-      "cache-control": "no-cache",
-    },
-  });
-  if (response.status !== 200) {
-    await response.body?.cancel().catch(() => {});
-    if ([301, 302, 303, 307, 308].includes(response.status))
+  const [response] = await scanner.run({ mode: "preflight", url });
+  if (!response.Status) throw new Error("测速源直连失败，请检查物理网卡、DNS 和测速地址");
+  if (response.Status !== 200) {
+    if ([301, 302, 303, 307, 308].includes(response.Status))
       throw new Error("测速地址发生 HTTP 重定向；请填写最终可直接下载的 URL");
-    if (response.status === 429)
+    if (response.Status === 429)
       throw new Error("测速源返回 HTTP 429（请求过多），本轮扫描已在开始前停止");
-    throw new Error("测速地址预检需要 HTTP 200，实际返回 HTTP " + response.status);
+    throw new Error("测速地址预检需要 HTTP 200，实际返回 HTTP " + response.Status);
   }
-  const cfRay = response.headers.get("cf-ray") || "";
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error("测速地址响应没有正文");
-  let downloadedBytes = 0;
-  let fileSizeBytes: number;
-  try {
-    fileSizeBytes = validateCFSTContentLength(response.headers.get("content-length"), custom);
-    while (downloadedBytes < 64 * 1024) {
-      const item = await reader.read();
-      if (item.done) break;
-      downloadedBytes += item.value.byteLength;
-      if (downloadedBytes > 64 * 1024) break;
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
+  const cfRay = response.Colo;
+  const downloadedBytes = response.Received;
+  const fileSizeBytes = validateCFSTContentLength(String(response.Size), custom);
   if (downloadedBytes < 16 * 1024)
     throw new Error("测速文件预检下载量不足（至少需要 16 KB）");
   return {
-    httpStatus: response.status,
+    httpStatus: response.Status,
     fileSizeBytes,
     downloadedBytes,
     durationMs: Date.now() - started,
@@ -454,26 +433,6 @@ async function preflightCFSTDownloadUrl(
   };
 }
 
-function stripAnsiSequences(value: string): string {
-  let result = "";
-  for (let index = 0; index < value.length; index += 1) {
-    if (value.charCodeAt(index) !== 27) {
-      result += value[index];
-      continue;
-    }
-    if (value.charCodeAt(index + 1) !== 91) {
-      if (index + 1 < value.length) index += 1;
-      continue;
-    }
-    index += 2;
-    while (index < value.length) {
-      const code = value.charCodeAt(index);
-      if (code >= 0x40 && code <= 0x7e) break;
-      index += 1;
-    }
-  }
-  return result;
-}
 interface CFSTProgressFrame {
   completed: number;
   total: number;
@@ -505,63 +464,35 @@ function abortError() {
   return Object.assign(new Error("Cloudflare IP 扫描已取消"), { name: "AbortError" });
 }
 
-function describeNetworkError(error: unknown): string {
-  if (!(error instanceof Error)) return String(error);
-  const cause = error.cause;
-  if (cause instanceof Error && cause.message !== error.message)
-    return error.message + " (" + describeNetworkError(cause) + ")";
-  const code = "code" in error && typeof error.code === "string" ? error.code : "";
-  return code ? error.message + " [" + code + "]" : error.message;
+async function fetchText(url: string, scanner: DirectScanner) {
+  const [result] = await scanner.run({ mode: "source", url });
+  if (result.Status !== 200)
+    throw new Error("本机直连获取候选 IP 清单失败 " + new URL(url).hostname +
+      (result.Status ? " HTTP " + result.Status : "，请检查物理网卡和 DNS"));
+  return result.Body;
 }
 
-async function fetchRemote(url: string, init: RequestInit = {}): Promise<Response> {
-  try {
-    // Electron net.fetch uses Chromium networking and the macOS system proxy.
-    return await net.fetch(url, init);
-  } catch (systemError) {
-    if (init.signal?.aborted) throw abortError();
-    try {
-      // Keep a direct Node fetch fallback for networks where Electron proxy settings are unavailable.
-      return await fetch(url, init);
-    } catch (directError) {
-      const hostname = new URL(url).hostname;
-      throw new Error(
-        "连接 " + hostname + " 失败。系统网络：" + describeNetworkError(systemError) +
-        "；直连：" + describeNetworkError(directError),
-        { cause: directError },
-      );
-    }
-  }
-}
-async function fetchText(url: string, signal?: AbortSignal) {
-  const timeout = AbortSignal.timeout(30000);
-  const response = await fetchRemote(url, {
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    headers: { "user-agent": "Gungun Cloudflare IP optimizer" },
-  });
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => {});
-    throw new Error("获取候选 IP 清单失败：HTTP " + response.status);
-  }
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error("候选 IP 清单没有正文");
-  const decoder = new TextDecoder();
-  let text = "";
-  let bytes = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) return text + decoder.decode();
-      bytes += value.byteLength;
-      if (bytes > MAX_IP_SOURCE_BYTES) throw new Error("IP 清单超过 512 KiB");
-      text += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
+// Only these two public, fixed lists may use the running local proxy. Never
+// forward redirects, custom URLs or individual candidate probes to it.
+async function fetchCFSTList(family: 4 | 6, scanner: DirectScanner, signal: AbortSignal, port?: number) {
+  const url = family === 4 ? CFST_IP_LIST_URL : CFST_IPV6_LIST_URL;
+  if (!port) return fetchText(url, scanner);
+  const { stdout } = await promisify(execFile)("/usr/bin/curl", [
+    "-q", "--silent", "--show-error", "--fail", "--proto", "=https",
+    "--proxy", "socks5h://127.0.0.1:" + port, "--noproxy", "",
+    "--connect-timeout", "4", "--max-time", "8", "--max-filesize", String(MAX_IP_SOURCE_BYTES),
+    "--write-out", "\n%{http_code}", "--", url,
+  ], { signal, timeout: 9000, maxBuffer: MAX_IP_SOURCE_BYTES + 4, env: {} });
+  if (!stdout.endsWith("\n200")) throw new Error("GitHub 清单未返回 HTTP 200");
+  return stdout.slice(0, -4);
 }
 
-async function loadCandidateSource(settings: CloudflareIPSettings, signal: AbortSignal) {
+export async function loadCandidateSource(
+  settings: Pick<CloudflareIPSettings, "addressFamily" | "customIPList" | "customIPUrl">,
+  scanner: DirectScanner, signal: AbortSignal, proxyPort?: number,
+) {
+  signal.throwIfAborted();
+  const skipped: string[] = [];
   const useIPv4 = settings.addressFamily !== "ipv6";
   const useIPv6 = settings.addressFamily !== "ipv4";
   const customSource = Boolean(settings.customIPList || settings.customIPUrl);
@@ -569,23 +500,30 @@ async function loadCandidateSource(settings: CloudflareIPSettings, signal: Abort
   const cfst: string[] = [];
   let custom: string[] = [];
   if (customSource) {
-    const remote = settings.customIPUrl ? await fetchText(settings.customIPUrl, signal) : "";
+    const remote = settings.customIPUrl ? await fetchText(settings.customIPUrl, scanner) : "";
     custom = parseCandidateSource(settings.customIPList + "\n" + remote);
   } else {
-    const [ipv4, ipv6, cfst4, cfst6] = await Promise.all([
-      useIPv4 ? fetchText(OFFICIAL_IPV4_URL, signal) : "",
-      useIPv6 ? fetchText(OFFICIAL_IPV6_URL, signal) : "",
-      useIPv4 ? fetchText(CFST_IP_LIST_URL, signal) : "",
-      useIPv6 ? fetchText(CFST_IPV6_LIST_URL, signal) : "",
-    ]);
-    if (useIPv4) {
-      official.push(...parseIPv4CIDRs(ipv4));
-      cfst.push(...parseIPv4CIDRs(cfst4));
-    }
-    if (useIPv6) {
-      official.push(...parseCandidateSource(ipv6));
-      cfst.push(...parseCandidateSource(cfst6));
-    }
+    const sources = [
+      { family: 4, label: "Cloudflare IPv4", target: official, read: () => fetchText(OFFICIAL_IPV4_URL, scanner) },
+      { family: 6, label: "Cloudflare IPv6", target: official, read: () => fetchText(OFFICIAL_IPV6_URL, scanner) },
+      { family: 4, label: "GitHub IPv4", target: cfst, read: () => fetchCFSTList(4, scanner, signal, proxyPort) },
+      { family: 6, label: "GitHub IPv6", target: cfst, read: () => fetchCFSTList(6, scanner, signal, proxyPort) },
+    ].filter(({ family }) => family === 4 ? useIPv4 : useIPv6);
+    const results = await Promise.allSettled(sources.map(async ({ family, read }) => {
+      const text = await read();
+      if (family === 4) return parseIPv4CIDRs(text);
+      const ranges = parseCandidateSource(text);
+      if (ranges.some(range => !range.includes(":"))) throw new Error("清单包含非 IPv6 地址");
+      return ranges;
+    }));
+    signal.throwIfAborted();
+    results.forEach((result, i) => {
+      if (result.status === "fulfilled") sources[i].target.push(...result.value);
+      else if (result.reason?.name === "AbortError") throw result.reason;
+      else skipped.push(sources[i].label);
+    });
+    if (!official.length && !cfst.length)
+      throw new Error("所有候选 IP 清单均不可用（" + skipped.join("、") + "），请检查网络或设置自定义清单");
   }
   const ranges = [...new Set([...official, ...cfst, ...custom])];
   const v4 = ranges.filter((item) => isIP(item.split("/", 1)[0]) === 4);
@@ -594,157 +532,22 @@ async function loadCandidateSource(settings: CloudflareIPSettings, signal: Abort
     ...(useIPv6 ? sampleCandidateRanges(ranges, 6) : []),
   ];
   if (!lines.length) throw new Error("当前候选源没有所选地址族的 IP");
-  return { lines, officialCIDRCount: official.length, cfstCIDRCount: cfst.length, customSource };
-}
-
-async function ensureCFSTBinary(dataDir: string, signal?: AbortSignal) {
-  if (process.platform !== "darwin" || process.arch !== "arm64")
-    throw new Error("CloudflareSpeedTest 当前仅提供 Gungun macOS Apple Silicon（arm64）运行包");
-
-  const timeout = AbortSignal.timeout(30000);
-  const releaseResponse = await fetchRemote(CFST_RELEASE_API, {
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    headers: { accept: "application/vnd.github+json", "user-agent": "Gungun" },
-  });
-  if (!releaseResponse.ok)
-    throw new Error("读取 CloudflareSpeedTest 最新版本失败：HTTP " + releaseResponse.status);
-  const release = await releaseResponse.json() as ReleaseInfo;
-  const version = release.tag_name || "";
-  const asset = release.assets?.find((item) => item.name === "cfst_darwin_arm64.zip");
-  if (!version || !asset?.browser_download_url || !asset.digest || !/^sha256:[a-f0-9]{64}$/i.test(asset.digest))
-    throw new Error("CloudflareSpeedTest 最新 Release 缺少 macOS arm64 安装包或 SHA256 摘要");
-  const downloadURL = new URL(asset.browser_download_url);
-  if (downloadURL.hostname !== "github.com" || !downloadURL.pathname.startsWith("/XIU2/CloudflareSpeedTest/releases/download/"))
-    throw new Error("CloudflareSpeedTest 下载地址不可信");
-  if (asset.size && asset.size > 20 * 1024 * 1024)
-    throw new Error("CloudflareSpeedTest 安装包超过 20 MB");
-
-  const versionDir = join(dataDir, "tools", "cloudflare-speedtest", version);
-  const binaryPath = join(versionDir, "cfst");
-  const manifestPath = join(versionDir, "manifest.json");
-  try {
-    const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as { version?: string; digest?: string };
-    await access(binaryPath, constants.X_OK);
-    if (manifest.version === version && manifest.digest === asset.digest)
-      return { path: binaryPath, version };
-  } catch {
-    // Download or repair the cached binary below.
-  }
-
-  await mkdir(versionDir, { recursive: true, mode: 0o700 });
-  const tempDir = await mkdtemp(join(tmpdir(), "gungun-cfst-download-"));
-  try {
-    const archivePath = join(tempDir, "cfst.zip");
-    const downloadTimeout = AbortSignal.timeout(120000);
-    const download = await fetchRemote(downloadURL.toString(), {
-      signal: signal ? AbortSignal.any([signal, downloadTimeout]) : downloadTimeout,
-      headers: { "user-agent": "Gungun" },
-    });
-    if (!download.ok) throw new Error("下载 CloudflareSpeedTest 失败：HTTP " + download.status);
-    const archive = Buffer.from(await download.arrayBuffer());
-    if (archive.length > 20 * 1024 * 1024) throw new Error("CloudflareSpeedTest 安装包超过 20 MB");
-    const expected = asset.digest.slice("sha256:".length).toLowerCase();
-    const actual = createHash("sha256").update(archive).digest("hex");
-    if (actual !== expected) throw new Error("CloudflareSpeedTest 安装包 SHA256 校验失败");
-    await writeFile(archivePath, archive, { mode: 0o600 });
-
-    const listing = await execFileAsync("/usr/bin/unzip", ["-Z1", archivePath], {
-      encoding: "utf8",
-      maxBuffer: 1024 * 1024,
-    });
-    const entries = String(listing.stdout).split(/\r?\n/).filter(Boolean);
-    const binaryEntry = entries.find((entry) => entry === "cfst" || entry.endsWith("/cfst"));
-    if (!binaryEntry) throw new Error("CloudflareSpeedTest 安装包中没有 cfst 可执行文件");
-    const extracted = await execFileAsync("/usr/bin/unzip", ["-p", archivePath, binaryEntry], {
-      encoding: "buffer",
-      maxBuffer: 32 * 1024 * 1024,
-    });
-    const binary = Buffer.isBuffer(extracted.stdout) ? extracted.stdout : Buffer.from(extracted.stdout);
-    if (binary.length < 1024 * 1024) throw new Error("CloudflareSpeedTest 可执行文件大小异常");
-    await writeFile(binaryPath, binary, { mode: 0o700 });
-    await chmod(binaryPath, 0o700);
-    await writeFile(manifestPath, JSON.stringify({
-      version,
-      digest: asset.digest,
-      downloadedAt: new Date().toISOString(),
-    }, null, 2), { mode: 0o600 });
-    return { path: binaryPath, version };
-  } finally {
-    await rm(tempDir, { recursive: true, force: true });
-  }
-}
-
-async function runCFST(
-  binaryPath: string,
-  args: string[],
-  cwd: string,
-  signal: AbortSignal,
-  onProgress: (frame: CFSTProgressFrame) => void,
-) {
-  return new Promise<void>((resolve, reject) => {
-    const child = spawn(binaryPath, args, {
-      cwd,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        HTTP_PROXY: "",
-        HTTPS_PROXY: "",
-        ALL_PROXY: "",
-        http_proxy: "",
-        https_proxy: "",
-        all_proxy: "",
-        NO_PROXY: "*",
-        no_proxy: "*",
-      },
-    });
-    let output = "";
-    let settled = false;
-    let killTimer: NodeJS.Timeout | undefined;
-    const finish = (error?: Error) => {
-      if (settled) return;
-      settled = true;
-      signal.removeEventListener("abort", abort);
-      if (killTimer) clearTimeout(killTimer);
-      if (error) reject(error);
-      else resolve();
-    };
-    const readers: ReturnType<typeof createCFSTProgressReader>[] = [];
-    const collect = (stream: NodeJS.ReadableStream) => {
-      const readProgress = createCFSTProgressReader();
-      readers.push(readProgress);
-      stream.setEncoding("utf8");
-      stream.on("data", (value: string) => {
-        output = (output + value).slice(-24000);
-        for (const frame of readProgress(value)) onProgress(frame);
-      });
-    };
-    const abort = () => {
-      child.kill("SIGTERM");
-      killTimer = setTimeout(() => child.kill("SIGKILL"), 1500);
-      killTimer.unref();
-    };
-    collect(child.stdout);
-    collect(child.stderr);
-    child.once("error", (error) => finish(error));
-    child.once("close", (code, exitSignal) => {
-      if (signal.aborted) finish(abortError());
-      else if (code !== 0)
-        finish(new Error("CloudflareSpeedTest 退出异常（" + (code ?? exitSignal ?? "unknown") + "）：" + stripAnsiSequences(output)));
-      else {
-        for (const readProgress of readers) for (const frame of readProgress("\n")) onProgress(frame);
-        finish();
-      }
-    });
-    signal.addEventListener("abort", abort, { once: true });
-    if (signal.aborted) abort();
-  });
+  return { lines, skipped, officialCIDRCount: official.length, cfstCIDRCount: cfst.length, customSource };
 }
 
 export class CloudflareIPOptimizer {
   private timer?: NodeJS.Timeout;
   private autoScan?: () => void;
 
-  constructor(private dataDir: string, private store: Store) {}
+  constructor(
+    private directBinary: string,
+    private store: Store,
+    private listProxyPort: () => number | undefined = () => undefined,
+  ) {}
+
+  async officialIPv4(signal: AbortSignal) {
+    return fetchText(OFFICIAL_IPV4_URL, await directScanner(this.directBinary, signal));
+  }
 
   getStatus(): CloudflareIPStatus {
     const saved = this.store.local<CloudflareIPStatus>("cloudflareIPStatus");
@@ -936,9 +739,12 @@ export class CloudflareIPOptimizer {
   async scan(
     signal: AbortSignal,
     onProgress: (progress: CloudflareIPScanProgress) => void = () => {},
+    onDevice?: (name: string) => void,
   ): Promise<CloudflareIPScan> {
     if (signal.aborted) throw abortError();
     const started = Date.now();
+    const scanner = await directScanner(this.directBinary, signal);
+    onDevice?.(scanner.device);
     const profiles = new Map<string, NonNullable<ReturnType<typeof preferredIPProbeProfile>>["connection"]>();
     const nodeProfiles: [string, string][] = [];
     for (const node of this.store.all<ProxyNode>("nodes")) {
@@ -958,168 +764,149 @@ export class CloudflareIPOptimizer {
       stage: "prepare",
       message: isCustomDownloadUrl ? "正在预检自定义 HTTPS 测速文件" : "正在预检 Cloudflare 官方 Speed Test 下载接口",
     });
-    const downloadPreflight = await preflightCFSTDownloadUrl(effectiveDownloadUrl, signal, isCustomDownloadUrl);
+    const downloadPreflight = await preflightCFSTDownloadUrl(effectiveDownloadUrl, scanner, isCustomDownloadUrl);
     const downloadDurationSeconds = settings.downloadDurationSeconds ??
       (downloadPreflight.fileSizeBytes < 200 * 1024 * 1024 ? 5 : 10);
     onProgress({ kind: "cloudflare-ip-scan-progress", progress: 2, stage: "sources", message: "正在准备候选 IP 源" });
-    const { lines, officialCIDRCount, cfstCIDRCount, customSource } = await loadCandidateSource(settings, signal);
+    const { lines, skipped, officialCIDRCount, cfstCIDRCount, customSource } =
+      await loadCandidateSource(settings, scanner, signal, this.listProxyPort());
+    const sourceNote = skipped.length ? "（已跳过不可用清单 " + skipped.join("、") + "）" : "";
 
     onProgress({
       kind: "cloudflare-ip-scan-progress",
       progress: 6,
       stage: "sources",
-      message: "已准备 " + lines.length + " 条地址或网段",
+      message: "已准备 " + lines.length + " 条地址或网段" + sourceNote,
       officialCIDRCount, cfstCIDRCount, mergedCIDRCount: lines.length,
     });
-    const binary = await ensureCFSTBinary(this.dataDir, signal);
-    onProgress({ kind: "cloudflare-ip-scan-progress", progress: 10, stage: "latency", cfstVersion: binary.version, message: "CloudflareSpeedTest " + binary.version + " 已就绪，开始直接连接扫描" });
-
-    const tempDir = await mkdtemp(join(tmpdir(), "gungun-cfst-scan-"));
-    try {
-      const cidrPath = join(tempDir, "cloudflare-ip-ranges.txt");
-      const latencyPath = join(tempDir, "latency.csv");
-      const sharedArgs = ["-n", "200", "-t", "4", "-tp", "443", "-tlr", "0.25", "-p", "0"];
-      const noResults = "没有候选 IP 通过扫描。请检查所选地址族的网络连通性和测速地址";
-      const readResults = (path: string) => readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-        return "";
-      });
-      let scannedCount = 0;
-      let availableCount = 0;
-      let latencyCompleted = -1;
-
-      await writeFile(cidrPath, lines.join("\n") + "\n", { mode: 0o600 });
-      await runCFST(binary.path, [...sharedArgs, "-dd", "-f", cidrPath, "-o", latencyPath], tempDir, signal, (progress) => {
-        if (!progress.total || progress.completed <= latencyCompleted) return;
-        latencyCompleted = progress.completed;
-        scannedCount = Math.max(scannedCount, progress.total);
-        availableCount = Math.max(availableCount, progress.available ?? 0);
-        onProgress({
-          kind: "cloudflare-ip-scan-progress", stage: "latency",
-          progress: 10 + Math.round((progress.completed / progress.total) * 32),
-          message: "正在扫描 Cloudflare IP：" + progress.completed + " / " + progress.total,
-          scanned: progress.completed, total: progress.total, available: availableCount,
-        });
-      });
-      const eligible = parseCFSTCSV(await readResults(latencyPath), Infinity);
-      if (!eligible.length) throw new Error(noResults);
-      scannedCount = Math.max(scannedCount, eligible.length);
-      availableCount = eligible.length;
-      const probePool = selectCFSTDownloadCandidates(eligible, NODE_PROBE_CANDIDATES);
-      const passedByIP: Record<string, string[]> = {};
-      const connections = [...profiles];
-      const probeJobs = probePool.flatMap(({ address }) =>
-        connections.map(([key, connection]) => ({ address, key, connection })),
-      );
-      let probeCompleted = 0;
-      let probeReportedAt = 0;
-      const reportProbe = () => onProgress({
-        kind: "cloudflare-ip-scan-progress", stage: "probe",
-        progress: 42 + Math.round((probeCompleted / probeJobs.length) * 28),
-        message: "正在验证 " + profiles.size + " 套节点配置的 WS 入口 · " + probeCompleted + " / " + probeJobs.length,
-        scanned: scannedCount, total: scannedCount, available: availableCount,
-        probeCompleted, probeTotal: probeJobs.length, probePassedIPs: Object.keys(passedByIP).length,
-        probeProfiles: profiles.size,
-      });
-      if (probeJobs.length) {
-        reportProbe();
-        await pooled(probeJobs, 24, async ({ address, key, connection }) => {
-          if (signal.aborted) return;
-          if (await probePreferredIP(address, connection, signal)) (passedByIP[address] ??= []).push(key);
-          probeCompleted++;
-          if (Date.now() - probeReportedAt >= 200 || probeCompleted === probeJobs.length) {
-            probeReportedAt = Date.now();
-            reportProbe();
-          }
-        });
+    const version = "Gungun Direct 1";
+    const addresses = customSource ? lines : defaultScanAddresses(lines);
+    const scannedCount = addresses.length;
+    let availableCount = 0;
+    const reportLatency = (completed: number) => onProgress({
+      kind: "cloudflare-ip-scan-progress", stage: "latency", cfstVersion: version,
+      progress: 10 + Math.round(completed / scannedCount * 32),
+      message: scanner.device + " 直连扫描 " + completed + " / " + scannedCount,
+      scanned: completed, total: scannedCount, available: availableCount,
+    });
+    reportLatency(0);
+    let lastLatencyReport = Date.now();
+    const samples = await scanner.run({mode: "latency", addresses}, (row, completed) => {
+      if (row.Received >= 3) availableCount++;
+      if (Date.now() - lastLatencyReport >= 200 || completed === scannedCount) {
+        lastLatencyReport = Date.now();
+        reportLatency(completed);
       }
-      if (signal.aborted) throw abortError();
-      const downloadPool = profiles.size ? probePool.filter(({ address }) => passedByIP[address]) : probePool;
-      const finalists = selectVerifiedDownloadCandidates(downloadPool, passedByIP);
-      const measurements: CloudflareIPCandidate[] = [];
-      let downloadCompleted = 0;
-      let downloadTotal = 0;
-      if (finalists.length) {
-        const input = join(tempDir, "download.txt");
-        const output = join(tempDir, "download.csv");
-        const reportDownload = (phase: "recheck" | "transfer", completed: number, total: number) => onProgress({
-          kind: "cloudflare-ip-scan-progress", stage: "download",
-          progress: phase === "recheck" ? 71 : 72 + Math.round((completed / total) * 23),
-          message: phase === "recheck" ? "正在复查待测速 IP 的连通性" : "正在直连候选 IP 下载测速",
-          scanned: scannedCount, total: scannedCount, available: availableCount,
-          probeTotal: probeJobs.length,
-          downloadPhase: phase, downloadCompleted: completed, downloadTotal: total, downloadDurationSeconds,
-        });
-        reportDownload("recheck", 0, finalists.length);
-        await writeFile(input, finalists.map(({ address }) => address).join("\n") + "\n", { mode: 0o600 });
-        if (signal.aborted) throw abortError();
-        let rechecked = 0;
-        await runCFST(binary.path, [
-          ...sharedArgs, "-dn", String(finalists.length), "-dt", String(downloadDurationSeconds),
-          "-url", effectiveDownloadUrl, "-f", input, "-o", output,
-        ], tempDir, signal, (frame) => {
-          if (!frame.total || frame.total > finalists.length) return;
-          if (frame.available !== undefined) {
-            if (!downloadTotal && frame.completed > rechecked) {
-              rechecked = frame.completed;
-              reportDownload("recheck", rechecked, frame.total);
-            }
-          } else if (!downloadTotal || frame.completed > downloadCompleted) {
-            downloadTotal = frame.total;
-            downloadCompleted = Math.min(frame.completed, downloadTotal);
-            reportDownload("transfer", downloadCompleted, downloadTotal);
-          }
-        });
-        measurements.push(...parseCFSTCSV(await readResults(output), finalists.length));
-        downloadTotal ||= measurements.length;
-        downloadCompleted = Math.max(downloadCompleted, measurements.length);
-      }
-      if (signal.aborted) throw abortError();
-      onProgress({ kind: "cloudflare-ip-scan-progress", progress: 96, stage: "report", scanned: scannedCount, total: scannedCount, available: availableCount, probeTotal: probeJobs.length, message: "正在保存扫描与节点验证结果" });
-      const initialByAddress = new Map(finalists.map((item) => [item.address, item]));
-      const passedDownloads = measurements.flatMap((measurement) => {
-        const initial = initialByAddress.get(measurement.address);
-        return initial && measurement.speedMBps > 0
-          ? [{ ...initial, speedMBps: measurement.speedMBps, colo: measurement.colo }]
-          : [];
+    });
+    const eligible = samples.filter(row => row.Received >= 3).map(row => ({
+      address: addresses[row.Index], sent: 4, received: row.Received, lossRate: 1 - row.Received / 4,
+      latencyMs: row.Latency, speedMBps: 0, colo: "",
+    })).sort((a,b) => a.latencyMs - b.latencyMs || a.lossRate - b.lossRate);
+    const noResults = "没有候选 IP 通过直连扫描，请检查本机网络和测速地址";
+    if (!eligible.length) throw new Error(noResults);
+    const probePool = selectCFSTDownloadCandidates(eligible, NODE_PROBE_CANDIDATES);
+    const passedByIP: Record<string, string[]> = {};
+    const connections = [...profiles];
+    const probeTotal = probePool.length * profiles.size;
+    let probeCompleted = 0;
+    let probeReportedAt = 0;
+    const reportProbe = () => onProgress({
+      kind: "cloudflare-ip-scan-progress", stage: "probe",
+      progress: 42 + Math.round((probeCompleted / probeTotal) * 28),
+      message: "正在验证 " + profiles.size + " 套节点配置的 WS 入口 · " + probeCompleted + " / " + probeTotal,
+      scanned: scannedCount, total: scannedCount, available: availableCount,
+      probeCompleted, probeTotal, probePassedIPs: Object.keys(passedByIP).length,
+      probeProfiles: profiles.size,
+    });
+    if (probeTotal) {
+      reportProbe();
+      await scanner.run({ mode: "ws", addresses: probePool.map(c => c.address),
+        profiles: connections.map(([, connection]) => connection) }, (row, completed) => {
+        const { address } = probePool[Math.floor(row.Index / connections.length)];
+        const [key] = connections[row.Index % connections.length];
+        if (row.Received) (passedByIP[address] ??= []).push(key);
+        probeCompleted = completed;
+        if (Date.now() - probeReportedAt >= 200 || probeCompleted === probeTotal) {
+          probeReportedAt = Date.now();
+          reportProbe();
+        }
       });
-      if (finalists.length && !passedDownloads.length) throw new Error(noResults);
-      const candidates = passedDownloads.sort(comparePreferredIPs).slice(0, settings.retainCount ?? undefined);
-      const scan: CloudflareIPScan = {
-        kind: "cloudflare-ip-scan",
-        id: crypto.randomUUID(),
-        scannedAt: new Date().toISOString(),
-        source: "local",
-        sourceLabel: "Mac 本机直连候选 IP",
-        cfstVersion: binary.version,
-        officialCIDRCount,
-        cfstCIDRCount,
-        mergedCIDRCount: lines.length,
-        scannedCount,
-        availableCount,
-        candidateCount: candidates.length,
-        passedDownloadCount: passedDownloads.length,
-        candidates,
-        nodeVerification: {
-          checkedIPs: profiles.size ? probePool.length : 0,
-          eligibleIPs: Object.keys(passedByIP).length,
-          profiles: Object.fromEntries(nodeProfiles),
-          passedByIP: Object.fromEntries(candidates.map(({ address }) => [address, passedByIP[address] || []])),
-        },
-        parameters: {
-          latencyThreads: 200, latencyTimes: 4, downloadCandidates: finalists.length,
-          downloadDurationSeconds, testPort: 443, maxLossRate: 0.25, scanAllIPs: false,
-          downloadUrl: redactCFSTDownloadUrl(effectiveDownloadUrl),
-          downloadSource: isCustomDownloadUrl ? "custom-https" : "cloudflare-official-speed",
-          downloadPreflight, addressFamily: settings.addressFamily, customSource, retainCount: settings.retainCount,
-        },
-        durationMs: Date.now() - started,
-      };
-      this.saveScan(scan);
-      onProgress({ kind: "cloudflare-ip-scan-progress", progress: 100, stage: "report", scanned: scannedCount, total: scannedCount, available: availableCount, downloadCompleted, downloadTotal, message: "最终检测报告已保存：" + candidates.length + " 个候选 IP" });
-      return scan;
-    } finally {
-      await rm(tempDir, { recursive: true, force: true });
     }
+    if (signal.aborted) throw abortError();
+    if (profiles.size && !Object.keys(passedByIP).length)
+      throw new Error("没有候选 IP 通过直连 WS 验证，已保留上次扫描结果");
+    const downloadPool = profiles.size ? probePool.filter(({ address }) => passedByIP[address]) : probePool;
+    const finalists = selectVerifiedDownloadCandidates(downloadPool, passedByIP);
+    const measurements: CloudflareIPCandidate[] = [];
+    let downloadCompleted = 0;
+    let downloadTotal = 0;
+    if (finalists.length) {
+      const reportDownload = (phase: "recheck" | "transfer", completed: number, total: number) => onProgress({
+        kind: "cloudflare-ip-scan-progress", stage: "download",
+        progress: phase === "recheck" ? 71 : 72 + Math.round((completed / total) * 23),
+        message: phase === "recheck" ? "正在复查待测速 IP 的连通性" : "正在直连候选 IP 下载测速",
+        scanned: scannedCount, total: scannedCount, available: availableCount,
+        probeTotal,
+        downloadPhase: phase, downloadCompleted: completed, downloadTotal: total, downloadDurationSeconds,
+      });
+      reportDownload("recheck", 0, finalists.length);
+      const recheck = await scanner.run({mode: "latency", addresses: finalists.map(c => c.address)},
+        (_, completed) => reportDownload("recheck", completed, finalists.length));
+      const selected = recheck.filter(r => r.Received >= 3).map(r => finalists[r.Index]);
+      downloadTotal = selected.length;
+      if (downloadTotal) {
+        const results = await scanner.run({mode: "download", addresses: selected.map(c => c.address),
+          url: effectiveDownloadUrl, seconds: downloadDurationSeconds}, (_, completed) => {
+            downloadCompleted = completed;
+            reportDownload("transfer", completed, downloadTotal);
+          });
+        for (const row of results)
+          measurements.push({...selected[row.Index], speedMBps: row.Speed, colo: row.Colo});
+      }
+    }
+    if (signal.aborted) throw abortError();
+    onProgress({ kind: "cloudflare-ip-scan-progress", progress: 96, stage: "report", scanned: scannedCount, total: scannedCount, available: availableCount, probeTotal, message: "正在保存扫描与节点验证结果" });
+    const initialByAddress = new Map(finalists.map((item) => [item.address, item]));
+    const passedDownloads = measurements.flatMap((measurement) => {
+      const initial = initialByAddress.get(measurement.address);
+      return initial && measurement.speedMBps > 0
+        ? [{ ...initial, speedMBps: measurement.speedMBps, colo: measurement.colo }]
+        : [];
+    });
+    if (finalists.length && !passedDownloads.length) throw new Error(noResults);
+    const candidates = passedDownloads.sort(comparePreferredIPs).slice(0, settings.retainCount ?? undefined);
+    const scan: CloudflareIPScan = {
+      kind: "cloudflare-ip-scan",
+      id: crypto.randomUUID(),
+      scannedAt: new Date().toISOString(),
+      source: "local",
+      sourceLabel: "Mac 本机直连 · " + scanner.device + sourceNote,
+      cfstVersion: version,
+      officialCIDRCount,
+      cfstCIDRCount,
+      mergedCIDRCount: lines.length,
+      scannedCount,
+      availableCount,
+      candidateCount: candidates.length,
+      passedDownloadCount: passedDownloads.length,
+      candidates,
+      nodeVerification: {
+        checkedIPs: profiles.size ? probePool.length : 0,
+        eligibleIPs: Object.keys(passedByIP).length,
+        profiles: Object.fromEntries(nodeProfiles),
+        passedByIP: Object.fromEntries(candidates.map(({ address }) => [address, passedByIP[address] || []])),
+      },
+      parameters: {
+        latencyThreads: 200, latencyTimes: 4, downloadCandidates: finalists.length,
+        downloadDurationSeconds, testPort: 443, maxLossRate: 0.25, scanAllIPs: false,
+        downloadUrl: redactCFSTDownloadUrl(effectiveDownloadUrl),
+        downloadSource: isCustomDownloadUrl ? "custom-https" : "cloudflare-official-speed",
+        downloadPreflight, addressFamily: settings.addressFamily, customSource, retainCount: settings.retainCount,
+      },
+      durationMs: Date.now() - started,
+    };
+    this.saveScan(scan);
+    onProgress({ kind: "cloudflare-ip-scan-progress", progress: 100, stage: "report", scanned: scannedCount, total: scannedCount, available: availableCount, downloadCompleted, downloadTotal, message: "最终检测报告已保存：" + candidates.length + " 个候选 IP" + sourceNote });
+    return scan;
   }
 }

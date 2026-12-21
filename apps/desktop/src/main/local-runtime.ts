@@ -11,6 +11,7 @@ import {
 import { join } from "node:path";
 import { createServer, createConnection, type AddressInfo } from "node:net";
 import { settingsDefaults, vpnGateConfig, type ActiveProxy, type Chain, type LocalCore, type ProxyNode, type VpnGateRoute, type Policy, type ServiceConnections } from "@gungun/domain";
+import { applyBypass } from "./bypass";
 import { tunConfig, verifyTun, type TunSSHHost } from "./tun";
 import { gateController } from "./gate-controller";
 import { createCoreReadiness } from "./core-readiness";
@@ -93,6 +94,7 @@ export class LocalRuntime {
     private selectedCore: () => LocalCore = () => "sing-box",
     private sshHosts: () => TunSSHHost[] = () => [],
     private warpBinaries: string[] = [],
+    private bypass: () => string[] = () => [],
   ) {}
   captureSession() {
     const run = this.running;
@@ -118,7 +120,7 @@ export class LocalRuntime {
       if(!run?.controller || run.engine!=="mihomo" || this.status.state!=="running")throw new Error("请先启动 Mihomo 规则代理");
       const controller=run.controller;
       const base=route.build(run.port);
-      const config=(value:Record<string,unknown>)=>structuredClone(run.tunHelper?tunConfig(value,this.sshHosts(),this.warpBinaries):value);
+      const config=(value:Record<string,unknown>)=>applyBypass(structuredClone(run.tunHelper?tunConfig(value,this.sshHosts(),this.warpBinaries):value), "mihomo", this.bypass(), !!run.tunHelper);
       const ids=await controller.matchingIds(matches,run.exitLabels??{},run.exitRefs??{});
       const changed=JSON.stringify(base)!==JSON.stringify(run.config);
       const extra=nodes.flatMap(n=>[n.password,n.uuid,n.obfsPassword,n.publicKey,n.wireguard?.privateKey??"",n.wireguard?.preSharedKey??""]);
@@ -215,6 +217,7 @@ export class LocalRuntime {
     let controller: Running["controller"];
     try {
       const runtimeConfig: Record<string, unknown> = structuredClone(tunHelper ? tunConfig(config, this.sshHosts(), this.warpBinaries) : config);
+      applyBypass(runtimeConfig, engine, this.bypass(), !!tunHelper);
       const baseRuleCount=Array.isArray(runtimeConfig.rules)?runtimeConfig.rules.length:0;
       probe = await createCoreReadiness(runtimeConfig, engine);
       if(engine==="mihomo" && active.kind==="policy") controller=await gateController(runtimeConfig,baseRuleCount);

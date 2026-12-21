@@ -1,3 +1,4 @@
+import { internalRequest } from "./internal-request";
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -83,7 +84,7 @@ export async function loadGateCatalog(
     ...(front
       ? [{ url: listSource, name: "VPN Gate 官方 · 经前置", viaFront: true }]
       : []),
-    { url: listSource, name: "VPN Gate 官方 · 直连", viaFront: false },
+    { url: listSource, name: "VPN Gate 官方 · 清单策略", viaFront: false },
     ...mirrors,
     {
       name: "GitHub Raw",
@@ -156,7 +157,12 @@ export async function generateVpnGate(
         );
         proxy = "socks5h://127.0.0.1:" + port;
       }
-      const { stdout } = await exec(
+      const { stdout } = !front ? { stdout: await internalRequest("gate",source,{ signal: AbortSignal.timeout(16000) }).then(async response=>{
+        if (!response.ok) throw new Error("VPN Gate 清单 HTTP " + response.status);
+        const bytes = Buffer.from(await response.arrayBuffer());
+        if (bytes.length > maxListBytes) throw new Error("VPN Gate 清单过大");
+        return bytes;
+      }) } : await exec(
         "/usr/bin/curl",
         [
           "--disable",

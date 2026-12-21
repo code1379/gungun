@@ -23,3 +23,10 @@ for (const arch of ["amd64", "arm64"])
       stdio: "inherit",
     },
   );
+
+execFileSync(go, ["build", "-trimpath", "-ldflags", "-s -w", "-o",
+  resolve("resources/bin/ip-direct"), "./cmd/ip-direct"], {
+  cwd: "fq",
+  env: { ...process.env, GOOS: "darwin", GOARCH: "arm64", CGO_ENABLED: "0" },
+  stdio: "inherit",
+});
