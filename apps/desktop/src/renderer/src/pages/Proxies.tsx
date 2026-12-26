@@ -5,6 +5,7 @@ import {
   Activity,
   Zap,
   ArrowDownUp,
+  Layers,
   LoaderCircle,
   ArrowDown,
   ArrowUp,
@@ -192,6 +193,15 @@ function ProbeProgress({
     </span>
   );
 }
+function latencyTone(value?: string, failed?: string): "low" | "medium" | "high" | "failed" | undefined {
+  if (failed) return "failed";
+  if (!value) return undefined;
+  const match = /^(\d+(?:\.\d+)?)\s*ms$/i.exec(value.trim());
+  if (!match) return undefined;
+  const ms = Number(match[1]);
+  return ms < 250 ? "low" : ms < 800 ? "medium" : "high";
+}
+
 function ProbeButton({
   name,
   loading,
@@ -212,10 +222,12 @@ function ProbeButton({
   download?: boolean;
 }) {
   const action = download ? "测试整链下载速度" : "测试延迟";
+  const tone = !loading && !waiting ? latencyTone(value, failed) : undefined;
   return (
     <button
       type="button"
       className="policy-probe"
+      data-tone={tone}
       aria-label={action + " · " + name}
       title={loading ? "测速中" : action + " · " + name}
       disabled={loading || !!waiting || blocked}
@@ -225,15 +237,17 @@ function ProbeButton({
       {waiting ? (
         <span className="text-muted-foreground">{waiting}</span>
       ) : loading ? (
-        <LoaderCircle className="animate-spin" size={15} aria-hidden="true" />
+        <LoaderCircle className="animate-spin" size={14} aria-hidden="true" />
       ) : (
         <span
           className={
-            failed
-              ? "text-destructive"
-              : value
-                ? "latency"
-                : "text-muted-foreground"
+            tone === "failed" || tone === "high"
+              ? "latency-high"
+              : tone === "medium"
+                ? "latency-medium"
+                : tone === "low" || value
+                  ? "latency-low"
+                  : "text-muted-foreground"
           }
         >
           {failed ?? value ?? "测速"}
@@ -244,15 +258,25 @@ function ProbeButton({
 }
 
 export default function Proxies({
-  navigate, visible=true,
+  navigate,
+  visible = true,
+  activeTab,
+  onTabChange,
 }: {
   visible?: boolean;
   navigate: (page: string) => void;
+  activeTab?: "groups" | "rules";
+  onTabChange?: (tab: "groups" | "rules") => void;
 }) {
   const { data, run, call, refresh } = useApp();
   const draft = data?.policyDraft;
   const [diagnosis,setDiagnosis]=useState<{host:string}>();
-  const [tab, setTab] = useState("groups");
+  const [localTab, setLocalTab] = useState<"groups" | "rules">("groups");
+  const tab = activeTab ?? localTab;
+  const setTab = (next: "groups" | "rules") => {
+    if (onTabChange) onTabChange(next);
+    else setLocalTab(next);
+  };
   const [open, setOpen] = useState<string[]>(["default"]);
   const [live, setLive] = useState<GateSelections>({});
   const watch =
@@ -596,10 +620,36 @@ export default function Proxies({
     });
   return (
     <div className="policy-page">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold">代理组</h1>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+          <h1 className="text-xl font-semibold leading-7 tracking-tight text-foreground">
+            {tab === "rules" ? "分流规则" : "代理组"}
+          </h1>
+          <Badge tone={active ? "good" : "blue"}>
+            {busy ? "保存中…" : active ? "已选用" : single ? "单独选用" : "未启用"}
+          </Badge>
+          {plan.mode === "global" && tab === "groups" ? (
+            <Select
+              aria-label="全局出口"
+              disabled={busy}
+              value={plan.global}
+              onValueChange={(global) => save({ ...plan, global }, true)}
+            >
+              {targets}
+            </Select>
+          ) : null}
+          <span className="text-xs text-muted-foreground">
+            {single
+              ? `当前单独选用「${label(single)}」，点击成员或模式可启用代理组分流。`
+              : plan.mode === "direct"
+                ? "直连模式跳过所有网站规则。点击节点返回规则模式。"
+                : !active
+                  ? "点击节点或模式即可切换到代理组。"
+                  : "修改自动保存并生效。点击手选组成员即可切换。"}
+          </span>
+        </div>
         <div className="flex items-center gap-2">
-          <div className="flex rounded-lg bg-muted p-1">
+          <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5">
             {(["rule", "global", "direct"] as const).map((mode) => (
               <Button
                 size="sm"
@@ -616,7 +666,8 @@ export default function Proxies({
           {draft && (
             <Button
               disabled={busy}
-              variant="ghost"
+              variant="outline"
+              size="sm"
               onClick={() => save(draft, true)}
             >
               恢复旧版草稿
@@ -624,51 +675,49 @@ export default function Proxies({
           )}
         </div>
       </div>
-      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <Badge tone={active ? "good" : "blue"}>
-          {busy ? "保存中…" : active ? "已选用" : single ? "单独选用" : "未启用"}
-        </Badge>
-        {plan.mode === "global" ? (
-          <Select
-            aria-label="全局出口"
-            disabled={busy}
-            value={plan.global}
-            onValueChange={(global) => save({ ...plan, global }, true)}
-          >
-            {targets}
-          </Select>
-        ) : null}
-        {single
-          ? `当前单独选用「${label(single)}」，点击成员或模式可启用代理组分流。`
-          : plan.mode === "direct"
-          ? "直连模式跳过所有网站规则。点击节点返回规则模式。"
-          : !active
-            ? "点击节点或模式即可切换到代理组。"
-            : "修改自动保存并生效。点击手选组成员即可切换。"}
-      </div>
       {active && <LiveExits visible={visible} plan={plan} busy={busy} delay={delay} strategies={strategies} diagnose={host=>{setDiagnosis({host});setTab("rules");}} />}
-      <div className="my-5 flex flex-wrap items-center gap-2 border-b pb-3">
-        <Button
-          size="sm"
-          variant={tab === "groups" ? "secondary" : "ghost"}
-          aria-pressed={tab === "groups"}
-          onClick={() => setTab("groups")}
-        >
-          代理选择
-        </Button>
-        <Button
-          size="sm"
-          variant={tab === "rules" ? "secondary" : "ghost"}
-          aria-pressed={tab === "rules"}
-          onClick={() => setTab("rules")}
-        >
-          分流规则 · {plan.rules.filter(r => r.enabled !== false).length + enabledCount}
-        </Button>
+      <div className="my-3 flex flex-wrap items-center gap-2">
+        {!onTabChange && (
+          <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5">
+            <Button
+              size="sm"
+              variant={tab === "groups" ? "secondary" : "ghost"}
+              aria-pressed={tab === "groups"}
+              onClick={() => setTab("groups")}
+            >
+              代理选择
+            </Button>
+            <Button
+              size="sm"
+              variant={tab === "rules" ? "secondary" : "ghost"}
+              aria-pressed={tab === "rules"}
+              onClick={() => setTab("rules")}
+            >
+              分流规则 · {plan.rules.filter(r => r.enabled !== false).length + enabledCount}
+            </Button>
+          </div>
+        )}
+        {tab === "groups" && (
+          <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5">
+            {Object.entries({ all: "全部", passed: "可用", failed: "失败" }).map(([key, text]) => (
+              <Button
+                key={key}
+                size="sm"
+                aria-pressed={availability === key}
+                variant={availability === key ? "secondary" : "ghost"}
+                className={availability === key ? "bg-card text-foreground shadow-xs" : ""}
+                onClick={() => setAvailability(key)}
+              >
+                {text}
+              </Button>
+            ))}
+          </div>
+        )}
         <span className="grow" />
         {tab === "groups" ? (
           <>
             <div className="search">
-              <Search size={16} />
+              <Search size={14} />
               <Input
                 aria-label="搜索代理组或成员"
                 placeholder="搜索组或节点"
@@ -677,17 +726,28 @@ export default function Proxies({
                 onChange={(e) => setSearch(e.target.value)}
               />
             </div>
+            <Button size="sm" aria-pressed={byLatency} variant={byLatency ? "secondary" : "outline"}
+              onClick={() => setByLatency(!byLatency)}>
+              <ArrowDownUp size={14} />
+              延迟排序
+            </Button>
+            <Button size="sm" aria-pressed={bySource} variant={bySource ? "secondary" : "outline"}
+              onClick={() => setBySource(!bySource)}>
+              <Layers size={14} />
+              按来源分组
+            </Button>
             <Button
               size="icon-sm"
               title="只看收藏"
               aria-label="只看收藏"
               aria-pressed={favorite}
-              variant={favorite ? "default" : "ghost"}
+              variant={favorite ? "default" : "outline"}
               onClick={() => setFavorite(!favorite)}
             >
-              <Star />
+              <Star size={14} />
             </Button>
             <Button
+              variant="outline"
               disabled={busy}
               onClick={() =>
                 openEditor({
@@ -704,6 +764,7 @@ export default function Proxies({
               VPN Gate 链式组
             </Button>
             <Button
+              variant="default"
               disabled={busy}
               onClick={() =>
                 openEditor({
@@ -714,12 +775,13 @@ export default function Proxies({
                 })
               }
             >
-              <Plus />
+              <Plus size={14} />
               新建代理组
             </Button>
           </>
         ) : (
           <Button
+            variant="default"
             disabled={busy}
             onClick={() => {
               setError("");
@@ -731,7 +793,7 @@ export default function Proxies({
               });
             }}
           >
-            <Plus />
+            <Plus size={14} />
             添加规则
           </Button>
         )}
@@ -746,16 +808,6 @@ export default function Proxies({
           {!groups.length && (
             <Empty title="没有匹配的代理组">清除搜索或取消收藏筛选。</Empty>
           )}
-          <div className="flex flex-wrap items-center gap-2">
-            {Object.entries({ all: "全部", passed: "可用", failed: "失败" }).map(([key, text]) =>
-              <Button key={key} size="sm" aria-pressed={availability === key}
-                variant={availability === key ? "secondary" : "ghost"} onClick={() => setAvailability(key)}>{text}</Button>)}
-            <span className="grow" />
-            <Button size="sm" aria-pressed={byLatency} variant={byLatency ? "secondary" : "ghost"}
-              onClick={() => setByLatency(!byLatency)}>延迟从低到高</Button>
-            <Button size="sm" aria-pressed={bySource} variant={bySource ? "secondary" : "ghost"}
-              onClick={() => setBySource(!bySource)}>按来源分组</Button>
-          </div>
           {groups.map(({ g, ids, shown, sections }) => {
             const expanded = open.includes(g.id) || !!query;
             const gp = poolFor(g.gate?.frontId);
@@ -817,7 +869,7 @@ export default function Proxies({
             const selected = ids.includes(g.selected) ? g.selected : "";
             return (
               <section className="policy-group" key={g.id} aria-label={g.name}>
-                <div className="flex items-center gap-1 px-3 py-2">
+                <div className="flex items-center gap-2 px-4 py-3">
                   <button
                     type="button"
                     className="flex min-w-0 flex-1 items-center gap-3 rounded-md py-1 text-left"
@@ -847,7 +899,7 @@ export default function Proxies({
                         )}
                       </span>
                       <span className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
-                        {g.region ? <Badge tone="blue">地区 · {g.region === "OTHER" ? "其他" : g.region}</Badge> : <Badge tone="blue">
+                        {g.region ? <Badge tone="neutral">地区 · {g.region === "OTHER" ? "其他" : g.region}</Badge> : <Badge tone="neutral">
                           {g.gate
                             ? g.gate.pinned
                               ? "手动固定"

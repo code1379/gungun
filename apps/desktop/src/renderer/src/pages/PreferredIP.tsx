@@ -125,9 +125,13 @@ export default function PreferredIP({node,clearNode}:{node:string;clearNode:()=>
         <span className="muted">选择已通过该节点验证的 IP 后点击应用</span>
         <Button size="sm" onClick={clearNode}>清除目标</Button>
       </div>}
-      <PageHeader leading={<RouteHint name="IP 优选" />} title="优选 IP" description="扫描完成后可一键优选。每个节点实测最多 3 个已验证 IP，应用真延迟最低的入口，保留手动固定的 IP。" />
+      <PageHeader
+        title="优选 IP"
+        description="扫描完成后可一键优选。每个节点实测最多 3 个已验证 IP，应用真延迟最低的入口，保留手动固定的 IP。"
+        actions={<RouteHint name="IP 优选" />}
+      />
       {draft && (
-        <section className="section settings-section">
+        <section className="settings-card settings-section">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2>扫描设置</h2>

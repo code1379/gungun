@@ -15,10 +15,11 @@ import NetworkRoutes from "../components/NetworkRoutes";
 import ProxySettings from "../components/ProxySettings";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 const palettes = [
-  ["terracotta", "陶土橙"],
-  ["forest", "松林绿"],
-  ["ocean", "海洋蓝"],
-  ["iris", "鸢尾紫"],
+  ["graphite", "石墨极简"],
+  ["blue", "经典蓝"],
+  ["indigo", "靛青紫"],
+  ["emerald", "翡翠绿"],
+  ["amber", "琥珀橙"],
 ] as const;
 
 interface SSHKeyStatus {
@@ -125,15 +126,15 @@ export default function Settings({ visible, tab, onTabChange }: {
         }}
       >
         <Tabs value={tab} onValueChange={onTabChange}>
-          <div className="sticky top-0 z-10 overflow-x-auto bg-background py-2">
-            <TabsList aria-label="设置分类">
-              <TabsTrigger value="proxy" className="px-3">本机代理</TabsTrigger>
-              <TabsTrigger value="routes" className="px-3">网络与绕过</TabsTrigger>
-              <TabsTrigger value="appearance" className="px-3">外观</TabsTrigger>
-              <TabsTrigger value="cloudflare" className="px-3">Cloudflare</TabsTrigger>
-              <TabsTrigger value="remote" className="px-3">远程管理</TabsTrigger>
-              <TabsTrigger value="benchmark" className="px-3">测速</TabsTrigger>
-              <TabsTrigger value="local-data" className="px-3">本机数据</TabsTrigger>
+          <div className="sticky top-0 z-10 mb-4 overflow-x-auto bg-background py-2">
+            <TabsList aria-label="设置分类" className="border border-border bg-muted p-1">
+              <TabsTrigger value="proxy" className="px-3 data-active:bg-card data-active:shadow-xs">本机代理</TabsTrigger>
+              <TabsTrigger value="routes" className="px-3 data-active:bg-card data-active:shadow-xs">网络与绕过</TabsTrigger>
+              <TabsTrigger value="appearance" className="px-3 data-active:bg-card data-active:shadow-xs">外观</TabsTrigger>
+              <TabsTrigger value="cloudflare" className="px-3 data-active:bg-card data-active:shadow-xs">Cloudflare</TabsTrigger>
+              <TabsTrigger value="remote" className="px-3 data-active:bg-card data-active:shadow-xs">远程管理</TabsTrigger>
+              <TabsTrigger value="benchmark" className="px-3 data-active:bg-card data-active:shadow-xs">测速</TabsTrigger>
+              <TabsTrigger value="local-data" className="px-3 data-active:bg-card data-active:shadow-xs">本机数据</TabsTrigger>
             </TabsList>
           </div>
           <TabsContent value="proxy">
@@ -148,8 +149,9 @@ export default function Settings({ visible, tab, onTabChange }: {
             <NetworkRoutes routes={values.requestRoutes} setRoutes={next=>update("requestRoutes",next)} entries={values.bypass} change={next => update("bypass", next)} />
           </TabsContent>
           <TabsContent value="appearance">
-            <section className="section settings-section">
+            <section className="settings-card settings-section">
               <h2>外观</h2>
+              <p>选择应用主题模式与主色调配色方案。</p>
               <div className="form-grid">
                 <Field
                   label="应用主题"
@@ -169,7 +171,7 @@ export default function Settings({ visible, tab, onTabChange }: {
               </div>
               <fieldset className="mt-5">
                 <legend className="font-medium">主题配色</legend>
-                <div className="mt-2 grid grid-cols-2 gap-3 min-[960px]:grid-cols-4">
+                <div className="mt-2 grid grid-cols-2 gap-3 min-[960px]:grid-cols-5">
                   {palettes.map(([id, name]) => (
                     <label key={id} className="palette-option">
                       <input
@@ -199,7 +201,7 @@ export default function Settings({ visible, tab, onTabChange }: {
             </section>
           </TabsContent>
           <TabsContent value="cloudflare">
-            <section className="section settings-section">
+            <section className="settings-card settings-section">
               <h2>Cloudflare</h2>
               <p>
                 使用 Global API Key 读取 Zone、管理 DNS、Tunnel 与回源规则。Key
@@ -291,7 +293,7 @@ export default function Settings({ visible, tab, onTabChange }: {
             </section>
           </TabsContent>
           <TabsContent value="remote">
-            <section className="section settings-section">
+            <section className="settings-card settings-section">
               <h2>SSH 与 Tailscale</h2>
               <Field
                 label="默认 SSH 私钥"
@@ -438,7 +440,7 @@ export default function Settings({ visible, tab, onTabChange }: {
                 添加 VPS 时默认使用这里配置的密钥。轮换是独立操作，不会覆盖旧私钥；请先部署并验证新公钥，再切换默认密钥。
               </p>
             </section>
-            <section className="section settings-section">
+            <section className="settings-card settings-section">
               <h2>远程安装包下载</h2>
               <p>控制 fq 安装时的下载来源。自动模式优先让 VPS 从正式 GitHub Release 下载，失败或速度低于阈值时回退到本机 SFTP。</p>
               <div className="form-grid">
@@ -484,8 +486,9 @@ export default function Settings({ visible, tab, onTabChange }: {
             </section>
           </TabsContent>
           <TabsContent value="benchmark">
-            <section className="section settings-section">
+            <section className="settings-card settings-section">
               <h2>测速</h2>
+              <p>配置全局并发度、超时时间与真连接延迟 / 下载测速目标。</p>
               <div className="form-grid">
                 <Field label="全局最大并发" hint={`默认 ${settingsDefaults.concurrency}`}>
                   <Input
@@ -542,7 +545,7 @@ export default function Settings({ visible, tab, onTabChange }: {
             </section>
           </TabsContent>
           <TabsContent value="local-data">
-            <section className="section settings-section">
+            <section className="settings-card settings-section">
               <h2>本机数据</h2>
               <p>备份包含节点凭据和 Cloudflare Key，请保存到可信位置。</p>
               <div className="toolbar">
@@ -566,10 +569,32 @@ export default function Settings({ visible, tab, onTabChange }: {
             </section>
           </TabsContent>
         </Tabs>
-        <div className="form-actions sticky bottom-0 z-10 bg-background py-3">
-          <Button type="submit" variant="default" loading={pendingAction === "save-settings"} disabled={pendingAction !== null}>
-            保存设置
-          </Button>
+        <div className={draft ? "settings-save-bar" : "form-actions"}>
+          {draft && (
+            <span className="text-xs font-medium text-foreground">
+              有未保存的设置更改
+            </span>
+          )}
+          <div className="flex items-center gap-2">
+            {draft && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pendingAction !== null}
+                onClick={() => setDraft(null)}
+              >
+                放弃更改
+              </Button>
+            )}
+            <Button
+              type="submit"
+              variant="default"
+              loading={pendingAction === "save-settings"}
+              disabled={pendingAction !== null}
+            >
+              保存设置
+            </Button>
+          </div>
         </div>
       </form>
     </>

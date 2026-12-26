@@ -1,6 +1,6 @@
 import { recoveryZone } from "@gungun/domain";
 import { usePageTasks } from "../components/PageTasks";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Plus, Globe, Shield, RefreshCw, DatabaseBackup } from "lucide-react";
 import { RemoteState, Website } from "@gungun/domain";
 import { useApp } from "../api";
@@ -10,10 +10,17 @@ interface Zone {
   name: string;
   account: { id: string; name: string };
 }
-export default function Network() {
+export default function Network({
+  selectedVpsId,
+  onSelectVps,
+}: {
+  selectedVpsId?: string;
+  onSelectVps?: (id: string) => void;
+} = {}) {
   const { data, call, run } = useApp();
   const pageTasks = usePageTasks();
-  const [vpsId, setVpsId] = useState("");
+  const [vpsId, setVpsId] = useState(selectedVpsId || "");
+  const syncedShared = useRef<string>("");
   const [remote, setRemote] = useState<RemoteState | null>(null);
   const [website, setWebsite] = useState<Website | null>(null);
   const [output, setOutput] = useState<unknown>(null);
@@ -28,6 +35,17 @@ export default function Network() {
     pageTasks.tasks.includes(task) || (task.type === "自动续期证书" && vpsId && task.vpsId === vpsId)
   ) ?? [];
   const latestSuccessId = pageRuns.findLast((task) => task.vpsId === vpsId && task.state === "success")?.id;
+  useEffect(() => {
+    if (!data || !selectedVpsId || syncedShared.current === selectedVpsId) return;
+    if (!data.vps.some((v) => v.id === selectedVpsId)) return;
+    syncedShared.current = selectedVpsId;
+    setVpsId(selectedVpsId);
+    setZoneChoice(undefined);
+    setRemote(null);
+    setOutput(null);
+    setBackups([]);
+    void call<RemoteState>("remoteRead", { vpsId: selectedVpsId, action: "config" }).then(setRemote).catch(() => {});
+  }, [call, data, selectedVpsId]);
   useEffect(() => {
     if (!latestSuccessId || !vpsId) return;
     let current = true;
@@ -78,6 +96,8 @@ export default function Network() {
               value={vpsId}
               onValueChange={(value) => {
                 const id = value;
+                syncedShared.current = id;
+                onSelectVps?.(id);
                 setVpsId(id);
                 setZoneChoice(undefined);
                 setRemote(null);

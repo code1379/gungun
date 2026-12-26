@@ -83,7 +83,19 @@ function readServiceSelections(state: RemoteState) {
     portAssignments,
   };
 }
-export default function Deploy({host,openNodes,visible}:{host?:{id:string};openNodes:(id:string)=>void;visible:boolean}) {
+export default function Deploy({
+  host,
+  openNodes,
+  visible,
+  selectedVpsId,
+  onSelectVps,
+}: {
+  host?: { id: string };
+  openNodes: (id: string) => void;
+  visible: boolean;
+  selectedVpsId?: string;
+  onSelectVps?: (id: string) => void;
+}) {
   const { data, call, run } = useApp();
   const pageTasks = usePageTasks((task, retryId) => {
     if (task.type === "安装 fq 与核心" && task.vpsId === vpsId) {
@@ -131,12 +143,20 @@ export default function Deploy({host,openNodes,visible}:{host?:{id:string};openN
   const [syncId,setSyncId] = useState("");
   const sync = data?.tasks.find(t => t.id === syncId);
   const handled = useRef<typeof host>(undefined);
+  const syncedShared = useRef<string>("");
   useEffect(() => {
     if (data && host && handled.current !== host) {
       handled.current = host;
+      syncedShared.current = host.id;
       if (host.id !== vpsId) selectHost(host.id);
     }
   }, [host,data,vpsId]);
+  useEffect(() => {
+    if (!data || !selectedVpsId || syncedShared.current === selectedVpsId) return;
+    if (!data.vps.some((v) => v.id === selectedVpsId)) return;
+    syncedShared.current = selectedVpsId;
+    if (selectedVpsId !== vpsId) selectHost(selectedVpsId);
+  }, [data, selectedVpsId, vpsId]);
   useEffect(() => {
     if (!sync || ["queued","running","cancelling"].includes(sync.state)) return;
     setSyncId("");
@@ -200,6 +220,8 @@ export default function Deploy({host,openNodes,visible}:{host?:{id:string};openN
   };
   const selectHost = (id: string) => {
     const host = data.vps.find((v) => v.id === id);
+    syncedShared.current = id;
+    onSelectVps?.(id);
     setVpsId(id);
     setZoneId(host?.zoneId || "");
     setZoneStatus(host?.zoneId ? "success" : "idle");

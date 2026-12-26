@@ -63,8 +63,10 @@ export default function ProxySettings({
     void run(fn).finally(() => { setBusy(false); setBusyAction(null); });
   };
   return (
-    <section className="section settings-section">
+    <div className="grid gap-4">
+    <section className="settings-card settings-section">
       <h2>本机代理</h2>
+      <p>配置本机运行的代理核心、监听端口与大陆规则数据。</p>
       <div className="form-grid">
         <Field label="本机代理内核" hint="用于本机连接节点和本机测速。更换前请先停止本机代理。">
           <Select aria-label="本机代理内核" value={core} disabled={busy} onValueChange={(value) => {
@@ -89,7 +91,7 @@ export default function ProxySettings({
           />
         </Field>
       </div>
-      {geo && <div className="my-4 flex flex-wrap items-center gap-2 border-y py-3">
+      {geo && <div className="mt-4 flex flex-wrap items-center gap-3 rounded-lg border border-border bg-[var(--subcard)] p-4">
         <div className="min-w-0 flex-1">
           <strong>GeoFiles · 中国大陆</strong>
           <p className="hint">
@@ -118,9 +120,11 @@ export default function ProxySettings({
 
         </p>
       ) : <p className="hint">开启系统代理时会自动启动本机核心，并使用 macOS 当前的主网络服务。</p>}
-      <section aria-labelledby="proxy-diagnostics" className="mt-5 border-t pt-4">
+    </section>
+    <section aria-labelledby="proxy-diagnostics" className="settings-card settings-section">
         <h2 id="proxy-diagnostics">代理诊断</h2>
-        {status?.supportsSystemProxy && <div className="my-3 border-b pb-3">
+        <p>检查系统代理特权辅助程序、核心日志与本机网络服务状态。</p>
+        {status?.supportsSystemProxy && <div className="my-3 rounded-lg border border-border bg-[var(--subcard)] p-4">
           <div className="flex flex-wrap items-center gap-2">
             <strong>系统代理辅助程序</strong>
             <span role="status" aria-label="辅助程序安装状态" title={registration?.error}>
@@ -227,6 +231,6 @@ export default function ProxySettings({
         <pre className="output max-h-96 overflow-auto">{status?.runtime.logs.join("") || "暂无运行日志"}</pre>
         <p className="hint">日志保留本次应用会话的最近内容，节点凭据会被脱敏。</p>
       </Modal>
-    </section>
+    </div>
   );
 }

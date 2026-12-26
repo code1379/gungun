@@ -509,14 +509,14 @@ try {
   await mkdir("test-results", { recursive: true });
   await page.emulateMedia({ colorScheme: "light" });
   await settingsTab("外观").click();
-  await page.getByText("松林绿", { exact: true }).click();
-  await expect(page.locator("html")).toHaveAttribute("data-palette", "forest");
-  await expect(terminal.locator("html")).toHaveAttribute("data-palette", "terracotta");
+  await page.getByText("翡翠绿", { exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-palette", "emerald");
+  await expect(terminal.locator("html")).toHaveAttribute("data-palette", "graphite");
   await choose("应用主题", "深色");
   await page.getByRole("button", { name: "保存设置" }).click();
   await expect(page.locator("html")).toHaveClass(/dark/);
   await expect(terminal.locator("html")).toHaveAttribute("data-theme", "dark");
-  await expect(terminal.locator("html")).toHaveAttribute("data-palette", "forest");
+  await expect(terminal.locator("html")).toHaveAttribute("data-palette", "emerald");
   await expect(terminalSurface).toHaveCSS(
     "background-color",
     "rgb(23, 25, 28)",

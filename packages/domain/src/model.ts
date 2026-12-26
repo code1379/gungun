@@ -290,6 +290,16 @@ const bypassEntry = z.union([
   z.string().max(253).regex(/^(?:\*\.)?(?![0-9.]+$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i),
 ]);
 const requestRoute = z.enum(["auto","direct","proxy"]);
+const legacyPalettes: Record<string, string> = {
+  terracotta: "graphite",
+  forest: "emerald",
+  ocean: "blue",
+  iris: "indigo",
+};
+const paletteSchema = z.preprocess(
+  (value) => (typeof value === "string" && value in legacyPalettes ? legacyPalettes[value] : value),
+  z.enum(["graphite", "blue", "indigo", "emerald", "amber"]).default("graphite"),
+);
 export const settingsSchema = z.object({
   requestRoutes: z.object({
     subscription: requestRoute, cloudflare: requestRoute, github: requestRoute, gate: requestRoute,
@@ -298,7 +308,7 @@ export const settingsSchema = z.object({
   localCore: localCoreSchema.default("sing-box"),
   localProxyPort: defaultIfBlank(z.number().int().min(1024).max(65535).default(16666)),
   networkServiceId: z.string().default(""),
-  palette: defaultIfBlank(z.enum(["terracotta", "forest", "ocean", "iris"]).default("terracotta")),
+  palette: defaultIfBlank(paletteSchema),
   theme: defaultIfBlank(z.enum(["system", "light", "dark"]).default("system")),
   concurrency: defaultIfBlank(z.number().int().min(1).max(50).default(10)),
   latencyUrl: defaultIfBlank(z.url().default("https://www.google.com/generate_204")),

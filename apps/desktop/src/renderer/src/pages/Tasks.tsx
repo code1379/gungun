@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, Search, Filter } from "lucide-react";
+import { ChevronDown, Search } from "lucide-react";
 import { useApp } from "../api";
 import { isTaskActive, taskLabels, taskResult, TaskSteps } from "../components/PageTasks";
 import { Badge, Button, Empty, ErrorView, PageHeader, Progress } from "../components/ui";
@@ -28,9 +28,23 @@ export default function Tasks() {
         description="查阅已结束任务与操作的时间、步骤和结果。"
       />
       <div className="toolbar wrap">
-        <div className="search"><Search size={15}/><input aria-label="搜索操作记录" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索操作、VPS 或结果"/></div>
-        <Filter size={15}/>
-        {([["all","全部"],["success","成功"],["failed","失败"],["cancelled","已取消"]] as const).map(([value,label]) => <Button key={value} size="sm" variant={filter === value ? "default" : "ghost"} onClick={() => setFilter(value)}>{label}</Button>)}
+        <div className="search">
+          <Search size={14} />
+          <input aria-label="搜索操作记录" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索操作、VPS 或结果"/>
+        </div>
+        <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5">
+          {([["all","全部"],["success","成功"],["failed","失败"],["cancelled","已取消"]] as const).map(([value,label]) => (
+            <Button
+              key={value}
+              size="sm"
+              variant={filter === value ? "secondary" : "ghost"}
+              className={filter === value ? "bg-card text-foreground shadow-xs" : ""}
+              onClick={() => setFilter(value)}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
       </div>
       {records.length ? (
         <div className="tasks-list">

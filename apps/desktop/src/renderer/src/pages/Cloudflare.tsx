@@ -225,9 +225,10 @@ export default function CloudflarePage() {
       <PageHeader
         title="Cloudflare"
         description="管理云端接入资源，沿用设置中的账号凭据。"
-        leading={<Cloud size={24} />}
+        leading={<span className="flex size-8 items-center justify-center rounded-lg bg-accent text-accent-foreground"><Cloud size={16} /></span>}
         actions={
           <Button
+            variant="outline"
             loading={busy}
             disabled={busy}
             onClick={() =>
@@ -237,12 +238,12 @@ export default function CloudflarePage() {
               })
             }
           >
-            <RefreshCw size={15} />
+            <RefreshCw size={14} />
             刷新资源
           </Button>
         }
       />
-      <div className="cf-resource-header section">
+      <div className="cf-resource-header settings-card mb-4">
         <Field label="当前账号">
           <Select
             value={accountId}

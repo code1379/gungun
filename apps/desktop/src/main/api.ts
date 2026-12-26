@@ -25,6 +25,7 @@ import {
   canonicalNode,
   exportBase64,
   exportMihomo,
+  shareLink,
   hostSchema,
   localCoreSchema,
   nodeSchema,
@@ -1317,6 +1318,71 @@ export class API {
           return {nodeId,address:node.address,mode:"fixed" as const,profile};
         });
         await this.saveEntries(entries.map(e=>e.nodeId),entries);
+        return true;
+      }
+      case "shareNode": {
+        const nodeId = id.parse(input);
+        const node = s.get<ProxyNode>("nodes", nodeId);
+        let uri = "";
+        let uriError = "";
+        try {
+          uri = shareLink(node);
+        } catch (error) {
+          uriError = String(error instanceof Error ? error.message : error);
+        }
+        const mihomo = exportMihomo(this.warp.bindLocal([node]), []);
+        let surge = "";
+        let surgeError = "";
+        const host = node.address.includes(":") ? `[${node.address}]` : node.address;
+        const name = node.name.replace(/[=,]/g, " ");
+        if (node.protocol === "snell") {
+          surge = `${name} = snell, ${host}, ${node.port}, psk=${node.password}, version=6`;
+        } else if (node.protocol === "hysteria2") {
+          surge = `${name} = hysteria2, ${host}, ${node.port}, password=${node.password}` +
+            (node.sni ? `, sni=${node.sni}` : "") +
+            (node.insecure ? ", skip-cert-verify=true" : "");
+        } else if (node.protocol === "tuic") {
+          surge = `${name} = tuic, ${host}, ${node.port}, token=${node.password}, uuid=${node.uuid}` +
+            (node.sni ? `, sni=${node.sni}` : "") +
+            (node.insecure ? ", skip-cert-verify=true" : "");
+        } else if (node.protocol === "anytls") {
+          surge = `${name} = anytls, ${host}, ${node.port}, password=${node.password}` +
+            (node.sni ? `, sni=${node.sni}` : "") +
+            (node.insecure ? ", skip-cert-verify=true" : "");
+        } else if (node.protocol === "trojan") {
+          surge = `${name} = trojan, ${host}, ${node.port}, password=${node.password}` +
+            (node.sni ? `, sni=${node.sni}` : "") +
+            (node.insecure ? ", skip-cert-verify=true" : "");
+        } else if (node.protocol === "vmess" && node.vmess && node.vmess.network !== "grpc") {
+          surge = `${name} = vmess, ${host}, ${node.port}, username=${node.uuid}` +
+            (node.vmess.network === "ws" ? `, ws=true, ws-path=${node.path || "/"}` + (node.host ? `, ws-headers=Host:${node.host}` : "") : "") +
+            (node.tls ? `, tls=true` + (node.sni ? `, sni=${node.sni}` : "") + (node.insecure ? ", skip-cert-verify=true" : "") : "");
+        } else if (node.protocol === "http" || node.protocol === "https" || node.protocol === "socks5") {
+          const auth = node.username ? `, ${node.username}, ${node.password}` : "";
+          surge = `${name} = ${node.protocol}, ${host}, ${node.port}${auth}` +
+            (node.protocol === "https" && node.sni ? `, sni=${node.sni}` : "");
+        } else {
+          surgeError = `Surge 暂不直接支持该 ${node.protocol} 配置，请使用 Clash / Mihomo YAML 或通用链接。`;
+        }
+        return {
+          id: node.id,
+          name: node.name,
+          protocol: node.protocol,
+          address: `${node.address}:${node.port}`,
+          host: node.address,
+          port: node.port,
+          username: node.username || "",
+          password: node.password || "",
+          uri,
+          uriError,
+          mihomo,
+          surge,
+          surgeError,
+        };
+      }
+      case "copyText": {
+        const text = z.string().min(1).max(200000).parse(input);
+        clipboard.writeText(text);
         return true;
       }
       case "export": {

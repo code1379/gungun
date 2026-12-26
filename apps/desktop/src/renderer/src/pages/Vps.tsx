@@ -65,7 +65,19 @@ const sshLabels = {
   untrusted: "请在编辑 VPS 时测试连接并核验 SSH 主机指纹",
 };
 
-export default function Vps({ visible, deploy, openNodes }: { visible: boolean; deploy:(id:string)=>void; openNodes:(id:string)=>void }) {
+export default function Vps({
+  visible,
+  deploy,
+  openNodes,
+  selectedVpsId: _selectedVpsId,
+  onSelectVps,
+}: {
+  visible: boolean;
+  deploy: (id: string) => void;
+  openNodes: (id: string) => void;
+  selectedVpsId?: string;
+  onSelectVps?: (id: string) => void;
+}) {
   const { data, call, run } = useApp();
   const pageTasks = usePageTasks();
   const [editing, setEditing] = useState<VPS | null>(null);
@@ -495,7 +507,10 @@ export default function Vps({ visible, deploy, openNodes }: { visible: boolean; 
             <button
               key={v.id}
               className="host-row interactive"
-              onClick={() => setSelected(v.id)}
+              onClick={() => {
+                setSelected(v.id);
+                onSelectVps?.(v.id);
+              }}
             >
               <div className="host-symbol">
                 <Server size={21} />
@@ -574,6 +589,7 @@ export default function Vps({ visible, deploy, openNodes }: { visible: boolean; 
                       draft: connectionDraft(editing), expected: recovery,
                     });
                     setSelected(result.id);
+                    onSelectVps?.(result.id);
                   } else {
                     const draft = connectionDraft(editing);
                     const start = performance.now();

@@ -2,12 +2,12 @@ import { useRef, useState, type CSSProperties } from "react";
 
 // Default, minimum and maximum widths in CSS pixels. All groups share one layout.
 const ranges = {
-  groups: [220, 148, 440],
-  current: [90, 74, 200],
-  name: [238, 100, 960],
-  address: [280, 124, 1200],
-  latency: [116, 98, 340],
-  speed: [116, 96, 340],
+  groups: [200, 148, 440],
+  current: [80, 74, 200],
+  name: [220, 100, 960],
+  address: [240, 124, 1200],
+  latency: [108, 98, 340],
+  speed: [104, 96, 340],
 } as const;
 type Column = keyof typeof ranges;
 const storageKey = (key: Column) => "gungun.nodes.width." + key;

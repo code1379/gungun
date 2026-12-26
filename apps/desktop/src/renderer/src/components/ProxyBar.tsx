@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Activity } from "lucide-react";
+import { Radio } from "lucide-react";
 import { gateRouting, settingsDefaults, vpnGateExitNames, vpnGateExitSchema } from "@gungun/domain";
 import { useApp } from "../api";
 import { Button } from "./ui";
@@ -70,19 +70,19 @@ export default function ProxyBar({ openSettings, openRoutes }: { openSettings: (
     <footer className="proxy-bar border-t border-border bg-card" aria-label="本机代理控制栏">
       <div className="proxy-subject">
         <span className={running ? "proxy-icon running" : "proxy-icon"}>
-          <Activity size={20} />
+          <Radio size={16} />
         </span>
         <div className="min-w-0">
-          <strong className="block truncate" title={subjectName}>{subjectName || "尚未设置活动节点"}</strong>
+          <strong className="block truncate text-sm font-medium" title={subjectName}>{subjectName || "尚未设置活动节点"}</strong>
           {status && !running && subjectName && (
             <small className={status.runtime.state==="error"?"error-text":"text-muted-foreground"} role="status">
               {processing?"正在启动本机代理…":status.runtime.state==="error"?"启动失败 · 当前未运行":"已选择 · 本机代理未启动"}
             </small>
           )}
-          {running && <small className="text-muted-foreground">{tun ? "TUN 模式 · " : !enabled && "仅本机监听 · "}127.0.0.1:{port}</small>}
+          {running && <small className="text-muted-foreground tabular-nums">{tun ? "TUN 模式 · " : !enabled && "仅本机监听 · "}127.0.0.1:{port}</small>}
         </div>
       </div>
-      <Button size="sm" onClick={openRoutes}>网络与绕过 · {data?.settings.bypass?.length ?? 0}</Button>
+      <Button size="sm" variant="outline" onClick={openRoutes}>网络与绕过 · {data?.settings.bypass?.length ?? 0}</Button>
       {status?.supportsTun && renderSwitch(true, tun, enabled || !!conflict)}
       {conflict ? <Button size="sm" onClick={openSettings}>处理代理冲突</Button> : renderSwitch(false, enabled, tun)}
       {(showUnavailable || running) && status?.supportsSystemProxy === false && (

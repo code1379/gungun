@@ -6,10 +6,12 @@ import { SubscriptionExport, type SubscriptionExportRequest } from "../component
 import VpnGate from "../components/VpnGate";
 import Warp from "./Warp";
 import UrNetwork from "./UrNetwork";
+import { ShareNodeModal } from "../components/ShareNodeModal";
+import { createPortal } from "react-dom";
 import { Star, Globe, Cloud, AlertTriangle } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { randomUUID } from "../utils";
-import { Plus, MoreHorizontal, ArrowUp, ArrowDown, ArrowUpDown, Download, Upload, RefreshCw, Gauge, Activity, Workflow, Search, Pencil, Trash2, Layers, Tag as TagIcon, Rss, Server } from "lucide-react";
+import { Plus, MoreHorizontal, ArrowUp, ArrowDown, ArrowUpDown, Download, Upload, RefreshCw, Gauge, Activity, Workflow, Search, Pencil, Share2, Trash2, Layers, Tag as TagIcon, Rss, Server } from "lucide-react";
 import { isProxyProtocol, validateChain, formatWireGuardConfig, nodeSchema, parseWireGuardConfig, preferredIPConnection, resolveTag, type Chain, type ProxyNode, type Tag, type TestResult } from "@gungun/domain";
 import { detectImport, subscriptionURL } from "./subscription-url";
 import { dnsEditor, dnsPresets } from "./wireguard-dns";
@@ -101,7 +103,23 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(
     null,
   );
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const [shareNodeId, setShareNodeId] = useState<string | null>(null);
   const [details, setDetails] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (!menu) {
+      setMenuPos(null);
+      return;
+    }
+    const rect = menuRef.current?.getBoundingClientRect();
+    const width = rect?.width ?? 220;
+    const height = rect?.height ?? 280;
+    setMenuPos({
+      left: Math.max(8, Math.min(menu.x, window.innerWidth - width - 8)),
+      top: Math.max(8, Math.min(menu.y, window.innerHeight - height - 8)),
+    });
+  }, [menu]);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [exportRequest, setExportRequest] = useState<SubscriptionExportRequest | null>(null);
   const runAction = (id: string, action: () => Promise<unknown>, success = "") => {
@@ -326,13 +344,14 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
   const activeSubscriptionUpdate = !!update && isTaskActive(update);
   return (
     <>
-      <PageHeader leading={<RouteHint name="本机检测" />}
+      <PageHeader
         title="节点中心"
         description="按来源管理节点与订阅，勾选节点可加入代理组。"
-        actions={manage ? undefined :
+        actions={manage ? <RouteHint name="本机检测" /> :
           <>
             <VpnGate />
             <Button
+              variant="outline"
               disabled={pendingAction !== null}
               onClick={() =>
                 setTag({
@@ -344,7 +363,7 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
                 })
               }
             >
-              <Plus size={16} />
+              <Plus size={14} />
               新建分组
             </Button>
             <Button
@@ -360,7 +379,7 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
                   : addNode()
               }
             >
-              <Plus size={16} />
+              <Plus size={14} />
               {isChain ? "创建链路" : "添加节点"}
             </Button>
           </>
@@ -380,13 +399,13 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
           <TabsTrigger key={t.id} value={t.id} className="node-group-trigger">
             <span className="node-group-icon" aria-hidden="true">
               {updates.get(t.id)?.state === "failed" ? <AlertTriangle size={16} className="error-text" /> :
-              t.id === "favorites" ? <Star size={16}/> : t.id==="ur-source" ? <Globe size={16}/> : t.id==="warp" ? <Cloud size={16}/> :
-              t.id === "all" ? <Layers size={15} /> :
-                t.id === "chains" ? <Workflow size={15} /> :
-                  data.tags.find((tag) => tag.id === t.id)?.kind === "subscription" ? <Rss size={15} /> :
-                    data.tags.find((tag) => tag.id === t.id)?.kind === "aggregate" ? <Layers size={15} /> :
-                      data.tags.find((tag) => tag.id === t.id)?.kind === "vps" ? <Server size={15} /> :
-                        <TagIcon size={15} />}
+              t.id === "favorites" ? <Star size={14}/> : t.id==="ur-source" ? <Globe size={14}/> : t.id==="warp" ? <Cloud size={14}/> :
+              t.id === "all" ? <Layers size={14} /> :
+                t.id === "chains" ? <Workflow size={14} /> :
+                  data.tags.find((tag) => tag.id === t.id)?.kind === "subscription" ? <Rss size={14} /> :
+                    data.tags.find((tag) => tag.id === t.id)?.kind === "aggregate" ? <Layers size={14} /> :
+                      data.tags.find((tag) => tag.id === t.id)?.kind === "vps" ? <Server size={14} /> :
+                        <TagIcon size={14} />}
             </span>
             <span className="node-group-name" title={t.name}>{t.name}</span>
             <small className="node-group-count">
@@ -431,7 +450,7 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
 
       <div className="toolbar wrap">
         <div className="search">
-          <Search size={16} />
+          <Search size={14} />
           <Input
             aria-label="搜索节点"
             value={search}
@@ -472,28 +491,28 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
           </Button>
         )}
         <div className="flex items-center gap-1">
-          <Button size="sm" variant="ghost"
+          <Button size="sm" variant="outline"
             onClick={() => {
               void test(false, batchSubjectIds);
             }}
             loading={activeTests.some(({ progress }) => !progress.speed) || pendingAction === "test-latency"}
             disabled={!visible.length || testDisabled}
           >
-            <Activity size={15} />
+            <Activity size={14} />
             测延迟
           </Button>
-          <Button size="sm" variant="ghost"
+          <Button size="sm" variant="outline"
             onClick={() => {
               void test(true, batchSubjectIds);
             }}
             loading={activeTests.some(({ progress }) => progress.speed) || pendingAction === "test-speed"}
             disabled={!visible.length || testDisabled}
           >
-            <Gauge size={15} />
+            <Gauge size={14} />
             测速
           </Button>
           {!isChain && (
-            <Button onClick={() => setImportText("")}>
+            <Button size="sm" variant="secondary" onClick={() => setImportText("")}>
               <Upload size={14} />
               导入
             </Button>
@@ -621,11 +640,7 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
                     onDoubleClick={() => setDetails(n.id)}
                     onContextMenu={(e) => {
                       e.preventDefault();
-                      setMenu({
-                        id: n.id,
-                        x: Math.min(e.clientX, window.innerWidth - 225),
-                        y: Math.min(e.clientY, window.innerHeight - 310),
-                      });
+                      setMenu({ id: n.id, x: e.clientX, y: e.clientY });
                     }}
                   >
                     <TableCell
@@ -708,7 +723,7 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
                           失败
                         </span>
                       ) : r?.latencyMs != null ? (
-                        <span className="latency">
+                        <span className={r.latencyMs < 250 ? "latency-low" : r.latencyMs < 800 ? "latency-medium" : "latency-high"}>
                           {r.latencyMs.toFixed(0)} ms
                         </span>
                       ) : (
@@ -738,20 +753,19 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
                         aria-label={`编辑 · ${n.name}`} onClick={() => editSubject(n)}>
                         <Pencil />
                       </Button>
+                      {!isChain && (
+                        <Button size="icon-sm" variant="ghost" title="分享节点 / 二维码"
+                          aria-label={`分享 · ${n.name}`} onClick={() => setShareNodeId(n.id)}>
+                          <Share2 />
+                        </Button>
+                      )}
                       <Button
                         size="icon-sm"
                         variant="ghost"
                         aria-label={`${n.name} 的操作`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setMenu({
-                            id: n.id,
-                            x: Math.min(
-                              e.clientX - 190,
-                              window.innerWidth - 225,
-                            ),
-                            y: Math.min(e.clientY, window.innerHeight - 310),
-                          });
+                          setMenu({ id: n.id, x: e.clientX, y: e.clientY });
                         }}
                       >
                         <MoreHorizontal size={18} />
@@ -776,12 +790,21 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
             : "从 VPS 手动同步、更新外部订阅，或导入节点分享链接。"}
         </Empty>
       )}
-      {menu && (
+      {menu && createPortal(
         <div
+          ref={menuRef}
           className="context-menu"
           role="menu"
-          style={{ left: menu.x, top: menu.y }}
+          style={{
+            left: menuPos?.left ?? menu.x,
+            top: menuPos?.top ?? menu.y,
+            visibility: menuPos ? "visible" : "hidden",
+          }}
         >
+            {!isChain && <button onClick={()=>{
+              setShareNodeId(menu.id);
+              setMenu(null);
+            }}>分享节点 / 二维码…</button>}
             {!isChain && <button onClick={()=>{
               const next=new Set(favorites);
               if(next.has(menu.id)) next.delete(menu.id); else next.add(menu.id);
@@ -838,7 +861,8 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
             >
               删除…
             </button>
-        </div>
+        </div>,
+        document.body,
       )}
       <Modal compact open={groupPicker} title="加入代理组" onClose={()=>pickGroup(false)}>
         <p className="muted mb-3">将所选 {selectedCount} 项添加到组中，保留当前选择。已启用的分流配置会重新应用。</p>
@@ -1551,6 +1575,7 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
           </>
         )}
       </Modal>
+      <ShareNodeModal nodeId={shareNodeId} onClose={() => setShareNodeId(null)} />
           </div>
         </TabsContent>
       </Tabs>

@@ -74,19 +74,22 @@ export default function NetworkRoutes({
   );
   return (
     <div className="grid min-w-0 gap-4">
-      <section className="section settings-section">
+      <section className="settings-card settings-section">
         <h2>内部请求</h2>
+        <p>各类管理与探测请求的出口绑定策略。</p>
+        <div className="settings-card-list">
         {features.map(([name, , detail]) => (
-          <div key={name} className="border-b border-border py-2">
+          <div key={name} className="settings-card-row">
             <RouteHint name={name} />
-            <p className="mt-1">{detail}</p>
+            <p className="mt-1 text-xs text-muted-foreground">{detail}</p>
           </div>
         ))}
-        <p className="text-xs text-muted-foreground">
+        </div>
+        <p className="mt-3 text-xs text-muted-foreground">
           网卡名表示请求使用的绑定配置，无法确认时单独标记。这里不检测公网 IP。
         </p>
       </section>
-      <section className="section settings-section">
+      <section className="settings-card settings-section">
         <h2>联网策略</h2>
         <p>
           自动模式下优先物理直连。仅在读取请求连接失败且本机代理运行时改走代理。写入请求不会自动切换出口。
@@ -127,7 +130,7 @@ export default function NetworkRoutes({
           指未指定前置节点的清单请求，已指定的前置节点优先。
         </p>
       </section>
-      <section className="section settings-section">
+      <section className="settings-card settings-section">
         <h2>代理核心直连规则</h2>
         <p>
           适用于系统代理和
@@ -160,7 +163,7 @@ export default function NetworkRoutes({
           </Button>
         </div>
       </section>
-      <section className="section settings-section">
+      <section className="settings-card settings-section">
         <h2>请求记录</h2>
         <div className="flex flex-wrap items-center gap-3">
           <Select

@@ -48,16 +48,18 @@ export default function Help() {
         title="帮助与文档"
         description="常见配置说明、首次使用流程与官方文档入口。"
       />
-      <div className="grid gap-3">
-        {topics.map((topic) => (
-          <section className="section flex flex-col gap-3" key={topic.title}>
+      <div className="grid gap-3 md:grid-cols-2">
+        {topics.map((topic, index) => (
+          <section className={`settings-card flex flex-col gap-3 ${index === topics.length - 1 && topics.length % 2 === 1 ? "md:col-span-2" : ""}`} key={topic.title}>
             <div className="flex items-center gap-2">
-              <topic.icon size={18} />
+              <span className="flex size-8 items-center justify-center rounded-lg bg-accent text-accent-foreground">
+                <topic.icon size={16} />
+              </span>
               <h2>{topic.title}</h2>
             </div>
             <p className="text-sm leading-relaxed text-muted-foreground">{topic.description}</p>
-            <div>
-              <Button type="button" onClick={() => {
+            <div className="mt-auto pt-1">
+              <Button variant="outline" size="sm" type="button" onClick={() => {
                 void run(() => call("openExternal", topic.url), "已在默认浏览器中打开官方页面");
               }}>
                 <ExternalLink size={14} />
@@ -68,9 +70,11 @@ export default function Help() {
         ))}
       </div>
 
-      <section className="section mt-4 flex flex-col gap-4">
+      <section className="settings-card mt-4 flex flex-col gap-4">
         <div className="flex items-center gap-2">
-          <Network size={18} />
+          <span className="flex size-8 items-center justify-center rounded-lg bg-accent text-accent-foreground">
+            <Network size={16} />
+          </span>
           <h2>Cloudflare CDN：Edge、Origin Rule 与 NAT 端口</h2>
         </div>
         <p className="text-sm leading-relaxed text-muted-foreground">
@@ -79,29 +83,29 @@ export default function Help() {
           内部 sing-box 的实际监听端口。
         </p>
 
-        <div className="rounded-xl border border-border bg-muted/20 p-4">
+        <div className="rounded-xl border border-border bg-[var(--subcard)] p-4">
           <div className="mx-auto flex max-w-xl flex-col items-center gap-2 text-center">
             <div className="w-full rounded-lg border border-border bg-card p-3">
               <strong className="block text-sm">客户端</strong>
-              <strong className="mt-1 block text-lg">HTTPS :2053</strong>
+              <strong className="mt-1 block text-lg tabular-nums">HTTPS :2053</strong>
               <span className="text-xs text-muted-foreground">Cloudflare Edge 端口</span>
             </div>
             <span className="text-muted-foreground">↓</span>
-            <span className="rounded-full bg-sky-500/10 px-3 py-1 text-xs font-medium text-sky-600 dark:text-sky-400">
+            <span className="rounded-full border border-[color-mix(in_srgb,var(--primary)_25%,transparent)] bg-accent px-3 py-1 text-xs font-medium text-accent-foreground">
               Origin Rule：目标端口改为 18880
             </span>
             <span className="text-muted-foreground">↓</span>
             <div className="w-full rounded-lg border border-border bg-card p-3">
               <strong className="block text-sm">VPS 公网映射</strong>
-              <strong className="mt-1 block text-lg">:18880</strong>
+              <strong className="mt-1 block text-lg tabular-nums">:18880</strong>
               <span className="text-xs text-muted-foreground">NAT 服务商分配的公网端口</span>
             </div>
             <span className="text-muted-foreground">↓</span>
             <span className="text-xs text-muted-foreground">NAT 端口转发：18880 → 45516</span>
             <span className="text-muted-foreground">↓</span>
-            <div className="w-full rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-3">
+            <div className="w-full rounded-lg border border-[var(--success-border)] bg-[var(--success-bg)] p-3">
               <strong className="block text-sm">VPS 内部 sing-box</strong>
-              <strong className="mt-1 block text-lg text-emerald-600 dark:text-emerald-400">:45516</strong>
+              <strong className="mt-1 block text-lg tabular-nums text-[color:var(--success-text)]">:45516</strong>
               <span className="text-xs text-muted-foreground">实际监听端口</span>
             </div>
           </div>
