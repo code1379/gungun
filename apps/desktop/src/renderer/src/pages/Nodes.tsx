@@ -1,12 +1,12 @@
 import { RouteHint } from "../components/NetworkRoutes";
 import { useNodeWidths } from "../components/NodeWidths";
-import { isTaskActive, PageTasks, usePageTasks } from "../components/PageTasks";
+import { isTaskActive, usePageTasks } from "../components/PageTasks";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
 import { SubscriptionExport, type SubscriptionExportRequest } from "../components/SubscriptionExport";
 import VpnGate from "../components/VpnGate";
 import Warp from "./Warp";
 import UrNetwork from "./UrNetwork";
-import { Star, Globe, Cloud } from "lucide-react";
+import { Star, Globe, Cloud, AlertTriangle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { randomUUID } from "../utils";
 import { Plus, MoreHorizontal, ArrowUp, ArrowDown, ArrowUpDown, Download, Upload, RefreshCw, Gauge, Activity, Workflow, Search, Pencil, Trash2, Layers, Tag as TagIcon, Rss, Server } from "lucide-react";
@@ -24,14 +24,14 @@ function warpDetail(m:NonNullable<ProxyNode["masque"]>) {
   if(!ip)return "未获取出口 IP";
   return "出口 "+ip+" · "+label+" · "+(m.geo?.provider??"Trace")+(m.geo && m.exit && m.exit!==ip?" · Trace "+m.exit:"");
 }
-const clientLabels: Record<string, string> = { ...protocolLabels, vmess: "VMess", http: "HTTP", https: "HTTPS", socks5: "SOCKS5" };
+const clientLabels: Record<string, string> = { ...protocolLabels, vmess: "VMess", trojan: "Trojan", http: "HTTP", https: "HTTPS", socks5: "SOCKS5" };
 const nodeProtocolLabel = (protocol: ProxyNode["protocol"]) =>
   protocol === "masque" ? "MASQUE" : protocol === "wireguard" ? "WireGuard" : clientLabels[protocol];
 
 export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
   visit?:{tag:string}; deploy:(id:string)=>void; visible:boolean; openIPs:(id:string)=>void;
 }) {
-  const { data, call, run } = useApp();
+  const { data, call, run, setTaskPanel } = useApp();
   const pageTasks = usePageTasks();
   const widths = useNodeWidths();
   const [tagId, changeGroup] = useState("all");
@@ -318,7 +318,12 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
     if (urSource) setDisplaySource("local");
     table.current?.closest(".page-panel")?.scrollTo(0,0);
   };
-  const activeSubscriptionUpdate = data.tasks.some((task) => task.type === "更新外部订阅" && ["queued", "running", "cancelling"].includes(task.state));
+  const updates = new Map<string, (typeof data.tasks)[number]>();
+  for (const task of data.tasks) {
+    if (task.subscriptionId) updates.set(task.subscriptionId, task);
+  }
+  const update = updates.get(tagId);
+  const activeSubscriptionUpdate = !!update && isTaskActive(update);
   return (
     <>
       <PageHeader leading={<RouteHint name="本机检测" />}
@@ -361,7 +366,6 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
           </>
         }
       />
-      <PageTasks revealTaskId={pageTasks.lastSubmittedId} tasks={pageTasks.tasks} onRetry={(id) => pageTasks.submit("retryTask", { id })} />
       <Tabs
         value={tagId}
         onValueChange={(value) => setTagId(String(value))}
@@ -375,7 +379,8 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
         {sourceGroups.map((t) => (
           <TabsTrigger key={t.id} value={t.id} className="node-group-trigger">
             <span className="node-group-icon" aria-hidden="true">
-              {t.id === "favorites" ? <Star size={16}/> : t.id==="ur-source" ? <Globe size={16}/> : t.id==="warp" ? <Cloud size={16}/> :
+              {updates.get(t.id)?.state === "failed" ? <AlertTriangle size={16} className="error-text" /> :
+              t.id === "favorites" ? <Star size={16}/> : t.id==="ur-source" ? <Globe size={16}/> : t.id==="warp" ? <Cloud size={16}/> :
               t.id === "all" ? <Layers size={15} /> :
                 t.id === "chains" ? <Workflow size={15} /> :
                   data.tags.find((tag) => tag.id === t.id)?.kind === "subscription" ? <Rss size={15} /> :
@@ -449,19 +454,16 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
         </Select>
         <span className="grow" />
         {currentTag?.kind === "subscription" && (
-          <Button
-            loading={activeSubscriptionUpdate}
-            disabled={activeSubscriptionUpdate}
-            onClick={() => {
-              void run(
-                () => pageTasks.submit("updateSubscription", currentTag.id),
-                "订阅更新任务已加入队列",
-              );
-            }}
-          >
-            <RefreshCw size={14} />
-            更新订阅
-          </Button>
+          update?.state === "failed" ? (
+            <Button className="error-text" title="查看失败原因并重试" onClick={() => setTaskPanel(update.id)}>
+              <AlertTriangle size={14} /> 更新失败
+            </Button>
+          ) : (
+            <Button loading={activeSubscriptionUpdate}
+              onClick={() => void run(() => pageTasks.submit("updateSubscription", currentTag.id))}>
+              {activeSubscriptionUpdate ? "更新中" : <><RefreshCw size={14} /> 更新订阅</>}
+            </Button>
+          )
         )}
         {currentTag && tagId !== "warp" && currentTag.kind !== "vps" && (
           <Button variant="ghost" onClick={() => setTag(currentTag)}>
@@ -1063,6 +1065,7 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
                           password: editingProxy && isProxyProtocol(value) ? editing.password : "",
                           insecure: false, certificatePin: "", sni: "", alpn: [], host: "",
                         } : {}),
+                        ...(value === "trojan" ? { tls: true } : {}),
                         vmess: value === "vmess" ? {
                           network: "tcp", cipher: "auto", alterId: 0, serviceName: "",
                         } : undefined,
@@ -1179,6 +1182,12 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
               )}
               {editing.protocol === "hysteria2" && (
                 <>
+                  {(["upMbps", "downMbps"] as const).map((key) => (
+                    <Field key={key} label={key === "upMbps" ? "上行带宽 (Mbps)" : "下行带宽 (Mbps)"}>
+                      <Input type="number" min={1} placeholder="自动" value={editing[key] ?? ""}
+                        onChange={(e) => setEditing({ ...editing, [key]: e.target.value ? Number(e.target.value) : undefined })} />
+                    </Field>
+                  ))}
                   <Field label="Hysteria2 混淆">
                     <Select
                       value={editing.obfs}
@@ -1229,6 +1238,7 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
                   {!editingProxy && <Field label="TLS">
                     <label className="checkbox">
                       <Checkbox
+                        disabled={editing.protocol === "trojan"}
                         checked={editing.tls}
                         onCheckedChange={(checked) =>
                           setEditing({ ...editing, tls: checked })}
@@ -1383,7 +1393,7 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
         open={importText !== null}
         onClose={() => setImportText(null)}
         title="导入节点"
-        description="自动识别订阅地址、HTTP / HTTPS / SOCKS5 代理、分享链接、Base64、Mihomo YAML 和 WireGuard .conf。"
+        description="自动识别订阅地址、HTTP / HTTPS / SOCKS5 代理、分享链接、Base64、Mihomo YAML、sing-box JSON 和 WireGuard .conf。"
         footer={
           <>
             <Button type="button" loading={pendingAction === "import-file"} disabled={pendingAction !== null} onClick={() => runAction("import-file", async () => { const text = await call<string | null>("importFile"); if (text) setImportText(text); })}>从文件读取</Button>
@@ -1406,7 +1416,7 @@ export default function Nodes({visit, deploy, visible:pageVisible, openIPs}:{
                   await pageTasks.submit("updateSubscription", target.id);
                   setTagId(target.id);
                   setImportText(null);
-                }, "订阅更新任务已加入队列");
+                });
                 return;
               }
               runAction("import", async () => {

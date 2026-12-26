@@ -1,4 +1,4 @@
-import { PageTasks, usePageTasks } from "../components/PageTasks";
+import { usePageTasks } from "../components/PageTasks";
 import { useEffect, useRef, useState } from "react";
 import { Rocket, Server, Shield, Network, LoaderCircle, CheckCircle2, AlertCircle, RefreshCw } from "lucide-react";
 import { RemoteState, Service, VPS } from "@gungun/domain";
@@ -85,7 +85,12 @@ function readServiceSelections(state: RemoteState) {
 }
 export default function Deploy({host,openNodes,visible}:{host?:{id:string};openNodes:(id:string)=>void;visible:boolean}) {
   const { data, call, run } = useApp();
-  const pageTasks = usePageTasks();
+  const pageTasks = usePageTasks((task, retryId) => {
+    if (task.type === "安装 fq 与核心" && task.vpsId === vpsId) {
+      setInstallingFq(true);
+      setInstallTaskId(retryId);
+    }
+  });
   const [vpsId, setVpsId] = useState("");
   const [serviceConfigs, setServiceConfigs] = useState<Record<Service["protocol"], Service>>(() => createServiceConfigMap());
   const [portAssignments, setPortAssignments] = useState<Record<string, ServicePortConfig>>({});
@@ -246,13 +251,6 @@ export default function Deploy({host,openNodes,visible}:{host?:{id:string};openN
         title="部署配置"
         description="选择多个协议并分别配置，一次提交批量部署；已有协议与远程配置保持完整。"
       />
-      <PageTasks revealTaskId={pageTasks.lastSubmittedId} tasks={pageTasks.tasks} onRetry={async (id, task) => {
-        const retryId = await pageTasks.submit("retryTask", { id });
-        if (task.type === "安装 fq 与核心") {
-          setInstallingFq(true);
-          setInstallTaskId(retryId);
-        }
-      }} />
       {data.vps.length ? (
         <div className="deploy-layout">
           <aside className="deploy-hosts">
@@ -303,7 +301,7 @@ export default function Deploy({host,openNodes,visible}:{host?:{id:string};openN
                       const taskId = await pageTasks.submit("installFq", vps.id);
                       setInstallTaskId(taskId);
                       setInstallingFq(true);
-                    }, "已提交安装 / 修复");
+                    });
                   }}>
                     <RefreshCw size={14} />
                     {remoteStatus === "ready" ? "重装 / 修复 fq" : "安装 fq"}
@@ -373,7 +371,7 @@ export default function Deploy({host,openNodes,visible}:{host?:{id:string};openN
                           const taskId = await pageTasks.submit("installFq", vps.id);
                           setInstallTaskId(taskId);
                           setInstallingFq(true);
-                        }, "已提交安装");
+                        });
                       }}
                     >
                       {installingFq ? "正在加入任务…" : "安装 fq"}
@@ -466,7 +464,7 @@ export default function Deploy({host,openNodes,visible}:{host?:{id:string};openN
                       setDeploying(false);
                       if (!submitted) setDeployingVpsId(null);
                     }
-                  }, "已提交部署");
+                  });
                 }}
               >
                 <div className="section-heading"><h2>部署协议服务</h2><Badge tone="blue">sing-box</Badge></div>

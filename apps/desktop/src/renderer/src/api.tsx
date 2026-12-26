@@ -32,6 +32,9 @@ export async function invoke<T>(op: string, input?: unknown): Promise<T> {
 }
 type Palette = Snapshot["settings"]["palette"];
 interface Context {
+  taskPanel: string | null;
+  setTaskPanel: (id: string | null) => void;
+  retryHandlers: Map<string, () => Promise<string>>;
   setPalettePreview: (palette: Palette | null) => void;
   resolvedTheme: "light" | "dark";
   data: DesktopSnapshot | null;
@@ -45,6 +48,8 @@ interface Context {
 const AppContext = createContext<Context | null>(null);
 export function Provider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<DesktopSnapshot | null>(null);
+  const [taskPanel, setTaskPanel] = useState<string | null>(null);
+  const [retryHandlers] = useState(() => new Map<string, () => Promise<string>>());
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [systemDark, setSystemDark] = useState(
@@ -95,7 +100,7 @@ export function Provider({ children }: { children: ReactNode }) {
   return (
     <AppContext.Provider
       value={{
-        data,
+        data, taskPanel, setTaskPanel, retryHandlers,
         resolvedTheme,
         setPalettePreview,
         refresh,

@@ -1,6 +1,6 @@
 import { configureNetwork } from "./internal-request";
 import { cleanAbandonedSupervisors } from "./orphans";
-import { app, BrowserWindow, ipcMain, nativeTheme, dialog, type IpcMainInvokeEvent } from "electron";
+import { app, safeStorage, BrowserWindow, ipcMain, nativeTheme, dialog, type IpcMainInvokeEvent } from "electron";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ClientChannel } from "ssh2";
@@ -116,6 +116,7 @@ if (app.isPackaged && process.platform === "darwin" && process.argv[1] === "--re
       : join(app.getAppPath(), "../../resources/bin");
     api = new API(store, notify, resources, data, openWindow, app.isPackaged && process.platform === "darwin" ? join(dirname(app.getPath("exe")), "gungun-proxy-helper") : undefined,
       !app.isPackaged && process.platform === "darwin" ? join(app.getAppPath(), "../../native/macos/ProxyHelper.swift") : undefined);
+    if (process.platform === "darwin") api.ssh.keys.protection = safeStorage;
     if (process.platform === "darwin") configureNetwork({
       binary: join(resources, "ip-direct"),
       routes: () => store.settings().requestRoutes,

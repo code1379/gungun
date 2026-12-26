@@ -598,26 +598,30 @@ try {
     snapshot.value.settings.theme !== "system"
   )
     throw new Error("Persistent data integration failed");
+  const taskMenu = page.getByRole("button", { name: "任务记录", exact: true });
+  const execution = page.getByRole("region", { name: "最近任务" });
   const releaseSync = ssh.holdNextExport();
   try {
     await page.getByRole("button", { name: "VPS 管理", exact: true }).click();
     await page.getByRole("button", { name: "手动同步节点", exact: true }).click();
-    const execution = page.getByRole("region", { name: "本页执行情况" });
+    await taskMenu.click();
     await expect(execution.getByText("执行中", { exact: true })).toBeVisible();
     await expect(execution.getByText("SSH 读取 fq export", { exact: true }).first()).toBeVisible();
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "任务历史", exact: true }).click();
     await expect(page.getByRole("heading", { name: "手动同步 VPS 节点", exact: true })).toHaveCount(0);
     await page.getByRole("button", { name: "VPS 管理", exact: true }).click();
+    await taskMenu.click();
     await expect(execution.getByText("执行中", { exact: true })).toBeVisible();
   } finally {
     releaseSync();
   }
-  const execution = page.getByRole("region", { name: "本页执行情况" });
-  await expect(execution.getByRole("button", { name: "重新执行", exact: true })).toBeVisible();
+  await expect(execution.getByRole("button", { name: "重新执行", exact: true }).first()).toBeVisible();
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "任务历史", exact: true }).click();
   await expect(page.getByRole("heading", { name: "手动同步 VPS 节点", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "重新执行", exact: true })).toHaveCount(0);
-  console.log("Task smoke passed: progress stays on the originating page and finished tasks appear in read-only history.");
+  console.log("Task smoke passed: progress is accessible from the task menu and finished tasks appear in read-only history.");
   const template = await page.evaluate(async (tagId) => window.gungun.invoke("saveNode", {
     id: "smoke-edge", name: "Smoke Edge", tagId, protocol: "vless-ws", access: "cdn",
     address: "edge.example.com", port: 443, path: "/ws",
@@ -653,6 +657,7 @@ try {
     await refreshProgress();
   };
   try {
+    await taskMenu.click();
     const stages = page.getByRole("list", { name: "扫描阶段" });
     await showProgress({ stage: "latency", scanned: 12, total: 100, available: 3, progress: 20 });
     await expect(stages.locator('[aria-current="step"]')).toHaveText("延迟初筛");
@@ -664,6 +669,7 @@ try {
     await expect(stages.locator('[aria-current="step"]')).toHaveText("下载测速");
     await expect(page.getByRole("progressbar", { name: "已测速 IP" })).toHaveAttribute("aria-valuenow", "1");
   } finally {
+    await page.keyboard.press("Escape");
     progressDB.prepare("DELETE FROM objects WHERE kind='tasks' AND id=?").run(progressTask.id);
     progressDB.close();
     await refreshProgress();

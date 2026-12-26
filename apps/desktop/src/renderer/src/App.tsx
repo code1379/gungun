@@ -1,7 +1,7 @@
+import { TaskMenu } from "./components/PageTasks";
 import { useState } from "react";
 import {
   Cloud,
-  Activity,
   Server,
   Rocket,
   Network as NetworkIcon,
@@ -79,10 +79,6 @@ export default function App() {
         <Feedback />
       </>
     );
-  const running =
-    data?.tasks.filter((t) =>
-      ["queued", "running", "cancelling"].includes(t.state),
-    ).length || 0;
   return (
     <div className={collapsed ? "shell collapsed" : "shell"}>
       <aside className="sidebar">
@@ -185,18 +181,7 @@ export default function App() {
             <span>{navigation.find((n) => n.id === page)?.label}</span>
           )}
           <span className="grow" />
-          <Button
-            size="sm"
-            variant="ghost"
-            className="topbar-status"
-            onClick={() => navigate("tasks")}
-          >
-            <Activity size={16} />
-            {running ? `${running} 个任务进行中` : "任务记录"}
-            {data?.tasks.at(-1)?.state === "failed" && (
-              <span className="error-text">最近任务失败</span>
-            )}
-          </Button>
+          <TaskMenu history={() => navigate("tasks")} />
         </div>
         <div className="page-content">
           {pages.map((item) => {

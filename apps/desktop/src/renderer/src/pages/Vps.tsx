@@ -1,6 +1,7 @@
+import { KeyPassword } from "../components/KeyPassword";
 import { recoveryZone } from "@gungun/domain";
 import type { RecoveryPreview } from "../../../main/vps-recovery";
-import { isTaskActive, PageTasks, usePageTasks } from "../components/PageTasks";
+import { isTaskActive, usePageTasks } from "../components/PageTasks";
 import { VpsServiceStatus } from "../components/VpsServiceStatus";
 import { useEffect, useRef, useState } from "react";
 import { Plus, ChevronLeft, Terminal, ScrollText, RefreshCw, Pencil, Server, CheckCircle2, AlertCircle } from "lucide-react";
@@ -236,7 +237,6 @@ export default function Vps({ visible, deploy, openNodes }: { visible: boolean; 
           </Button>
         }
       />
-      <PageTasks revealTaskId={pageTasks.lastSubmittedId} tasks={pageTasks.tasks} onRetry={(id) => pageTasks.submit("retryTask", { id })} />
       {current ? (
         <>
           <div className="detail-banner">
@@ -305,14 +305,14 @@ export default function Vps({ visible, deploy, openNodes }: { visible: boolean; 
             <Button
               loading={pendingAction === "install-fq"}
               disabled={pendingAction !== null}
-              onClick={() => runAction("install-fq", () => pageTasks.submit("installFq", current.id), "安装任务已加入队列")}
+              onClick={() => runAction("install-fq", () => pageTasks.submit("installFq", current.id))}
             >
               安装 / 更新 fq
             </Button>
             <Button
               loading={pendingAction === "sync" || data.tasks.some(t => t.vpsId === current.id && t.type === "手动同步 VPS 节点" && ["queued","running","cancelling"].includes(t.state))}
               disabled={pendingAction !== null}
-              onClick={() => runAction("sync", () => pageTasks.submit("syncVps", current.id), "同步任务已加入队列")}
+              onClick={() => runAction("sync", () => pageTasks.submit("syncVps", current.id))}
             >
               <RefreshCw size={15} />
               手动同步节点
@@ -426,7 +426,7 @@ export default function Vps({ visible, deploy, openNodes }: { visible: boolean; 
                   onClick={() => runAction("retire-vps", async () => {
                     await pageTasks.submit("retireVps", { vpsId: current.id, removeCloudflare, uninstallRemote });
                     setRetirementPreview(null);
-                  }, "VPS 退役任务已加入队列")}
+                  })}
                 >
                   {pendingAction === "retire-vps" ? "正在提交退役…" : "确认退役并删除"}
                 </Button>
@@ -734,6 +734,7 @@ export default function Vps({ visible, deploy, openNodes }: { visible: boolean; 
                   </div>
                 </Field>
               )}
+              {authMethod !== "password" && <KeyPassword path={authMethod === "privateKey" ? editing.keyPath : data.settings.sshKeyPath || settingsDefaults.sshKeyPath} />}
               {authMethod === "password" && (
                 <Field
                   label="SSH 登录密码"

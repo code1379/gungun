@@ -45,7 +45,13 @@ export function toSingBox(
       }
       if (node.username) Object.assign(outbound, { username: node.username, password: node.password });
       break;
+    case "trojan":
+      outbound.password = node.password;
+      outbound.tls = tls;
+      break;
     case "hysteria2":
+      if (node.upMbps) outbound.up_mbps = node.upMbps;
+      if (node.downMbps) outbound.down_mbps = node.downMbps;
       outbound.password = node.password;
       outbound.tls = tls;
       if (node.obfs)

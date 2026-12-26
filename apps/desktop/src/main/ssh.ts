@@ -1,3 +1,4 @@
+import { SSHKeys } from "./ssh-keys";
 import ssh2 from "ssh2";
 import type { Client, ClientChannel } from "ssh2";
 const { Client: SSHClient } = ssh2;
@@ -144,7 +145,8 @@ export interface Connection {
   close: () => void;
 }
 export class SSH {
-  constructor(private store: Store) {}
+  readonly keys: SSHKeys;
+  constructor(private store: Store) { this.keys = new SSHKeys(store); }
   async connect(vps: VPS, seen = new Set<string>()): Promise<Connection> {
     if (seen.has(vps.id)) throw new Error("跳板机循环");
     seen.add(vps.id);
@@ -170,9 +172,9 @@ export class SSH {
     const client = new SSHClient();
     let verifyError = "";
     try {
-      const privateKey =
+      const credentials =
         vps.auth === "key"
-          ? await readFile(
+          ? await this.keys.load(
               resolveSSHKeyPath(
                 vps.keyPath || this.store.settings().sshKeyPath || DEFAULT_SSH_KEY_PATH,
               ),
@@ -192,7 +194,7 @@ export class SSH {
             port: vps.sshPort,
             username: vps.username,
             password: vps.auth === "password" ? vps.password : undefined,
-            privateKey,
+            ...credentials,
             sock,
             readyTimeout: 15000,
             keepaliveInterval: 15000,

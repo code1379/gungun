@@ -24,6 +24,7 @@ let store: Store,
   jumpVps: VPS,
   root: string,
   fingerprint: string;
+let clientPublicKey = "";
 const connections: Connection[] = [];
 async function listen(forward: boolean) {
   const s = new ssh2.Server(
@@ -32,7 +33,8 @@ async function listen(forward: boolean) {
       connections.push(client);
       client.on("error", () => {});
       client.on("authentication", (ctx) =>
-        ctx.method === "password" && ctx.password === "test-password"
+        (ctx.method === "password" && ctx.password === "test-password") ||
+        (ctx.method === "publickey" && ctx.key.data.toString("base64") === clientPublicKey)
           ? ctx.accept()
           : ctx.reject(),
       );
@@ -218,6 +220,42 @@ describe("真实 SSH 握手与跳板通道", () => {
   it("信任指纹后完成真实 SSH 命令", async () => {
     store.trust(`${target.address}:${target.sshPort}`, fingerprint);
     expect(await ssh.run(target, "uname -s")).toBe("executed:uname -s\n");
+  });
+  it("加密私钥支持会话解锁、记住、重启和忘记密码", async () => {
+    const path = join(root, "encrypted");
+    const password = " spaced 密码 ";
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-a", "2", "-f", path, "-N", password]);
+    clientPublicKey = readFileSync(path + ".pub", "utf8").split(" ")[1];
+    store.trust(`${target.address}:${target.sshPort}`, fingerprint);
+    const host: VPS = { ...target, auth: "key", keyPath: path, password: "" };
+    expect(await ssh.keys.status(join(root, "hostkey"))).toBe("plain");
+    expect(await ssh.keys.status(path)).toBe("locked");
+    await expect(ssh.connect(host)).rejects.toThrow("解锁");
+    await expect(ssh.keys.save(path, "wrong", true)).rejects.toThrow("私钥密码错误");
+    await expect(ssh.keys.save(path, password, true)).rejects.toThrow("钥匙串不可用");
+    expect(await ssh.keys.save(path, password, false)).toBe("session");
+    expect(await ssh.run(host, "id")).toBe("executed:id\n");
+    expect(await new SSH(store).keys.status(path)).toBe("locked");
+    const protection = {
+      isEncryptionAvailable: () => true,
+      encryptString: (value: string) => Buffer.from(value).reverse(),
+      decryptString: (value: Buffer) => value.reverse().toString(),
+    };
+    ssh.keys.protection = protection;
+    expect(await ssh.keys.save(path, password, true)).toBe("saved");
+    const restarted = new SSH(store);
+    restarted.keys.protection = protection;
+    const original = store.settings();
+    store.saveSettings({ ...original, sshKeyPath: path });
+    try {
+      expect(await restarted.run({ ...host, keyPath: "" }, "id")).toBe("executed:id\n");
+      expect(JSON.stringify(store.snapshot())).not.toContain(password);
+      await restarted.keys.forget(path);
+      await expect(restarted.connect(host)).rejects.toThrow("解锁");
+      expect(await new SSH(store).keys.status(path)).toBe("locked");
+    } finally {
+      store.saveSettings(original);
+    }
   });
   it("大于 16 KB 的 fq 导出仍为完整 JSON", async () => {
     store.trust(`${target.address}:${target.sshPort}`, fingerprint);

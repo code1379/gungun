@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { CloudflareIPScanProgress, Task } from "@gungun/domain";
-import { Check } from "lucide-react";
+import { Popover } from "@base-ui/react/popover";
+import { Activity, Check, ChevronDown, X } from "lucide-react";
 import { useApp } from "../api";
 import { Badge, Button, ErrorView, Progress } from "./ui";
 
@@ -13,17 +14,27 @@ export function isTaskActive(task: Task) {
   return task.state === "queued" || task.state === "running" || task.state === "cancelling";
 }
 
-export function usePageTasks() {
-  const { call, data } = useApp();
+export function usePageTasks(onRetry?: (task: Task, id: string) => void) {
+  const { call, data, retryHandlers } = useApp();
   const [ids, setIds] = useState<string[]>([]);
-  const submit = async (operation: string, input?: unknown) => {
+  const submit = useCallback(async (operation: string, input?: unknown) => {
     const id = await call<string>(operation, input);
     setIds((current) => current.includes(id) ? current : [...current, id]);
     return id;
-  };
+  }, [call]);
+  useEffect(() => {
+    const failed = data?.tasks.filter((task) => task.canRetry && ids.includes(task.id)) ?? [];
+    for (const task of failed) {
+      retryHandlers.set(task.id, async () => {
+        const id = await submit("retryTask", { id: task.id });
+        onRetry?.(task, id);
+        return id;
+      });
+    }
+    return () => { for (const task of failed) retryHandlers.delete(task.id); };
+  }, [data, ids, onRetry, retryHandlers, submit]);
   return {
     submit,
-    lastSubmittedId: ids.at(-1),
     tasks: data?.tasks.filter((task) => ids.includes(task.id)) ?? [],
   };
 }
@@ -34,7 +45,7 @@ function formatBytes(bytes: number) {
   return bytes + " B";
 }
 
-export function TaskSteps({ steps }: { steps: Task["steps"] }) {
+export function TaskSteps({ steps, error }: Pick<Task, "steps"> & { error?: Task["error"] }) {
   if (!steps.length) return null;
   return (
     <div className="task-steps">
@@ -52,7 +63,7 @@ export function TaskSteps({ steps }: { steps: Task["steps"] }) {
                 <Progress value={step.transfer.percent} max={100} aria-label="文件传输进度" />
               </div>
             )}
-            {step.message && (
+            {step.message && step.message !== error && (
               <p className={step.state === "fallback" ? "task-step-fallback-message" : "error-text"}>{step.message}</p>
             )}
           </div>
@@ -72,7 +83,7 @@ export function taskResult(task: Task) {
   if (typeof result.deployed === "number")
     return `已部署 ${result.deployed} 项服务`;
   if (task.type === "更新外部订阅" && typeof result.imported === "number")
-    return `已同步 ${result.imported} 个节点` + (result.skipped ? `，已跳过不支持的协议 ${result.skipped}` : "");
+    return `已同步 ${result.imported} 个节点` + (result.skipped ? `，已跳过 ${result.skipped}` : "");
   if (typeof result.count === "number")
     return `已同步 ${result.count} 个节点`;
   if (result.kind === "cloudflare-ip-scan" && typeof result.candidateCount === "number")
@@ -145,32 +156,23 @@ function ScanStages({ task, scan }: { task: Task; scan?: CloudflareIPScanProgres
   );
 }
 
-export function PageTasks({
-  tasks, onRetry, revealTaskId,
-}: {
-  tasks: Task[];
-  onRetry?: (id: string, task: Task) => Promise<unknown> | unknown;
-  revealTaskId?: string;
-}) {
-  const { call, run, data } = useApp();
-  const [dismissed, setDismissed] = useState<string[]>([]);
+export function TaskMenu({ history }: { history: () => void }) {
+  const { call, run, data, taskPanel, setTaskPanel, retryHandlers } = useApp();
   const [pending, setPending] = useState<string | null>(null);
   const pendingRef = useRef(false);
-  const panel = useRef<HTMLElement>(null);
-  const revealed = useRef<string | undefined>(undefined);
-  const activeTasks = tasks.filter(isTaskActive);
-  const completed = tasks.findLast((task) => !isTaskActive(task));
-  const visible = tasks.filter((task) => isTaskActive(task) || (
-    completed?.id === task.id && !dismissed.includes(task.id) &&
-    !activeTasks.some((active) => active.type === task.type && active.vpsId === task.vpsId)
-  ));
-  const reveal = revealTaskId && visible.some((task) => task.id === revealTaskId) ? revealTaskId : undefined;
-  useEffect(() => {
-    if (!reveal || revealed.current === reveal || !panel.current?.getClientRects().length) return;
-    revealed.current = reveal;
-    panel.current.scrollIntoView({ block: "nearest" });
-  }, [reveal]);
-  if (!visible.length) return null;
+  const tasks = (data?.tasks ?? []).filter((task) => task.kind !== "operation").reverse();
+  const active = tasks.filter(isTaskActive);
+  const recent = tasks.filter((task) => !isTaskActive(task)).slice(0, 5);
+  const selected = tasks.find((task) => task.id === taskPanel);
+  const visible = [...new Set([...(selected ? [selected] : []), ...active, ...recent])];
+  const failed = recent[0]?.state === "failed";
+  const retry = async (task: Task) => {
+    const handler = retryHandlers.get(task.id);
+    const next = handler ? await handler() : task.subscriptionId
+      ? await call<string>("updateSubscription", task.subscriptionId)
+      : await call<string>("retryTask", { id: task.id });
+    setTaskPanel(next);
+  };
   const act = (task: Task, action: () => Promise<unknown>) => {
     if (pendingRef.current) return;
     pendingRef.current = true;
@@ -184,58 +186,85 @@ export function PageTasks({
     });
   };
   return (
-    <section ref={panel} aria-label="本页执行情况" className="mb-4 grid gap-2">
-      {visible.map((task) => {
-        const active = isTaskActive(task);
-        const details = task.progressDetail as CloudflareIPScanProgress | undefined;
-        const scan = details?.kind === "cloudflare-ip-scan-progress" ? details : undefined;
-        const scanning = active && (scan || task.type.includes("扫描 Cloudflare IP"));
-        const currentStep = task.steps.at(-1);
-        const message = active ? scan?.message || currentStep?.name : taskResult(task);
-        const host = task.resourceName || data?.vps.find((vps) => vps.id === task.vpsId)?.name;
-        return (
-          <article key={task.id} className="grid gap-2 rounded-lg border border-border border-l-2 border-l-primary bg-card px-4 py-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <strong className="text-sm">{task.type}</strong>
-                {host && <span className="text-xs text-muted-foreground">{host}</span>}
-                <Badge tone={task.state === "success" ? "good" : task.error ? "bad" : active ? "blue" : "neutral"}>{taskLabels[task.state]}</Badge>
-              </div>
-              <div className="flex flex-wrap items-center gap-1">
-                {active ? (
-                  <Button size="sm" variant="ghost" disabled={!!pending || task.state === "cancelling"} loading={pending === task.id} onClick={() => act(task, () => call("cancelTask", { id: task.id }))}>
-                    {task.state === "queued" ? "取消任务" : "中断任务"}
-                  </Button>
-                ) : (
-                  <>
-                    {task.state === "failed" && task.canRetry && onRetry && (
-                      <Button size="sm" variant="ghost" disabled={!!pending} loading={pending === task.id} onClick={() => act(task, async () => { await onRetry(task.id, task); })}>
-                        重新执行
-                      </Button>
-                    )}
-                    <Button size="sm" variant="ghost" onClick={() => setDismissed((ids) => [...ids, task.id])}>收起结果</Button>
-                  </>
-                )}
-              </div>
+    <Popover.Root open={taskPanel !== null} onOpenChange={(open) => setTaskPanel(open ? "" : null)}>
+      <Popover.Trigger render={<Button size="sm" variant="ghost" className="topbar-status" />} aria-label="任务记录">
+        <Activity size={16} />
+        <span aria-live="polite" className={!active.length && failed ? "error-text" : undefined}>
+          {active.length ? `${active.length} 个任务进行中` : failed ? "最近任务失败" : "任务记录"}
+        </span>
+        <ChevronDown size={14} />
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner align="end" sideOffset={8} className="z-40">
+          <Popover.Popup className="flex w-[min(440px,90vw)] max-h-[min(560px,75vh)] flex-col overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-md">
+            <div className="flex items-center gap-2 border-b px-4 py-2">
+              <Popover.Title className="grow text-sm font-semibold">最近任务</Popover.Title>
+              <Button size="sm" variant="ghost" onClick={() => { setTaskPanel(null); history(); }}>全部历史</Button>
+              <Popover.Close render={<Button size="icon-sm" variant="ghost" />} aria-label="关闭任务记录"><X size={16} /></Popover.Close>
             </div>
-            {scanning && <ScanStages task={task} scan={scan} />}
-            {active && !scanning && <Progress value={task.progress} max={100} aria-label={task.type + "进度"} />}
-            {!scanning && (active || message) && (
-              <div className="flex flex-wrap justify-between gap-2 text-xs text-muted-foreground" aria-live="polite">
-                <span>{message || (task.state === "queued" ? "等待执行" : "准备执行")}</span>
-                {active && <span className="tabular-nums">{task.progress}%</span>}
-              </div>
-            )}
-            {task.error && <ErrorView error={task.error} />}
-            {task.steps.length > 0 && (
-              <details open={currentStep?.transfer && active ? true : undefined}>
-                <summary className="cursor-pointer text-xs text-muted-foreground">执行步骤（{task.steps.length}）</summary>
-                <TaskSteps steps={task.steps} />
-              </details>
-            )}
-          </article>
-        );
-      })}
-    </section>
+            <section aria-label="最近任务" className="divide-y overflow-y-auto">
+              {!visible.length && <p className="p-4 text-center text-muted-foreground">暂无任务</p>}
+              {visible.map((task) => {
+                const active = isTaskActive(task);
+                const canRetry = task.subscriptionId
+                  ? data?.tags.some(t => t.id === task.subscriptionId && t.kind === "subscription") &&
+                    tasks.find(t => t.subscriptionId === task.subscriptionId)?.id === task.id
+                  : task.canRetry;
+                const details = task.progressDetail as CloudflareIPScanProgress | undefined;
+                const scan = details?.kind === "cloudflare-ip-scan-progress" ? details : undefined;
+                const scanning = active && (scan || task.type.includes("扫描 Cloudflare IP"));
+                const currentStep = task.steps.at(-1);
+                const message = active ? scan?.message || currentStep?.name : taskResult(task);
+                const host = task.resourceName || data?.vps.find((vps) => vps.id === task.vpsId)?.name;
+                return (
+                  <article key={task.id} className="grid min-w-0 gap-2 px-4 py-3 [overflow-wrap:anywhere]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <strong className="text-sm">{task.type}</strong>
+                        {host && <span className="text-xs text-muted-foreground">{host}</span>}
+                        <Badge tone={task.state === "success" ? "good" : task.error ? "bad" : active ? "blue" : "neutral"}>{taskLabels[task.state]}</Badge>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {active ? (
+                          <Button size="sm" variant="ghost" disabled={!!pending || task.state === "cancelling"} loading={pending === task.id} onClick={() => act(task, () => call("cancelTask", { id: task.id }))}>
+                            {task.state === "queued" ? "取消任务" : "中断任务"}
+                          </Button>
+                        ) : (
+                          <>
+                            {task.state === "failed" && canRetry && (
+                              <Button size="sm" variant="ghost" disabled={!!pending} loading={pending === task.id} onClick={() => act(task, () => retry(task))}>
+                                重新执行
+                              </Button>
+                            )}
+                            <time className="text-xs tabular-nums text-muted-foreground" title={new Date(task.updatedAt).toLocaleString()}>
+                              {new Date(task.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                            </time>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {scanning && <ScanStages task={task} scan={scan} />}
+                    {active && !scanning && <Progress value={task.progress} max={100} aria-label={task.type + "进度"} />}
+                    {!scanning && (active || message) && (
+                      <div className="flex flex-wrap justify-between gap-2 text-xs text-muted-foreground" aria-live="polite">
+                        <span>{message || (task.state === "queued" ? "等待执行" : "准备执行")}</span>
+                        {active && <span className="tabular-nums">{task.progress}%</span>}
+                      </div>
+                    )}
+                    {task.error && <ErrorView error={task.error} />}
+                    {task.steps.length > 0 && (
+                      <details open={currentStep?.transfer && active ? true : undefined}>
+                        <summary className="cursor-pointer text-xs text-muted-foreground">执行步骤（{task.steps.length}）</summary>
+                        <TaskSteps steps={task.steps} error={task.error} />
+                      </details>
+                    )}
+                  </article>
+                );
+              })}
+            </section>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }

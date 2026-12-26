@@ -1,6 +1,6 @@
 import { RouteHint } from "../components/NetworkRoutes";
 import { SubscriptionExport } from "../components/SubscriptionExport";
-import { isTaskActive, PageTasks } from "../components/PageTasks";
+import { isTaskActive } from "../components/PageTasks";
 import { useEffect, useRef, useState } from "react";
 import { Radar } from "lucide-react";
 import { cloudflareIPDefaultDownloadUrl, preferredIPConnection, type CloudflareIPSettings, type CloudflareIPStatus } from "@gungun/domain";
@@ -126,7 +126,6 @@ export default function PreferredIP({node,clearNode}:{node:string;clearNode:()=>
         <Button size="sm" onClick={clearNode}>清除目标</Button>
       </div>}
       <PageHeader leading={<RouteHint name="IP 优选" />} title="优选 IP" description="扫描完成后可一键优选。每个节点实测最多 3 个已验证 IP，应用真延迟最低的入口，保留手动固定的 IP。" />
-      <PageTasks tasks={tasks} />
       {draft && (
         <section className="section settings-section">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -136,7 +135,7 @@ export default function PreferredIP({node,clearNode}:{node:string;clearNode:()=>
             </div>
             <div className="flex flex-wrap gap-2">
               <Button disabled={!!active || !!pending || !templates.length || !(status?.latest || status?.pool?.length)}
-                loading={pending === "optimize"} onClick={() => perform("optimize", () => call("autoEntries"), "自动优选已提交")}>
+                loading={pending === "optimize" || active?.type === "一键自动优选"} onClick={() => perform("optimize", () => call("autoEntries"))}>
                 一键自动优选
               </Button>
               <Button disabled={!!active || !!pending || !data.entries?.length} loading={pending === "restore"}
@@ -145,12 +144,12 @@ export default function PreferredIP({node,clearNode}:{node:string;clearNode:()=>
                 一键使用原始地址
               </Button>
               <Button disabled={!dirty || !!pending || !validSettings} loading={pending === "save"} onClick={() => perform("save", save, "扫描设置已保存")}>保存设置</Button>
-              <Button variant="default" disabled={!!active || !!pending || outdatedScanner || !validSettings} loading={pending === "scan"} onClick={() =>
+              <Button variant="default" disabled={!!active || !!pending || outdatedScanner || !validSettings} loading={pending === "scan" || active?.type.includes("扫描 Cloudflare IP")} onClick={() =>
                   perform("scan", async () => {
                     if (dirty) await save();
                     await call("scanCloudflareIPs");
                     setSelectedScanId("");
-                  }, "扫描已提交")}><Radar size={16} /> 扫描并测速</Button>
+                  })}><Radar size={16} /> 扫描并测速</Button>
             </div>
           </div>
           {outdatedScanner && (

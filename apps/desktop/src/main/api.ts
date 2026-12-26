@@ -915,6 +915,15 @@ export class API {
           await this.restoreZoneBindings(undefined, zones);
         return zones;
       }
+      case "sshKeyProtection":
+      case "forgetSSHKey":
+      case "unlockSSHKey": {
+        const path = resolveSSHKeyPath(z.object({ path: z.string().min(1).max(1024) }).parse(input).path);
+        if (operation === "sshKeyProtection") return this.ssh.keys.status(path);
+        if (operation === "forgetSSHKey") return this.ssh.keys.forget(path);
+        const q = z.object({ password: z.string().min(1).max(4096), remember: z.boolean() }).parse(input);
+        return this.ssh.keys.save(path, q.password, q.remember);
+      }
       case "sshKeyStatus": {
         const q = z.object({ path: z.string().min(1).max(1024).optional() }).optional().parse(input);
         return this.ssh.keyStatus(q?.path || s.settings().sshKeyPath || DEFAULT_SSH_KEY_PATH);
@@ -1249,10 +1258,12 @@ export class API {
       case "updateSubscription": {
         const tag = s.get<Tag>("tags", id.parse(input));
         if (tag.kind !== "subscription") throw new Error("请选择外部订阅");
-        const url = z.url().parse(tag.url);
-        if (!/^https?:/.test(url)) throw new Error("订阅地址仅支持 HTTP/HTTPS");
-        return this.tasks.submit("更新外部订阅", null, (step) =>
-          step("下载并原子更新订阅", async (_report, signal) => {
+        const createRun = () => {
+          const current = s.get<Tag>("tags", tag.id);
+          if (current.kind !== "subscription") throw new Error("请选择外部订阅");
+          const url = z.url().parse(current.url);
+          if (!/^https?:/.test(url)) throw new Error("订阅地址仅支持 HTTP/HTTPS");
+          return (step: Step) => step("下载并原子更新订阅", async (_report, signal) => {
             const r = await internalRequest("subscription", url, { signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]) });
             if (!r.ok) throw new Error(`订阅 HTTP ${r.status}`);
             if (Number(r.headers.get("content-length")) > 8 * 1024 * 1024)
@@ -1276,12 +1287,16 @@ export class API {
             const { nodes, summary } = parseExternalSubscription(
               Buffer.concat(chunks).toString(), tag.id, randomUUID,
             );
+            const latest = s.get<Tag>("tags", tag.id);
+            if (latest.kind !== "subscription" || latest.url !== current.url)
+              throw new Error("订阅已更改，请重新更新");
             const imported = s.importNodes(tag.id, nodes, true);
             this.pruneEmptyRegions();
             this.notify();
             return { imported, skipped: summary };
-          }),
-        );
+          });
+        };
+        return this.tasks.submit("更新外部订阅", null, createRun(), undefined, createRun, tag.name, tag.id);
       }
       case "previewSubscriptionExport":
         return this.subscriptionExport(exportSelection.parse(input)).preview;
@@ -1653,7 +1668,7 @@ export class API {
       case "importFile": {
         const result = await dialog.showOpenDialog({
           properties: ["openFile"],
-          filters: [{ name: "节点或订阅", extensions: ["txt", "yaml", "yml", "conf"] }],
+          filters: [{ name: "节点或订阅", extensions: ["txt", "yaml", "yml", "conf", "json"] }],
         });
         if (result.canceled) return null;
         const content = await readFile(result.filePaths[0], "utf8");

@@ -1,3 +1,4 @@
+import { KeyPassword } from "../components/KeyPassword";
 import { useEffect, useState } from "react";
 import { Check, AlertCircle, CheckCircle2, Info } from "lucide-react";
 import { settingsDefaults, type Settings as SettingsType } from "@gungun/domain";
@@ -332,6 +333,7 @@ export default function Settings({ visible, tab, onTabChange }: {
                   </Button>
                 </div>
               </Field>
+              <KeyPassword path={values.sshKeyPath || settingsDefaults.sshKeyPath} />
               <p className="hint">
                 默认路径 {settingsDefaults.sshKeyPath}。当前状态：{keyStatus?.exists
                   ? "私钥和公钥均已存在"

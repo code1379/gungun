@@ -113,6 +113,10 @@ export function toMihomo(n: ProxyNode, name = n.name): Record<string, unknown> {
     }
   }
   if (n.certificatePin) base.fingerprint = n.certificatePin;
+  if (n.protocol === "hysteria2") {
+    if (n.upMbps) base.up = n.upMbps + " Mbps";
+    if (n.downMbps) base.down = n.downMbps + " Mbps";
+  }
   if (n.protocol === "hysteria2" && n.obfs) {
     base.obfs = n.obfs;
     base["obfs-password"] = n.obfsPassword;

@@ -1,4 +1,4 @@
-import { isTaskActive, PageTasks, usePageTasks } from "../components/PageTasks";
+import { isTaskActive, usePageTasks } from "../components/PageTasks";
 import { ArrowUpRight, Server, Layers, Workflow, Activity } from "lucide-react";
 import { useApp } from "../api";
 import { Badge, Button, Empty, PageHeader } from "../components/ui";
@@ -23,7 +23,6 @@ export default function Dashboard({
           </Button>
         }
       />
-      <PageTasks revealTaskId={pageTasks.lastSubmittedId} tasks={pageTasks.tasks} onRetry={(id) => pageTasks.submit("retryTask", { id })} />
       <div className="metrics">
         {[
           { label: "VPS", value: data.vps.length, icon: Server },
@@ -76,7 +75,7 @@ export default function Dashboard({
                   loading={data.tasks.some((task) => task.vpsId === v.id && task.type === "手动同步 VPS 节点" && ["queued", "running", "cancelling"].includes(task.state))}
                   disabled={data.tasks.some((task) => task.vpsId === v.id && task.type === "手动同步 VPS 节点" && ["queued", "running", "cancelling"].includes(task.state))}
                   onClick={() => {
-                    void run(() => pageTasks.submit("syncVps", v.id), "同步任务已加入队列");
+                    void run(() => pageTasks.submit("syncVps", v.id));
                   }}
                 >
                   {data.tasks.some((task) => task.vpsId === v.id && task.type === "手动同步 VPS 节点" && ["queued", "running", "cancelling"].includes(task.state)) ? "同步中…" : "同步节点"}

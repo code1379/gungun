@@ -12,7 +12,7 @@ export const proxyProtocols = ["http", "https", "socks5"] as const;
 export function isProxyProtocol(protocol: string): protocol is typeof proxyProtocols[number] {
   return proxyProtocols.some((p) => p === protocol);
 }
-export const nodeProtocolSchema = protocolSchema.or(z.enum(["masque", "wireguard", "vmess", ...proxyProtocols]));
+export const nodeProtocolSchema = protocolSchema.or(z.enum(["masque", "wireguard", "vmess", "trojan", ...proxyProtocols]));
 const wireGuardKey = z.string().regex(/^[A-Za-z0-9+/]{43}=$/, "WireGuard 密钥应为 32 字节 Base64");
 export const wireGuardSchema = z.object({
   privateKey: wireGuardKey,
@@ -88,6 +88,8 @@ export const nodeSchema = z.object({
     .default(""),
   obfs: z.enum(["", "salamander"]).default(""),
   obfsPassword: z.string().default(""),
+  upMbps: z.number().int().positive().optional(),
+  downMbps: z.number().int().positive().optional(),
 
   alpn: z.array(z.string()).default([]),
   snellMode: z.enum(["default", "unshaped", "unsafe-raw"]).default("default"),
@@ -257,6 +259,7 @@ export interface Task {
   durationMs?: number;
   /** Stable display name for a target that may be removed before the task finishes. */
   resourceName?: string;
+  subscriptionId?: string;
   output?: unknown;
   /** Frequently updated execution telemetry, separate from the final report in output. */
   progressDetail?: unknown;

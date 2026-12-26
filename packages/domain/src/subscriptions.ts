@@ -1,3 +1,4 @@
+import { parseSingBox } from "./singbox-import";
 import { parse, stringify } from "yaml";
 import { parseProxyURL, proxyURL } from "./proxy-url";
 import { isProxyProtocol, nodeSchema, type ProxyNode } from "./model";
@@ -108,13 +109,14 @@ export function parseSubscription(
   let text = input.trim();
   if (/^\s*\[interface\]\s*(?:[#;].*)?$/im.test(text))
     return [parseWireGuardConfig(text, tagId, makeId())];
-  if (!text.includes("://") && !text.includes("proxies:")) {
+  if (!text.startsWith("{") && !text.includes("://") && !text.includes("proxies:")) {
     try {
       text = Buffer.from(text, "base64").toString("utf8");
     } catch {
       throw new Error("无效 Base64 订阅");
     }
   }
+  if (text.trimStart().startsWith("{")) return parseSingBox(text, tagId, makeId, skip);
   if (text.includes("proxies:")) {
     const data = parse(text, { maxAliasCount: 30 }) as {
       proxies?: Record<string, unknown>[];
@@ -122,7 +124,7 @@ export function parseSubscription(
     if (!Array.isArray(data.proxies)) throw new Error("YAML 缺少 proxies");
     return data.proxies.flatMap((p) => {
       if (skip && !p["dialer-proxy"] && typeof p.type === "string" &&
-          !["vmess", "vless", "hysteria2", "tuic", "anytls", "snell", "wireguard", "http", "https", "socks5"].includes(p.type)) {
+          !["vmess", "vless", "hysteria2", "trojan", "tuic", "anytls", "snell", "wireguard", "http", "https", "socks5"].includes(p.type)) {
         skip(/^[a-z0-9+-]{1,24}$/i.test(p.type) ? p.type : "未知协议");
         return [];
       }
@@ -146,15 +148,22 @@ export function parseSubscription(
         return [];
       }
     }
+    if (!URL.canParse(line.trim())) throw new Error("订阅内容无法识别，请检查分享链接或订阅格式");
     const u = new URL(line.trim());
     const p = u.searchParams;
     const proto = u.protocol.slice(0, -1);
-    if (!["vless", "hysteria2", "hy2", "tuic", "anytls"].includes(proto)) {
+    if (!["vless", "hysteria2", "hy2", "trojan", "tuic", "anytls"].includes(proto)) {
       if (skip && line.trim().includes("://")) {
         skip(proto.length <= 24 ? proto : "未知协议");
         return [];
       }
       throw new Error(`不支持协议 ${proto}`);
+    }
+    if (proto === "trojan" && (!["tcp", "raw", ""].includes(p.get("type") || "") ||
+        !["tls", ""].includes(p.get("security") || "") || p.has("plugin"))) {
+      if (!skip) throw new Error("Trojan 仅支持 TCP + TLS");
+      skip("Trojan 传输方式");
+      return [];
     }
     if (
       proto === "vless" &&
@@ -216,6 +225,10 @@ export function parseSubscription(
     });
   });
 }
+function bandwidthMbps(value: unknown) {
+  const match = /^(\d+)\s*(?:mbps)?$/i.exec(String(value));
+  return match ? Number(match[1]) || undefined : undefined;
+}
 function fromMihomo(
   p: Record<string, unknown>,
   tagId: string,
@@ -253,6 +266,8 @@ function fromMihomo(
     if (!result.success) throw new Error("Mihomo YAML 中的 WireGuard 节点参数无效");
     return result.data;
   }
+  if (type === "trojan" && ((p.network && p.network !== "tcp") || p["reality-opts"] || p.plugin))
+    throw new Error("Trojan 仅支持 TCP + TLS");
   if (type === "snell" && Number(p.version) !== 6)
     throw new Error("当前仅支持 Snell v6，不能转换其他版本");
   if (type === "vless" && p.encryption && p.encryption !== "none")
@@ -281,7 +296,6 @@ function fromMihomo(
     sni: p.servername || p.sni || "",
     tls: p.tls ?? (type !== "vmess"),
     ...(type === "vmess" ? {
-      fingerprint: p["client-fingerprint"] || "",
       vmess: {
         network: p.network || "tcp", cipher: p.cipher || "auto",
         alterId: Number(p.alterId ?? 0),
@@ -295,6 +309,10 @@ function fromMihomo(
     host: ws?.headers?.Host || "",
     snellMode: p.mode || "default",
     certificatePin: p.fingerprint || "",
+    ...(type === "hysteria2" && {
+      upMbps: bandwidthMbps(p.up), downMbps: bandwidthMbps(p.down),
+    }),
+    fingerprint: p["client-fingerprint"] || (type === "vmess" ? "" : "chrome"),
     obfs: type === "hysteria2" ? p.obfs || "" : "",
     obfsPassword: p["obfs-password"] || "",
     alpn: p.alpn || [],

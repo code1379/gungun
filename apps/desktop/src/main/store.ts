@@ -439,7 +439,7 @@ export class Store {
       },
     };
   }
-  task(type: string, vpsId: string | null, summary?: string, resourceName?: string): Task {
+  task(type: string, vpsId: string | null, summary?: string, resourceName?: string, subscriptionId?: string): Task {
     const now = new Date().toISOString();
     return this.putRaw("tasks", {
       id: randomUUID(),
@@ -447,6 +447,7 @@ export class Store {
       type,
       ...(summary ? { summary } : {}),
       ...(resourceName ? { resourceName } : {}),
+      ...(subscriptionId ? { subscriptionId } : {}),
       vpsId,
       state: "queued",
       progress: 0,

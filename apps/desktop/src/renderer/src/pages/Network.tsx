@@ -1,5 +1,5 @@
 import { recoveryZone } from "@gungun/domain";
-import { PageTasks, usePageTasks } from "../components/PageTasks";
+import { usePageTasks } from "../components/PageTasks";
 import { useEffect, useState } from "react";
 import { Plus, Globe, Shield, RefreshCw, DatabaseBackup } from "lucide-react";
 import { RemoteState, Website } from "@gungun/domain";
@@ -64,7 +64,6 @@ export default function Network() {
   const action = (name: string) => {
     void run(
       () => pageTasks.submit("remoteAction", { vpsId, action: name }),
-      "任务已加入队列",
     );
   };
   return (
@@ -107,7 +106,6 @@ export default function Network() {
           </>
         }
       />
-      <PageTasks revealTaskId={pageTasks.lastSubmittedId} tasks={pageRuns} onRetry={(id) => pageTasks.submit("retryTask", { id })} />
       {vps ? (
         <>
           <div className="tag-bar">
@@ -286,7 +284,6 @@ export default function Network() {
                   disabled={!vps.zoneId || !vps.zoneName || !vps.accountId || data.tasks.some((task) => task.vpsId === vpsId && task.type === "部署共享伪装站" && ["queued", "running", "cancelling"].includes(task.state))}
                   onClick={() => void run(
                     () => pageTasks.submit("deployCamouflage", { vpsId }),
-                    "已提交共享伪装站部署",
                   )}
                 >
                   {remote?.camouflage ? "检查 / 修复共享伪装站" : "部署共享伪装站"}
@@ -438,7 +435,6 @@ export default function Network() {
                             action: "restore",
                             backupId,
                           }),
-                        "恢复任务已加入队列",
                       );
                     }}
                   >
@@ -491,7 +487,7 @@ export default function Network() {
               void run(async () => {
                 await pageTasks.submit("deploy", { vpsId, website });
                 setWebsite(null);
-              }, "网站部署任务已加入队列");
+              });
             }}
           >
             <div className="form-grid">
